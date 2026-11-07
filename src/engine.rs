@@ -6680,6 +6680,7 @@ mod tests {
         let op = EngineOp::StackLineage {
             frames: 32,
             thread_system_id: None,
+            context: crate::lineage::ContextSource::Current,
         };
         for kind in [
             SessionKind::SecureKernel,

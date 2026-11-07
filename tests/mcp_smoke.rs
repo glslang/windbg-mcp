@@ -10346,6 +10346,62 @@ fn a_user_mode_fault_is_triaged_from_its_exception_record() {
     server.call_tool("end_session", json!({ "session_id": session }), STEP);
 }
 
+/// A user minidump is useful evidence without being mistaken for a live process.
+///
+/// The checked-in fault dump is intentionally small: it may omit SSP, shadow pages, image unwind
+/// data, or all three. Those omissions must stay unavailable rather than becoming an anomaly. The
+/// stored-exception arm also selects the event's engine process/thread ids, walks its typed context,
+/// and restores the caller's current thread and scope before returning.
+#[test]
+fn stack_lineage_distinguishes_dump_contexts_without_querying_the_host() {
+    if !launch_tier() {
+        return;
+    }
+    if !std::path::Path::new(USER_FAULT_DUMP).exists() {
+        skip(&format!(
+            "user-mode fault dump not found at {USER_FAULT_DUMP}"
+        ));
+        return;
+    }
+    let mut server = Server::started();
+    let session = server.open_session("open_dump", json!({ "path": USER_FAULT_DUMP }), TARGET_STEP);
+
+    let before = server.tool_data(
+        "backtrace",
+        json!({ "session_id": session, "frames": 32 }),
+        TARGET_STEP,
+    );
+    for context in ["current", "stored_exception"] {
+        let data = server.tool_data(
+            "stack_lineage",
+            json!({ "session_id": session, "frames": 32, "context": context }),
+            TARGET_STEP,
+        );
+        assert_eq!(data["context_source"], context, "{data:#}");
+        assert_ne!(
+            data["assessment"], "anomalous",
+            "missing minidump evidence became a stack-tampering verdict: {data:#}"
+        );
+        assert_eq!(data["cet_policy"]["status"], "unavailable", "{data:#}");
+        assert_eq!(data["origin"]["status"], "unavailable", "{data:#}");
+        assert_ne!(
+            data["shadow"]["status"], "anomaly",
+            "a missing or partial minidump shadow stack became an anomaly: {data:#}"
+        );
+    }
+
+    let after = server.tool_data(
+        "backtrace",
+        json!({ "session_id": session, "frames": 32 }),
+        TARGET_STEP,
+    );
+    assert_eq!(
+        after, before,
+        "walking the stored event left the dump's selected thread or scope changed"
+    );
+    server.call_tool("end_session", json!({ "session_id": session }), STEP);
+}
+
 /// **The same fault on a 32-bit target, which is a different ABI rather than a smaller dump.**
 ///
 /// Measured by building one program twice and having it print its own record: a 32-bit C++ throw

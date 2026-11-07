@@ -61,6 +61,9 @@ use dbgscope::pool::{
     parse_tag, raw_tag_hex, tag_label,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::System::Diagnostics::Debug::Extensions::{
+    DEBUG_CLASS_IMAGE_FILE, DEBUG_CLASS_USER_WINDOWS,
+};
 use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
 use windows_sys::Win32::System::Threading::{
     GetProcessMitigationPolicy, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -2946,17 +2949,6 @@ fn fingerprints_the_process(kind: Option<DebuggeeType>) -> bool {
     matches!(kind, Some(kind) if !kind.is_kernel())
 }
 
-/// `DEBUG_CLASS_IMAGE_FILE` from `dbgeng.h`, which is what `GetDebuggeeType` answers for a PE
-/// opened as a target with nothing behind it.
-///
-/// **Spelled out rather than imported.** The constant lives in `windows-sys`'s
-/// `Win32_System_Diagnostics_Debug_Extensions`, a feature this crate does not take and should not:
-/// the DbgEng bindings are `dbgscope`'s, and what crosses that seam is the typed [`DebuggeeType`]
-/// this compares against, not the COM surface behind it. Measured on this bench rather than read
-/// off the header — `securekernel.exe` and `ACPI.sys` both answer class **3**, qualifier **1027**
-/// (`DEBUG_DUMP_IMAGE_FILE`), on dbgeng 10.0.26100.x, ARM64, 2026-10-04.
-const IMAGE_FILE_CLASS: u32 = 3;
-
 /// Whether the target is a **PE image opened with no debuggee**.
 ///
 /// The class alone, with the qualifier left out deliberately: the class is the thing that names
@@ -2969,7 +2961,7 @@ const IMAGE_FILE_CLASS: u32 = 3;
 /// image, and that direction is the cheap one — a false negative costs the first read, a false
 /// positive costs every dump a `.reload` it did not need.
 fn is_an_image_file(kind: Option<DebuggeeType>) -> bool {
-    matches!(kind, Some(kind) if kind.class == IMAGE_FILE_CLASS)
+    matches!(kind, Some(kind) if kind.class == DEBUG_CLASS_IMAGE_FILE)
 }
 
 /// Loads an image target's module, which is what makes its memory readable.
@@ -4460,7 +4452,8 @@ fn execute(
         EngineOp::StackLineage {
             frames,
             thread_system_id,
-        } => stack_lineage(e, frames as usize, thread_system_id),
+            context,
+        } => stack_lineage(e, frames as usize, thread_system_id, context),
         EngineOp::Disassemble {
             address,
             count,
@@ -7653,19 +7646,66 @@ fn backtrace(
     Ok(Output::typed(render_backtrace(&trace, frames), trace))
 }
 
-/// One stopped live x64 thread, correlated without leaving engine selection or scope changed.
+/// One stopped live or dump x64 thread, correlated without leaving engine selection or scope
+/// changed.
 fn stack_lineage(
     e: &DebugEngine,
     frame_cap: usize,
     requested_thread_system_id: Option<u32>,
+    context_source: lineage::ContextSource,
 ) -> Result<Output, Failed> {
-    require_stack_lineage_target(e)?;
-    let selection = requested_thread_system_id
-        .map(|thread_id| e.thread_selection_guard(thread_id))
-        .transpose()
-        .map_err(failed)?;
+    let target_origin = TARGET_ORIGIN.get().copied();
+    require_stack_lineage_target(e, context_source)?;
+    if context_source == lineage::ContextSource::StoredException
+        && requested_thread_system_id.is_some()
+    {
+        return Err(failed(
+            "stack_lineage cannot combine `context: stored_exception` with `thread_system_id`; the stored event defines its process and thread",
+        ));
+    }
+    let stored_event = match context_source {
+        lineage::ContextSource::Current => None,
+        lineage::ContextSource::StoredException => {
+            let event = e
+                .stored_event()
+                .map_err(failed)?
+                .ok_or_else(|| failed("this dump has no stored event context"))?;
+            if event.exception.is_none() {
+                return Err(failed(
+                    "this dump's stored event is not an exception; choose `context: current`",
+                ));
+            }
+            if event.context.is_none() {
+                return Err(failed(
+                    "this dump's stored exception has no register context to walk",
+                ));
+            }
+            Some(event)
+        }
+    };
+    let selection = match (context_source, requested_thread_system_id) {
+        (lineage::ContextSource::Current, Some(thread_id)) => {
+            Some(e.thread_selection_guard(thread_id).map_err(failed)?)
+        }
+        (lineage::ContextSource::StoredException, None) => Some(
+            e.event_thread_selection_guard(
+                stored_event
+                    .as_ref()
+                    .expect("stored context has a stored event"),
+            )
+            .map_err(failed)?,
+        ),
+        (lineage::ContextSource::Current, None) => None,
+        (lineage::ContextSource::StoredException, Some(_)) => unreachable!("refused above"),
+    };
+    let walk_context = stored_event
+        .as_ref()
+        .and_then(|event| event.context.as_ref());
     let (attributed, frames_truncated) =
-        walk_attributed(e, frame_cap, "stack_lineage").map_err(failed)?;
+        walk_attributed_from(e, walk_context, frame_cap, "stack_lineage").map_err(failed)?;
+    let stored_shadow_refusal = stored_event
+        .as_ref()
+        .and_then(|_| stored_shadow_context_refusal(e, &attributed, frames_truncated, frame_cap));
     let system_id = e.current_thread_system_id().map_err(failed)?;
     if let Some(requested) = requested_thread_system_id
         && requested != system_id
@@ -7675,7 +7715,7 @@ fn stack_lineage(
         )));
     }
 
-    let policy_observation = lineage_process_policy(e);
+    let policy_observation = lineage_process_policy(e, target_origin);
     let cet_policy = lineage::analyze_cet_policy(&policy_observation);
 
     let mut unwind_inputs = Vec::with_capacity(attributed.len());
@@ -7712,13 +7752,16 @@ fn stack_lineage(
             address: attributed_frame.frame.return_offset,
         })
         .collect::<Vec<_>>();
-    let (shadow_observation, ssp) = collect_lineage_shadow(
-        e,
-        &policy_observation,
-        attributed.len() as u32,
-        ordinary,
-        frames_truncated,
-    );
+    let (shadow_observation, ssp) = match stored_shadow_refusal {
+        Some(reason) => (lineage::ShadowObservation::SspUnavailable { reason }, None),
+        None => collect_lineage_shadow(
+            e,
+            &policy_observation,
+            attributed.len() as u32,
+            ordinary,
+            frames_truncated,
+        ),
+    };
     let shadow = lineage::analyze_shadow_observation(&shadow_observation);
 
     let call_inputs = attributed
@@ -7736,7 +7779,7 @@ fn stack_lineage(
         .collect::<Vec<_>>();
     let call_sites =
         lineage::analyze_call_sites(attributed.len() as u32, &call_inputs, frames_truncated);
-    let origin = collect_lineage_origin(e, system_id, &attributed);
+    let origin = collect_lineage_origin(e, target_origin, system_id, &attributed);
 
     let mut unwind_by_frame = unwind
         .frames
@@ -7785,10 +7828,31 @@ fn stack_lineage(
             (lineage::SignalKind::Origin, origin.status),
         ],
     );
+    let mut limitations = vec![
+        "This describes one stopped snapshot; matching evidence is not historical provenance."
+            .to_string(),
+        match context_source {
+            lineage::ContextSource::StoredException => "The dump's typed stored exception context was walked while its event process and thread were selected under a restoration guard."
+                .to_string(),
+            lineage::ContextSource::Current if selection.is_some() => "The named thread was selected temporarily under a process/thread/scope restoration guard."
+                .to_string(),
+            lineage::ContextSource::Current => "The debugger's already-selected current thread was inspected."
+                .to_string(),
+        },
+        "A thread-start frame match is weak corroboration; its absence is not anomalous."
+            .to_string(),
+        "Indirect calls and frames without typed unwind coverage remain unresolved.".to_string(),
+    ];
+    if target_origin == Some(TargetOrigin::Dump) {
+        limitations.push(
+            "A dump does not expose the live process mitigation policy or a documented typed thread-start address through this profile; those signals remain unavailable."
+                .to_string(),
+        );
+    }
     let result = lineage::StackLineage {
         assessment,
         architecture: "x64".to_string(),
-        context_source: lineage::ContextSource::Current,
+        context_source,
         thread: lineage::ThreadIdentity {
             system_id,
             engine_id: selection.as_ref().map(|guard| guard.selected_engine_id()),
@@ -7800,20 +7864,7 @@ fn stack_lineage(
         call_sites: call_sites.signal,
         origin,
         frames,
-        limitations: vec![
-            "This describes one stopped snapshot; matching evidence is not historical provenance."
-                .to_string(),
-            if selection.is_some() {
-                "The named thread was selected temporarily under a process/thread/scope restoration guard."
-                    .to_string()
-            } else {
-                "The debugger's already-selected current thread was inspected.".to_string()
-            },
-            "A thread-start frame match is weak corroboration; its absence is not anomalous."
-                .to_string(),
-            "Indirect calls and frames without typed unwind coverage remain unresolved."
-                .to_string(),
-        ],
+        limitations,
     };
     let output = Output::typed(render_stack_lineage(&result), result);
     if let Some(selection) = selection.as_ref() {
@@ -7822,11 +7873,77 @@ fn stack_lineage(
     Ok(output)
 }
 
+/// Refuses to join a selected thread's typed SSP to a different stored register context.
+///
+/// DbgEng can walk the stored exception from its opaque context without adopting that context as
+/// the current register bank. The typed `ssp` register is therefore usable for that walk only when
+/// selecting the event thread reproduces the same bounded raw stack. A mismatch is missing binding
+/// evidence, not a shadow-stack contradiction.
+fn stored_shadow_context_refusal(
+    e: &DebugEngine,
+    stored: &[AttributedFrame],
+    stored_truncated: bool,
+    frame_cap: usize,
+) -> Option<String> {
+    let mut current = match e.stack_frames(frame_cap.saturating_add(1)) {
+        Ok(frames) => frames,
+        Err(error) => {
+            return Some(format!(
+                "the selected event thread's current context could not be compared with the stored exception before reading typed `ssp`: {error}"
+            ));
+        }
+    };
+    let current_truncated = current.len() > frame_cap;
+    current.truncate(frame_cap);
+    let stored_coordinates = stored
+        .iter()
+        .map(|frame| stack_coordinates(&frame.frame))
+        .collect::<Vec<_>>();
+    let current_coordinates = current.iter().map(stack_coordinates).collect::<Vec<_>>();
+    let same = same_bounded_stack(
+        &stored_coordinates,
+        stored_truncated,
+        &current_coordinates,
+        current_truncated,
+    );
+    (!same).then(|| {
+        "typed `ssp` belongs to the selected event thread's current context, whose bounded raw stack differs from the stored exception context; shadow comparison was not attempted"
+            .to_string()
+    })
+}
+
+type StackCoordinates = (u64, u64, u64, u64);
+
+fn stack_coordinates(frame: &dbgscope::dbgeng::StackFrame) -> StackCoordinates {
+    (
+        frame.instruction_offset,
+        frame.return_offset,
+        frame.frame_offset,
+        frame.stack_offset,
+    )
+}
+
+fn same_bounded_stack(
+    left: &[StackCoordinates],
+    left_truncated: bool,
+    right: &[StackCoordinates],
+    right_truncated: bool,
+) -> bool {
+    left_truncated == right_truncated && left == right
+}
+
 fn collect_lineage_origin(
     e: &DebugEngine,
+    target_origin: Option<TargetOrigin>,
     thread_system_id: u32,
     frames: &[AttributedFrame],
 ) -> lineage::Signal<lineage::OriginEvidence> {
+    if target_origin != Some(TargetOrigin::LocalProcess) {
+        return lineage::analyze_origin(&lineage::OriginObservation::Unavailable {
+            reason: "a dump has no documented typed thread-start-address source in this collection profile; its recorded thread id is never queried on the host"
+                .to_string(),
+        });
+    }
     let observation = match crate::target::thread_start_address(thread_system_id) {
         Err(reason) => lineage::OriginObservation::Failed { reason },
         Ok(start_address) => {
@@ -7867,9 +7984,19 @@ fn collect_lineage_origin(
     lineage::analyze_origin(&observation)
 }
 
-fn require_stack_lineage_target(e: &DebugEngine) -> Result<(), Failed> {
-    if let Some(reason) = stack_lineage_origin_refusal(TARGET_ORIGIN.get().copied()) {
+fn require_stack_lineage_target(
+    e: &DebugEngine,
+    context_source: lineage::ContextSource,
+) -> Result<(), Failed> {
+    let target_origin = TARGET_ORIGIN.get().copied();
+    if let Some(reason) = stack_lineage_origin_refusal(target_origin, context_source) {
         return Err(failed(reason));
+    }
+    let kind = e.debuggee_type().map_err(failed)?;
+    if kind.class != DEBUG_CLASS_USER_WINDOWS {
+        return Err(failed(
+            "stack_lineage supports only a user-mode target; kernel dumps and bare PE image targets are refused",
+        ));
     }
     let machine = e.effective_processor_type().map_err(failed)? as u16;
     if let Some(reason) = stack_lineage_arch_refusal(machine) {
@@ -7877,23 +8004,30 @@ fn require_stack_lineage_target(e: &DebugEngine) -> Result<(), Failed> {
     }
     if e.is_running().map_err(failed)? {
         return Err(failed(
-            "stack_lineage requires the live target to be stopped; wait_for_stop before inspecting it",
+            "stack_lineage requires the target context to be stopped; wait_for_stop before inspecting a live process",
         ));
     }
     Ok(())
 }
 
-fn stack_lineage_origin_refusal(origin: Option<TargetOrigin>) -> Option<&'static str> {
-    match origin {
-        Some(TargetOrigin::LocalProcess) => None,
-        Some(TargetOrigin::Recorded) => Some(
-            "stack_lineage V1 refuses crash dumps and TTD replays because M0 established SSP and shadow-memory preservation only for a live local process",
+fn stack_lineage_origin_refusal(
+    origin: Option<TargetOrigin>,
+    context_source: lineage::ContextSource,
+) -> Option<&'static str> {
+    match (origin, context_source) {
+        (Some(TargetOrigin::LocalProcess), lineage::ContextSource::Current) => None,
+        (Some(TargetOrigin::LocalProcess), lineage::ContextSource::StoredException) => Some(
+            "`context: stored_exception` is available only for a crash dump; a live process has no stored crash event",
         ),
-        Some(TargetOrigin::Kernel) => Some(
-            "stack_lineage V1 refuses kernel targets; it supports only a live local x64 user process",
+        (Some(TargetOrigin::Dump), _) => None,
+        (Some(TargetOrigin::Replay), _) => Some(
+            "stack_lineage refuses TTD replay until SSP/shadow preservation is measured and a typed bounded ThreadCreate navigation route can preserve the caller's position",
         ),
-        None => Some(
-            "stack_lineage V1 requires a live local user process opened by launch or attach_process",
+        (Some(TargetOrigin::Kernel), _) => Some(
+            "stack_lineage refuses kernel targets; it supports only a stopped local process or user-mode crash dump on x64",
+        ),
+        (None, _) => Some(
+            "stack_lineage requires a local process opened by launch/attach_process or a user-mode crash dump opened by open_dump",
         ),
     }
 }
@@ -7906,7 +8040,16 @@ fn stack_lineage_arch_refusal(machine: u16) -> Option<String> {
     })
 }
 
-fn lineage_process_policy(e: &DebugEngine) -> lineage::CetPolicyObservation {
+fn lineage_process_policy(
+    e: &DebugEngine,
+    target_origin: Option<TargetOrigin>,
+) -> lineage::CetPolicyObservation {
+    if target_origin != Some(TargetOrigin::LocalProcess) {
+        return lineage::CetPolicyObservation::Unavailable {
+            reason: "the live process CET mitigation policy is not captured by this dump profile; its recorded process id is never queried on the host"
+                .to_string(),
+        };
+    }
     let pid = match e.current_process_system_id() {
         Ok(pid) => pid,
         Err(error) => {
@@ -21474,8 +21617,9 @@ mod tests {
 
     use dbgscope::dbgeng::DebuggeeType;
     use windows_sys::Win32::System::Diagnostics::Debug::Extensions::{
-        DEBUG_CLASS_KERNEL, DEBUG_CLASS_USER_WINDOWS, DEBUG_KERNEL_CONNECTION,
-        DEBUG_KERNEL_FULL_DUMP, DEBUG_USER_WINDOWS_PROCESS, DEBUG_USER_WINDOWS_SMALL_DUMP,
+        DEBUG_CLASS_IMAGE_FILE, DEBUG_CLASS_KERNEL, DEBUG_CLASS_USER_WINDOWS,
+        DEBUG_KERNEL_CONNECTION, DEBUG_KERNEL_FULL_DUMP, DEBUG_USER_WINDOWS_PROCESS,
+        DEBUG_USER_WINDOWS_SMALL_DUMP,
     };
 
     use super::TargetFingerprint;
@@ -22170,9 +22314,9 @@ mod tests {
     /// go on passing against a class nothing answers with.
     #[test]
     fn only_a_pe_image_opened_with_no_debuggee_needs_its_module_loaded() {
-        assert!(super::is_an_image_file(kind(super::IMAGE_FILE_CLASS, 1027)));
+        assert!(super::is_an_image_file(kind(DEBUG_CLASS_IMAGE_FILE, 1027)));
         assert!(
-            super::is_an_image_file(kind(super::IMAGE_FILE_CLASS, 0)),
+            super::is_an_image_file(kind(DEBUG_CLASS_IMAGE_FILE, 0)),
             "the class names this kind of target; the qualifier restates it"
         );
 
@@ -24764,14 +24908,12 @@ mod tests {
         assert!(may_ask_the_os(Some(TargetOrigin::LocalProcess), None, None));
 
         // Not asked about: everything whose process ids were issued somewhere else.
-        assert!(
-            !may_ask_the_os(
-                Some(TargetOrigin::Recorded),
-                Some(Arch::X64),
-                Some(Arch::X64)
-            ),
-            "a recorded process id was handed to this machine's OS"
-        );
+        for origin in [TargetOrigin::Dump, TargetOrigin::Replay] {
+            assert!(
+                !may_ask_the_os(Some(origin), Some(Arch::X64), Some(Arch::X64)),
+                "a recorded process id was handed to this machine's OS"
+            );
+        }
         assert!(!may_ask_the_os(
             Some(TargetOrigin::Kernel),
             Some(Arch::X64),
@@ -24810,13 +24952,35 @@ mod tests {
 
     #[test]
     fn stack_lineage_names_every_unsupported_target_mode_and_architecture() {
-        assert!(stack_lineage_origin_refusal(Some(TargetOrigin::LocalProcess)).is_none());
-        let recorded = stack_lineage_origin_refusal(Some(TargetOrigin::Recorded)).unwrap();
-        assert!(recorded.contains("crash dumps") && recorded.contains("TTD replays"));
-        let kernel = stack_lineage_origin_refusal(Some(TargetOrigin::Kernel)).unwrap();
+        assert!(
+            stack_lineage_origin_refusal(
+                Some(TargetOrigin::LocalProcess),
+                lineage::ContextSource::Current
+            )
+            .is_none()
+        );
+        let live_stored = stack_lineage_origin_refusal(
+            Some(TargetOrigin::LocalProcess),
+            lineage::ContextSource::StoredException,
+        )
+        .unwrap();
+        assert!(live_stored.contains("only for a crash dump"));
+        for context in [
+            lineage::ContextSource::Current,
+            lineage::ContextSource::StoredException,
+        ] {
+            assert!(stack_lineage_origin_refusal(Some(TargetOrigin::Dump), context).is_none());
+            let replay = stack_lineage_origin_refusal(Some(TargetOrigin::Replay), context).unwrap();
+            assert!(replay.contains("TTD replay") && replay.contains("ThreadCreate"));
+        }
+        let kernel = stack_lineage_origin_refusal(
+            Some(TargetOrigin::Kernel),
+            lineage::ContextSource::Current,
+        )
+        .unwrap();
         assert!(kernel.contains("kernel targets"));
-        let absent = stack_lineage_origin_refusal(None).unwrap();
-        assert!(absent.contains("launch or attach_process"));
+        let absent = stack_lineage_origin_refusal(None, lineage::ContextSource::Current).unwrap();
+        assert!(absent.contains("launch/attach_process"));
 
         assert!(stack_lineage_arch_refusal(0x8664).is_none());
         for machine in [0x014c, 0xaa64, 0x01c4, 0xffff] {
@@ -24825,7 +24989,39 @@ mod tests {
         }
     }
 
-    /// **Every opener says what it opens, and a trace says `Recorded`.**
+    #[test]
+    fn stored_shadow_binding_requires_the_same_complete_bounded_stack() {
+        let stored = [
+            (0x1000, 0x2000, 0x3000, 0x4000),
+            (0x2000, 0, 0x3010, 0x4010),
+        ];
+        assert!(super::same_bounded_stack(&stored, false, &stored, false));
+        assert!(super::same_bounded_stack(&stored, true, &stored, true));
+        assert!(!super::same_bounded_stack(&stored, false, &stored, true));
+
+        for field in 0..4 {
+            let mut different = stored;
+            match field {
+                0 => different[0].0 += 1,
+                1 => different[0].1 += 1,
+                2 => different[0].2 += 1,
+                3 => different[0].3 += 1,
+                _ => unreachable!(),
+            }
+            assert!(
+                !super::same_bounded_stack(&stored, false, &different, false),
+                "coordinate {field} was not part of the stored/current context binding"
+            );
+        }
+        assert!(!super::same_bounded_stack(
+            &stored,
+            false,
+            &stored[..1],
+            false
+        ));
+    }
+
+    /// **Every opener says what it opens, and dumps remain distinct from replays.**
     ///
     /// The gate above is only as good as the classification feeding it, and the classification is
     /// a `match` with a wildcard arm — so the way it goes wrong is an opener quietly falling into
@@ -24858,13 +25054,13 @@ mod tests {
                 EngineOp::OpenDump {
                     path: "crash.dmp".into(),
                 },
-                Some(TargetOrigin::Recorded),
+                Some(TargetOrigin::Dump),
             ),
             (
                 EngineOp::OpenTrace {
                     path: "trace.run".into(),
                 },
-                Some(TargetOrigin::Recorded),
+                Some(TargetOrigin::Replay),
             ),
             (EngineOp::AttachKernelLocal, Some(TargetOrigin::Kernel)),
             (

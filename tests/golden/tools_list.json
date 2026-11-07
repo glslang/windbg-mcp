@@ -3404,6 +3404,7 @@
         "root": "object"
       },
       "params": [
+        "context: enum[\"current\"|\"stored_exception\"]|null",
         "frames: integer|null/uint32",
         "session_id: string|null",
         "thread_system_id: integer|null/uint32"

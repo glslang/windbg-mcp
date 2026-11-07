@@ -111,9 +111,9 @@ M4 adds state-neutral named-thread selection:
 
 Omitting it analyses the already-selected current thread. Supplying it maps an
 operating-system TID through a typed `dbgscope` guard and restores the prior
-process, thread and scope. A future `context: current | stored_exception`
-parameter still waits for M5; “current / faulting” is not a valid default
-because they are different contexts.
+process, thread and scope. M5 adds `context: current | stored_exception`;
+`current` remains the default because current and faulting are different
+contexts, and the stored event defines its own process and thread.
 
 ## 2. Technical corrections that shape the plan
 
@@ -404,7 +404,7 @@ It must not be smuggled into this read-only call as an implied history.
 | Local launched/attached x64 user process, current thread | M3 | V1 target |
 | Local x64 user process, arbitrary stopped thread | M4 | Requires selector/restore guard |
 | x64 user dump | M5 | Capability-based; no OS-version inference |
-| x64 TTD trace | M5 | Requires typed position/event evidence |
+| x64 TTD trace | Later (gated in M5) | Requires typed position/event evidence and fixtures |
 | x86 / WOW64 | Later | `not_applicable` or unsupported by named signal |
 | ARM64 / ARM64EC / ARM64X | Later | No x64 decoding or CET_U assumptions |
 | Kernel target / kernel dump | Separate design | Supervisor CET has different state/transitions |
@@ -430,7 +430,8 @@ worker and on its engine thread:
 No new off-thread DbgEng call is introduced. `SetInterrupt` remains the sole
 approved exception. Direct host queries such as
 `GetProcessMitigationPolicy`/`NtQueryInformationThread` live in the worker and
-never in the supervisor.
+never in the supervisor. They run only for a live local process: recorded dump
+and replay ids are never handed back to the host OS.
 
 A new op is automatically refused on the Secure Kernel roles by their
 allow-list, but tests still pin that refusal. Ordinary dump/process/trace/kernel
@@ -637,6 +638,26 @@ alignment, and left the original current-thread backtrace unchanged.
 **Purpose:** extend only to persisted targets that demonstrably carry the
 required evidence.
 
+**Dump profile complete (2026-11-07); TTD remains gated.** `TargetOrigin` now
+keeps dumps and replays separate. The public input explicitly selects `current`
+or `stored_exception`; the latter uses dbgscope commit
+`7fb925278a00278cb5fd3424e8c9b872e84cbb88`'s typed event guard, so stored
+DbgEng engine ids cannot be confused with OS ids and process/thread/scope are
+restored on success, error and unwind. A full `/ma` positive fixture preserved
+typed SSP and all six shadow returns in both contexts (6/6 exact matches). The
+checked-in small user-fault dump is the negative fixture: missing or partial
+state remains unavailable/inconclusive and the debugger-tier smoke test proves
+both context paths leave the original backtrace unchanged.
+
+Dump PIDs/TIDs are never queried through live host APIs. CET policy and origin
+are named `unavailable`; SSP absence remains distinct from readable SSP plus
+shadow-page gaps. A stored walk is joined to the selected event thread's typed
+SSP only after their bounded raw stacks agree exactly; otherwise the join is
+unavailable, never anomalous. Kernel dumps and bare image targets are refused
+before collection. TTD is not advertised: there is no checked-in replay fixture
+and no typed bounded `ThreadCreate` route yet, so accepting it would fail this
+milestone's own capability and state-neutrality gates.
+
 **Dump work:**
 
 - distinguish current versus stored-exception context explicitly;
@@ -661,6 +682,10 @@ required evidence.
 - old/minimal dumps produce `unavailable`/`inconclusive`, never a clean result;
 - the operation leaves the TTD position and current thread unchanged;
 - target support is capability-based and covered by tests.
+
+**Dump exit gate met. TTD exit gate open:** positive and negative dump fixtures
+cover current/stored contexts and restoration; replay work remains the three
+TTD bullets above and must not be inferred from dump support.
 
 ### M6 — Adversarial fixture and false-positive matrix
 

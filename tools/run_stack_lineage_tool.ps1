@@ -2,12 +2,15 @@
 param(
     [string] $Server,
     [string] $Fixture,
+    [string] $Dump,
     [ValidateSet('normal', 'tail', 'seh', 'threadpool', 'fiber')]
     [string] $Case = 'normal',
     [ValidateRange(1, 256)]
     [int] $Frames = 64,
     [Nullable[uint32]] $ThreadSystemId,
-    [switch] $SelectOtherThread
+    [switch] $SelectOtherThread,
+    [ValidateSet('current', 'stored_exception')]
+    [string] $Context = 'current'
 )
 
 Set-StrictMode -Version Latest
@@ -19,15 +22,24 @@ if (-not $Server) {
 if (-not (Test-Path -LiteralPath $Server -PathType Leaf)) {
     throw "windbg-mcp was not found at $Server; run cargo build first or pass -Server"
 }
-if (-not $Fixture) {
+if ($Fixture -and $Dump) {
+    throw '-Fixture and -Dump are mutually exclusive'
+}
+if (-not $Fixture -and -not $Dump) {
     $build = & (Join-Path $PSScriptRoot 'build_stack_lineage_fixture.ps1') | ConvertFrom-Json
     $Fixture = $build.output
 }
-if (-not (Test-Path -LiteralPath $Fixture -PathType Leaf)) {
+if ($Fixture -and -not (Test-Path -LiteralPath $Fixture -PathType Leaf)) {
     throw "stack-lineage fixture was not found at $Fixture"
+}
+if ($Dump -and -not (Test-Path -LiteralPath $Dump -PathType Leaf)) {
+    throw "stack-lineage dump was not found at $Dump"
 }
 if ($SelectOtherThread -and $null -ne $ThreadSystemId) {
     throw '-SelectOtherThread and -ThreadSystemId are mutually exclusive'
+}
+if (-not $Dump -and $Context -ne 'current') {
+    throw '-Context stored_exception requires -Dump'
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new()
@@ -83,20 +95,29 @@ try {
     } | ConvertTo-Json -Compress))
     $process.StandardInput.Flush()
 
-    $commandLine = '"{0}" {1}' -f ([IO.Path]::GetFullPath($Fixture)), $Case
-    $opened = Invoke-McpRequest 'tools/call' @{
-        name = 'launch'
-        arguments = @{ command_line = $commandLine }
+    if ($Dump) {
+        $opened = Invoke-McpRequest 'tools/call' @{
+            name = 'open_dump'
+            arguments = @{ path = [IO.Path]::GetFullPath($Dump) }
+        }
+    } else {
+        $commandLine = '"{0}" {1}' -f ([IO.Path]::GetFullPath($Fixture)), $Case
+        $opened = Invoke-McpRequest 'tools/call' @{
+            name = 'launch'
+            arguments = @{ command_line = $commandLine }
+        }
     }
     $session = $opened.result.structuredContent.session_id
     if (-not $session) {
-        throw "launch returned no session_id: $($opened | ConvertTo-Json -Compress -Depth 20)"
+        throw "target opener returned no session_id: $($opened | ConvertTo-Json -Compress -Depth 20)"
     }
 
-    Invoke-McpRequest 'tools/call' @{
-        name = 'go'
-        arguments = @{ session_id = $session }
-    } | Out-Null
+    if (-not $Dump) {
+        Invoke-McpRequest 'tools/call' @{
+            name = 'go'
+            arguments = @{ session_id = $session }
+        } | Out-Null
+    }
     $before = Invoke-McpRequest 'tools/call' @{
         name = 'backtrace'
         arguments = @{ session_id = $session; frames = $Frames }
@@ -121,7 +142,7 @@ try {
         }
         $ThreadSystemId = [uint32] $other
     }
-    $lineageArguments = @{ session_id = $session; frames = $Frames }
+    $lineageArguments = @{ session_id = $session; frames = $Frames; context = $Context }
     if ($null -ne $ThreadSystemId) {
         $lineageArguments.thread_system_id = [uint32] $ThreadSystemId
     }
