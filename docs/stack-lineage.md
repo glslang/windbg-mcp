@@ -1,8 +1,8 @@
 # Stack-lineage analysis
 
-`stack_lineage` is a read-only stopped-snapshot consistency check for active
-stack manipulation such as Stack Moonwalk derivatives. It correlates five
-independent observations:
+`stack_lineage` is a read-only consistency check over one stopped snapshot of a
+thread's stack. It correlates five independent observations and reports where
+they contradict one another:
 
 - the process's user-mode CET shadow-stack policy;
 - the selected thread's ordinary and shadow return sequences;
@@ -10,9 +10,16 @@ independent observations:
 - bounded instruction decoding immediately before each return address;
 - the selected thread's Win32 start function and any current frame inside it.
 
-It does not identify a named technique and does not prove historical
-provenance. A coherent synthetic chain can pass the observations available in
-one snapshot.
+The two directions are not symmetric. A contradiction among these observations
+is evidence that the ordinary return sequence does not describe how control
+actually arrived. Agreement is not evidence that it does: where the shadow
+sequence is unavailable — no policy, no SSP, or unreadable shadow pages — a
+synthetic chain assembled from unwind-coherent frames can satisfy every
+remaining observation, and V1 reports it clean.
+
+Techniques in the Stack Moonwalk family are the motivating case for the check,
+not what it decides. It does not identify a named technique and does not prove
+historical provenance.
 
 ## V1 support boundary
 
@@ -87,9 +94,14 @@ passes dump ids to `GetProcessMitigationPolicy` or
 clean `no_anomaly_observed`. An actual completed shadow contradiction still
 wins and makes the aggregate `anomalous`.
 
-TTD is still gated. Support requires a captured positive and negative replay
-fixture, measured SSP/shadow preservation, and a typed bounded `ThreadCreate`
-route that does not silently travel away from the caller-selected position.
+TTD is still gated. TTD `1.11.584.0` refused the measured fixture whenever
+shadow stacks were enabled, so its non-CET traces cannot establish SSP/shadow
+preservation. Support still requires positive and negative replay fixtures on a
+capable recorder/replay combination, plus typed bounded memory-access and
+`ThreadCreate` routes that restore the caller-selected position. A separate
+non-CET experiment correctly distinguished one planted return-slot write from
+25 call-written control slots, but that temporal result is not snapshot-profile
+qualification.
 
 ## Reading the result
 
