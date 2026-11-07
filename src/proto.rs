@@ -518,6 +518,12 @@ pub enum EngineOp {
         source: bool,
         patience_ms: u32,
     },
+    /// Correlate the current live x64 thread's ordinary, unwind, call-site and CET shadow-stack
+    /// evidence. Collection is read-only and remains on the worker's engine thread.
+    StackLineage {
+        /// How many frames to walk. Bounded by the supervisor before it gets here.
+        frames: u32,
+    },
     /// A run of instructions, as values and as the listing rendered from them.
     ///
     /// One op rather than `u` for [`Self::Backtrace`]'s reason: the answer is each instruction's

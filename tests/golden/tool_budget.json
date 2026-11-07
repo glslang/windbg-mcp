@@ -838,6 +838,15 @@
       "wire": 3091
     },
     {
+      "annotations": 74,
+      "description": 349,
+      "inputSchema": 421,
+      "modelVisible": 824,
+      "name": "stack_lineage",
+      "outputSchema": 7595,
+      "wire": 8524
+    },
+    {
       "annotations": 116,
       "description": 74,
       "inputSchema": 343,

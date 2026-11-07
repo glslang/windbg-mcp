@@ -16,6 +16,9 @@
 //! operator-installed driver; none loads DbgEng or starts MCP.
 //! [`hostclock::CLOCK_PROBE_FLAG`] emits the M7 cross-process clock test vector and likewise exits
 //! before either a debugger engine or the MCP runtime exists.
+//! [`stackprobe::PROBE_FLAG`] is the opt-in stack-lineage M0 capability probe. It reuses the
+//! worker's engine constructor, owns one disposable fixture process on one thread, emits a
+//! versioned observation, and exits before the MCP runtime exists.
 //! [`skcorrelate::TRANSACTION_PROTOCOL_FLAG`] drives the M7 three-worker lifecycle over a typed
 //! line protocol; the adapter owns public MCP calls while this engine-free role owns policy.
 //! [`skjoin::JOIN_FLAG`] is M7.2's deterministic join of three drained traces into one versioned
@@ -51,6 +54,7 @@ mod kdimage;
 mod kdprobe;
 mod kdtarget;
 mod kdwire;
+pub mod lineage;
 mod listen;
 mod livesrc;
 mod logbridge;
@@ -79,6 +83,7 @@ mod skservice;
 mod skservicetrace;
 mod sksession;
 mod sksym;
+mod stackprobe;
 mod structured;
 mod surface;
 mod target;
@@ -152,6 +157,7 @@ fn main() -> Result<()> {
     let is_sk_discovery = args
         .iter()
         .any(|arg| arg == skdispatch::DISCOVER_IDENTITY_FLAG);
+    let is_stack_lineage_probe = args.iter().any(|arg| arg == stackprobe::PROBE_FLAG);
     let is_h3_provider = args.iter().any(|arg| {
         matches!(
             arg.as_str(),
@@ -167,7 +173,12 @@ fn main() -> Result<()> {
     let to_file =
         matches!(service::requested(&args), Some(service::Role::Run)).then(service::log_path);
     init_logging(
-        is_worker || is_live_control || is_sk_kd_target || is_sk_discovery || is_h3_provider,
+        is_worker
+            || is_live_control
+            || is_sk_kd_target
+            || is_sk_discovery
+            || is_stack_lineage_probe
+            || is_h3_provider,
         to_file,
     );
     if args.iter().any(|arg| arg == hostclock::CLOCK_PROBE_FLAG) {
@@ -188,6 +199,11 @@ fn main() -> Result<()> {
         // The rest of the command line is the worker's half of the protocol channel — two
         // inherited pipe handles, which is why a worker started by hand cannot get anywhere.
         worker::run(&args);
+    }
+    if let Some(at) = args.iter().position(|arg| arg == stackprobe::PROBE_FLAG) {
+        // M0 only: one disposable live process and one synchronous engine thread, with no MCP
+        // surface. Construction stays in `worker.rs`; the probe receives only a borrowed engine.
+        return worker::run_stack_lineage_probe(&args[at + 1..]);
     }
     if let Some(at) = args.iter().position(|arg| arg == h3provider::CONTROL_FLAG) {
         // Engine-free child role: one typed h3probe handle and one line protocol, no MCP.

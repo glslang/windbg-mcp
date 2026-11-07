@@ -3142,6 +3142,11 @@ const MODEL_VISIBLE_CEILING: usize = 184_000;
 /// `driver_surface`'s output closure, from 11,952 -> 14,490 B. The payload moves 545,038 ->
 /// 547,576 B; the model-visible surface remains 179,902 B because output schemas are not sent to
 /// the model. The existing ceiling leaves 8,424 B (1.5%).
+///
+/// **`stack_lineage` stays under 556,000** (2026-12-05). Its final 9,774 B wire definition plus
+/// the array comma moves the payload to 554,812 B, leaving 1,188 B (0.2%). Its model-visible
+/// definition adds 1,773 B, taking the full surface to 181,675 B under the unchanged 184,000 B
+/// ceiling.
 const WIRE_CEILING: usize = 556_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -4286,6 +4291,7 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ),
         ("modules", json!({}), "error"),
         ("backtrace", json!({}), "error"),
+        ("stack_lineage", json!({}), "error"),
         ("disassemble", json!({}), "error"),
         // W2's five symbolic-inspection calls are all well formed, so each reaches the common
         // session refusal rather than being mistaken for an argument-schema check.
@@ -5608,7 +5614,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 14 of 108 tools (session, crash)"),
+        log.contains("serving 14 of 109 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5630,7 +5636,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 14 of 108 tools (session, crash)",
+            "except bench serves 14 of 109 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5694,7 +5700,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 32 of 108 tools (session, inspect) — except bench serves 14 of 108 tools \
+            "serving 33 of 109 tools (session, inspect) — except bench serves 14 of 109 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -5718,7 +5724,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 32, "{by_local:?}");
+    assert_eq!(by_local.len(), 33, "{by_local:?}");
     assert_eq!(by_bench.len(), 14, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(

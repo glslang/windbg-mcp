@@ -6,7 +6,7 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `managed` and `securekernel` extras. Explicit
-`--tools all` serves all 108 tools. Their definitions are paid before the model has asked anything, once
+`--tools all` serves all 109 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-04 by the executable
 reporting `initialize.serverInfo.version` as `0.24.0+g3cf5991b`, rather than
@@ -26,10 +26,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 82 | 139,770 B |
-| `all` | 108 | 179,902 B |
-| `session,inspect,exec,crash` | 49 | 85,568 B |
-| `session,inspect,crash` | 35 | 62,571 B |
+| *(absent)* — ordinary groups | 83 | 141,543 B |
+| `all` | 109 | 181,675 B |
+| `session,inspect,exec,crash` | 50 | 87,341 B |
+| `session,inspect,crash` | 36 | 64,344 B |
 | `crash` | 14 | 24,597 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of

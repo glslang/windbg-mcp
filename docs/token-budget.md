@@ -355,17 +355,17 @@ None of these is a bug. They are recorded because they were invisible, and
    | `securekernel` | 23 | 35,972 | 20.0% |
    | `exec` | 14 | 22,844 | 12.7% |
    | `session` | 11 | 18,290 | 10.2% |
-   | `inspect` | 21 | 37,882 | 21.1% |
+   | `inspect` | 22 | 39,655 | 21.8% |
    | `batch` | 1 | 10,296 | 5.7% |
    | `crash` | 3 | 7,473 | 4.2% |
    | `ttd` | 9 | 7,090 | 3.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 82 | 139,770 |
-   | `all` | 108 | 179,902 |
-   | `session,inspect,exec,crash` | 49 | 85,568 |
-   | `session,inspect,crash` | 35 | 62,571 |
+   | *(absent)* | 83 | 141,543 |
+   | `all` | 109 | 181,675 |
+   | `session,inspect,exec,crash` | 50 | 87,341 |
+   | `session,inspect,crash` | 36 | 64,344 |
    | `crash` | 14 | 24,597 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -511,6 +511,13 @@ None of these is a bug. They are recorded because they were invisible, and
    and the sum of serialized tool definitions as 547,457 B; the payload figure includes the
    `tools/list` result's surrounding fields. No recognition-only framework tool inherits the
    larger closure.
+
+   Stack-lineage M3 adds the 90th tool and its frozen policy, unwind, call-site and shadow-stack
+   result contract. Its golden row is **824 model-visible bytes** and **8,524 wire bytes** (7,595
+   B is output schema), moving the complete surface to **140,471 B** and the payload to **424,680
+   B**. The model ceiling stays at **142,000 B**; the wire ceiling moves deliberately to **425,000
+   B**, leaving 1,529 B (1.1%) and 320 B (0.08%) respectively. The tool already uses
+   `constraints_of`; this is one new output closure rather than an existing shared type expanding.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
