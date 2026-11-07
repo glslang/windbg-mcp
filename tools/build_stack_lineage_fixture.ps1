@@ -23,11 +23,18 @@ if (-not (Test-Path -LiteralPath $developerShell)) {
 $outputDirectoryPath = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force -Path $outputDirectoryPath | Out-Null
 $source = Join-Path $PSScriptRoot 'stack_lineage_fixture.c'
+$assembly = Join-Path $PSScriptRoot 'stack_lineage_synthetic.asm'
 $output = Join-Path $outputDirectoryPath 'stack_lineage_fixture.exe'
 $object = Join-Path $outputDirectoryPath 'stack_lineage_fixture.obj'
+$assemblyObject = Join-Path $outputDirectoryPath 'stack_lineage_synthetic.obj'
 $pdb = Join-Path $outputDirectoryPath 'stack_lineage_fixture.pdb'
 
-$buildOutput = & cl.exe /nologo /std:c17 /W4 /WX /O2 /Zi /GS /guard:cf $source `
+$assemblyOutput = & ml64.exe /nologo /c /Zi "/Fo$assemblyObject" $assembly 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw "ml64.exe failed with exit code $LASTEXITCODE`n$($assemblyOutput -join [Environment]::NewLine)"
+}
+
+$buildOutput = & cl.exe /nologo /std:c17 /W4 /WX /O2 /Zi /GS /guard:cf $source $assemblyObject `
     "/Fo:$object" "/Fe:$output" /link /incremental:no /debug:full "/pdb:$pdb" /opt:noref `
     /opt:noicf /guard:cf /guard:ehcont /cetcompat 2>&1
 if ($LASTEXITCODE -ne 0) {

@@ -3,7 +3,7 @@ param(
     [string] $Server,
     [string] $Fixture,
     [string] $Dump,
-    [ValidateSet('normal', 'tail', 'seh', 'threadpool', 'fiber')]
+    [ValidateSet('normal', 'tail', 'seh', 'threadpool', 'fiber', 'synthetic')]
     [string] $Case = 'normal',
     [ValidateRange(1, 256)]
     [int] $Frames = 64,
@@ -165,6 +165,18 @@ try {
         }
         if ($null -eq $lineage.result.structuredContent.thread.engine_id) {
             throw 'stack_lineage did not report the selected DbgEng thread id separately'
+        }
+    }
+    if (-not $Dump) {
+        $assessment = [string] $lineage.result.structuredContent.assessment
+        if ($Case -eq 'synthetic') {
+            if ($assessment -ne 'anomalous' -or
+                $lineage.result.structuredContent.shadow.status -ne 'anomaly' -or
+                [int] $lineage.result.structuredContent.shadow.evidence.coverage.mismatched -lt 1) {
+                throw "the active synthetic return was not detected: $($lineage.result.structuredContent | ConvertTo-Json -Compress -Depth 20)"
+            }
+        } elseif ($assessment -eq 'anomalous') {
+            throw "the normal $Case control was classified as anomalous: $($lineage.result.structuredContent | ConvertTo-Json -Compress -Depth 20)"
         }
     }
 

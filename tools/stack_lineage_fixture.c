@@ -7,7 +7,9 @@
 
 static volatile uintptr_t observed;
 
-__declspec(noinline) static DWORD stack_lineage_stop(uintptr_t marker) {
+DWORD synthetic_case(void);
+
+__declspec(noinline) DWORD stack_lineage_stop(uintptr_t marker) {
     observed ^= marker;
     __debugbreak();
     return (DWORD)observed;
@@ -90,7 +92,9 @@ __declspec(noinline) static DWORD fiber_case(void) {
 
 int main(int argc, char **argv) {
     if (argc != 2) {
-        fprintf(stderr, "usage: stack_lineage_fixture.exe normal|tail|seh|threadpool|fiber\n");
+        fprintf(stderr,
+                "usage: stack_lineage_fixture.exe "
+                "normal|tail|seh|threadpool|fiber|synthetic\n");
         return 2;
     }
     if (strcmp(argv[1], "normal") == 0) {
@@ -107,6 +111,9 @@ int main(int argc, char **argv) {
     }
     if (strcmp(argv[1], "fiber") == 0) {
         return (int)fiber_case();
+    }
+    if (strcmp(argv[1], "synthetic") == 0) {
+        return (int)synthetic_case();
     }
     fprintf(stderr, "unknown case: %s\n", argv[1]);
     return 2;
