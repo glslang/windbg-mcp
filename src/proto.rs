@@ -526,6 +526,9 @@ pub enum EngineOp {
         /// Operating-system thread id, or `None` for the already-selected current thread.
         #[serde(default)]
         thread_system_id: Option<u32>,
+        /// Register context to inspect: the selected current thread, or a dump's stored exception.
+        #[serde(default)]
+        context: crate::lineage::ContextSource,
     },
     /// A run of instructions, as values and as the listing rendered from them.
     ///
@@ -1110,7 +1113,8 @@ impl EngineOp {
     pub fn target_origin(&self) -> Option<TargetOrigin> {
         match self {
             Self::Launch { .. } | Self::AttachProcess { .. } => Some(TargetOrigin::LocalProcess),
-            Self::OpenDump { .. } | Self::OpenTrace { .. } => Some(TargetOrigin::Recorded),
+            Self::OpenDump { .. } => Some(TargetOrigin::Dump),
+            Self::OpenTrace { .. } => Some(TargetOrigin::Replay),
             Self::AttachKernel { .. } | Self::AttachKernelLocal => Some(TargetOrigin::Kernel),
             // A guest's kernel: the process ids in it are the captured machine's and were never
             // this host's, which is exactly what this variant means and what keeps
@@ -1127,14 +1131,18 @@ impl EngineOp {
 ///
 /// The distinction that matters to every user of this: **whose machine the target's process ids
 /// belong to.** A live local process's are this host's and can be asked about; a dump's and a
-/// trace's were this host's at some point in the past and have since been reissued to whatever is
-/// running now; a kernel's are the debugged machine's and were never this host's at all.
+/// trace's were some host's at some point in the past and have since been reissued to whatever is
+/// running now; a kernel's are the debugged machine's and were never this host's at all. Dumps and
+/// traces remain distinct because preserved crash context and replay navigation have different
+/// evidence and state-neutrality contracts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetOrigin {
     /// A user-mode process running on this machine, now — `launch` or `attach_process`.
     LocalProcess,
-    /// A file: a crash dump, or a TTD trace. Both replay a process that has already exited.
-    Recorded,
+    /// A user or kernel crash dump whose process ids no longer name live host processes.
+    Dump,
+    /// A TTD replay whose process ids no longer name live host processes.
+    Replay,
     /// A kernel, live or dumped. Its process ids are the target machine's.
     Kernel,
 }
@@ -1449,21 +1457,28 @@ mod tests {
     }
 
     #[test]
-    fn stack_lineage_thread_system_id_survives_the_worker_wire() {
-        for thread_system_id in [None, Some(0x1234)] {
-            let op = EngineOp::StackLineage {
-                frames: 64,
-                thread_system_id,
-            };
-            let encoded = serde_json::to_value(&op).unwrap();
-            let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
-            assert!(matches!(
-                decoded,
-                EngineOp::StackLineage {
+    fn stack_lineage_context_and_thread_survive_the_worker_wire() {
+        for context in [
+            crate::lineage::ContextSource::Current,
+            crate::lineage::ContextSource::StoredException,
+        ] {
+            for thread_system_id in [None, Some(0x1234)] {
+                let op = EngineOp::StackLineage {
                     frames: 64,
-                    thread_system_id: decoded_thread_system_id,
-                } if decoded_thread_system_id == thread_system_id
-            ));
+                    thread_system_id,
+                    context,
+                };
+                let encoded = serde_json::to_value(&op).unwrap();
+                let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
+                assert!(matches!(
+                    decoded,
+                    EngineOp::StackLineage {
+                        frames: 64,
+                        thread_system_id: decoded_thread_system_id,
+                        context: decoded_context,
+                    } if decoded_thread_system_id == thread_system_id && decoded_context == context
+                ));
+            }
         }
     }
 

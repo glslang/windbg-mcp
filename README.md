@@ -167,7 +167,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 
 ## Tools
 
-108 tools in ten `--tools` groups; the rows below split some of those groups by theme. The
+109 tools in ten `--tools` groups; the rows below split some of those groups by theme. The
 `--tools` column is the name that selects one — see
 [Serving fewer tools](docs/tool-surface.md#serving-fewer-tools---tools).
 

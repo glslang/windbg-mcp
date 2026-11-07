@@ -527,6 +527,12 @@ None of these is a bug. They are recorded because they were invisible, and
    deliberately to **427,000 B**, leaving 1,696 B (0.40%); the model ceiling leaves 1,206 B
    (0.86%).
 
+   M5's dump profile adds the explicit `current`/`stored_exception` selector and documents its
+   state-neutral typed event guard. The `stack_lineage` row becomes **1,773 model-visible bytes**
+   and **9,774 wire bytes**; its output schema is unchanged. Complete totals are **141,420 B**
+   model-visible and **425,930 B** on the wire, leaving 580 B (0.41%) under the model ceiling and
+   1,070 B (0.25%) under the wire ceiling.
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
    is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with

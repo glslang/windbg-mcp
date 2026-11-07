@@ -2498,7 +2498,11 @@ pub struct StackLineageArgs {
     /// Operating-system thread id to inspect. Omit to inspect the already-selected current thread.
     #[serde(default)]
     pub thread_system_id: Option<u32>,
-    /// Which stopped live x64 user session to inspect. Omit for the current session.
+    /// Register context to inspect. `current` uses the selected or named thread;
+    /// `stored_exception` uses a crash dump's stored exception context.
+    #[serde(default)]
+    pub context: Option<crate::lineage::ContextSource>,
+    /// Which stopped live or dump x64 user session to inspect. Omit for the current session.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -7232,9 +7236,11 @@ impl WindbgServer {
     /// Correlate one stopped thread's ordinary stack walk with typed unwind regions, bounded x64
     /// call-site decoding, its active CET shadow stack and its typed Win32 start function. Pass an
     /// OS thread id to inspect a non-current thread under a process/thread/scope restoration guard.
-    /// This is a stopped-snapshot consistency check, not proof of historical provenance. V1
-    /// supports only a stopped local x64 user process and leaves selection, scope and execution
-    /// state unchanged.
+    /// For a crash dump, choose `current` explicitly or inspect its typed `stored_exception`
+    /// context; dump-only host policy and thread-start facts remain unavailable. This is a
+    /// stopped-snapshot consistency check, not proof of historical provenance. V1 supports
+    /// stopped local processes and user dumps on x64, and leaves selection, scope and execution
+    /// state unchanged. TTD replay remains gated pending a typed bounded event route.
     #[rmcp::tool(
         annotations(
             title = "Analyse stack lineage",
@@ -7256,6 +7262,7 @@ impl WindbgServer {
                         .unwrap_or(DEFAULT_BACKTRACE_FRAMES)
                         .clamp(1, MAX_BACKTRACE_FRAMES),
                     thread_system_id: args.thread_system_id,
+                    context: args.context.unwrap_or_default(),
                 },
             )
             .await;

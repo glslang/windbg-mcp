@@ -839,12 +839,12 @@
     },
     {
       "annotations": 74,
-      "description": 472,
-      "inputSchema": 621,
-      "modelVisible": 1147,
+      "description": 705,
+      "inputSchema": 1014,
+      "modelVisible": 1773,
       "name": "stack_lineage",
       "outputSchema": 7896,
-      "wire": 9148
+      "wire": 9774
     },
     {
       "annotations": 116,
