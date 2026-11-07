@@ -6677,7 +6677,10 @@ mod tests {
 
     #[test]
     fn stack_lineage_is_refused_on_every_secure_kernel_session_kind() {
-        let op = EngineOp::StackLineage { frames: 32 };
+        let op = EngineOp::StackLineage {
+            frames: 32,
+            thread_system_id: None,
+        };
         for kind in [
             SessionKind::SecureKernel,
             SessionKind::SecureKernelLive,

@@ -4457,7 +4457,10 @@ fn execute(
                 .then(|| symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()))
                 .flatten(),
         ),
-        EngineOp::StackLineage { frames } => stack_lineage(e, frames as usize),
+        EngineOp::StackLineage {
+            frames,
+            thread_system_id,
+        } => stack_lineage(e, frames as usize, thread_system_id),
         EngineOp::Disassemble {
             address,
             count,
@@ -7650,12 +7653,27 @@ fn backtrace(
     Ok(Output::typed(render_backtrace(&trace, frames), trace))
 }
 
-/// The current stopped live x64 thread, correlated without changing engine selection or scope.
-fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
+/// One stopped live x64 thread, correlated without leaving engine selection or scope changed.
+fn stack_lineage(
+    e: &DebugEngine,
+    frame_cap: usize,
+    requested_thread_system_id: Option<u32>,
+) -> Result<Output, Failed> {
     require_stack_lineage_target(e)?;
+    let selection = requested_thread_system_id
+        .map(|thread_id| e.thread_selection_guard(thread_id))
+        .transpose()
+        .map_err(failed)?;
     let (attributed, frames_truncated) =
         walk_attributed(e, frame_cap, "stack_lineage").map_err(failed)?;
     let system_id = e.current_thread_system_id().map_err(failed)?;
+    if let Some(requested) = requested_thread_system_id
+        && requested != system_id
+    {
+        return Err(failed(format!(
+            "thread selection returned system id {system_id:#x} after {requested:#x} was requested"
+        )));
+    }
 
     let policy_observation = lineage_process_policy(e);
     let cet_policy = lineage::analyze_cet_policy(&policy_observation);
@@ -7718,6 +7736,7 @@ fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
         .collect::<Vec<_>>();
     let call_sites =
         lineage::analyze_call_sites(attributed.len() as u32, &call_inputs, frames_truncated);
+    let origin = collect_lineage_origin(e, system_id, &attributed);
 
     let mut unwind_by_frame = unwind
         .frames
@@ -7756,16 +7775,8 @@ fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
         })
         .collect::<Vec<_>>();
 
-    let origin = lineage::Signal {
-        status: lineage::SignalStatus::Unavailable,
-        reason: "thread-start origin is deferred until guarded arbitrary-thread selection"
-            .to_string(),
-        evidence: lineage::OriginEvidence {
-            start_address: None,
-        },
-    };
     let assessment = lineage::assess(
-        lineage::LIVE_X64_CURRENT_THREAD_REQUIRED,
+        lineage::LIVE_X64_THREAD_REQUIRED,
         &[
             (lineage::SignalKind::CetPolicy, cet_policy.status),
             (lineage::SignalKind::Shadow, shadow.status),
@@ -7780,7 +7791,7 @@ fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
         context_source: lineage::ContextSource::Current,
         thread: lineage::ThreadIdentity {
             system_id,
-            engine_id: None,
+            engine_id: selection.as_ref().map(|guard| guard.selected_engine_id()),
         },
         frames_truncated,
         cet_policy,
@@ -7792,12 +7803,68 @@ fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
         limitations: vec![
             "This describes one stopped snapshot; matching evidence is not historical provenance."
                 .to_string(),
-            "Only the debugger's already-selected current thread is inspected.".to_string(),
+            if selection.is_some() {
+                "The named thread was selected temporarily under a process/thread/scope restoration guard."
+                    .to_string()
+            } else {
+                "The debugger's already-selected current thread was inspected.".to_string()
+            },
+            "A thread-start frame match is weak corroboration; its absence is not anomalous."
+                .to_string(),
             "Indirect calls and frames without typed unwind coverage remain unresolved."
                 .to_string(),
         ],
     };
-    Ok(Output::typed(render_stack_lineage(&result), result))
+    let output = Output::typed(render_stack_lineage(&result), result);
+    if let Some(selection) = selection.as_ref() {
+        selection.restore().map_err(failed)?;
+    }
+    Ok(output)
+}
+
+fn collect_lineage_origin(
+    e: &DebugEngine,
+    thread_system_id: u32,
+    frames: &[AttributedFrame],
+) -> lineage::Signal<lineage::OriginEvidence> {
+    let observation = match crate::target::thread_start_address(thread_system_id) {
+        Err(reason) => lineage::OriginObservation::Failed { reason },
+        Ok(start_address) => {
+            let function = if start_address == 0 {
+                lineage::OriginFunction::Failed {
+                    reason: "the operating system returned a null thread start address".to_string(),
+                }
+            } else {
+                match e.function_extent(start_address) {
+                    Ok(FunctionExtent::Region { begin, end }) => {
+                        lineage::OriginFunction::Region(lineage::FunctionRange {
+                            start: begin,
+                            end,
+                        })
+                    }
+                    Ok(FunctionExtent::NoEntry) => lineage::OriginFunction::NoEntry,
+                    Ok(FunctionExtent::Unsupported(_)) => lineage::OriginFunction::Unsupported,
+                    Err(error) => lineage::OriginFunction::Failed {
+                        reason: error.to_string(),
+                    },
+                }
+            };
+            lineage::OriginObservation::Observed(lineage::OriginInput {
+                start_address,
+                symbol: if start_address == 0 {
+                    None
+                } else {
+                    e.symbol_for(start_address)
+                },
+                function,
+                frames: frames
+                    .iter()
+                    .map(|frame| (frame.frame.index, frame.frame.instruction_offset))
+                    .collect(),
+            })
+        }
+    };
+    lineage::analyze_origin(&observation)
 }
 
 fn require_stack_lineage_target(e: &DebugEngine) -> Result<(), Failed> {
@@ -8062,13 +8129,14 @@ fn frame_shadow_evidence(
 
 fn render_stack_lineage(result: &lineage::StackLineage) -> String {
     format!(
-        "Stack lineage: {:?}. {} frame(s), shadow {:?}, unwind {:?}, call sites {:?}.\n\
+        "Stack lineage: {:?}. {} frame(s), shadow {:?}, unwind {:?}, call sites {:?}, origin {:?}.\n\
          This is snapshot consistency evidence, not proof of provenance.",
         result.assessment,
         result.frames.len(),
         result.shadow.status,
         result.unwind.status,
         result.call_sites.status,
+        result.origin.status,
     )
 }
 

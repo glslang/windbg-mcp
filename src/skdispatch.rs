@@ -24,18 +24,16 @@ use dbgscope::dbgeng::{
     WaitOutcome,
 };
 use iced_x86::{Decoder, DecoderOptions};
-use windows_sys::Wdk::System::Threading::{
-    NtQueryInformationThread, ThreadQuerySetWin32StartAddress,
-};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_ALL_AMD64, CONTEXT_FULL_AMD64, GetThreadContext, SetThreadContext,
 };
-use windows_sys::Win32::System::Threading::{CreateMutexW, OpenThread, THREAD_QUERY_INFORMATION};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 #[cfg(target_arch = "x86_64")]
 use windows_sys::Win32::System::Threading::{
-    ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
+    OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION,
+    THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
 };
 
 use crate::sk;
@@ -211,34 +209,7 @@ fn exact_symbol(symbol: &Option<(String, u64)>, expected: &str) -> bool {
 
 /// Read the selected local vmwp thread's Win32 start address for stop attribution.
 fn thread_start_address(thread_id: u32) -> Result<u64> {
-    // SAFETY: the id came from DbgEng for the stopped local vmwp target. The handle is used only
-    // for this query and closed before the function returns.
-    let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, thread_id) };
-    if thread.is_null() {
-        return Err(std::io::Error::last_os_error())
-            .with_context(|| format!("opening vmwp thread {thread_id:#x} for attribution"));
-    }
-    let mut address = 0usize;
-    // SAFETY: `thread` has query access and `address` is a correctly sized writable pointer for
-    // ThreadQuerySetWin32StartAddress. No return-length pointer is required for this fixed result.
-    let status = unsafe {
-        NtQueryInformationThread(
-            thread,
-            ThreadQuerySetWin32StartAddress,
-            std::ptr::from_mut(&mut address).cast(),
-            std::mem::size_of::<usize>() as u32,
-            std::ptr::null_mut(),
-        )
-    };
-    // SAFETY: closes the non-null handle returned by OpenThread above.
-    unsafe { CloseHandle(thread) };
-    if status < 0 {
-        bail!(
-            "querying vmwp thread {thread_id:#x} start address failed with NTSTATUS {:#010x}",
-            status as u32
-        );
-    }
-    Ok(address as u64)
+    crate::target::thread_start_address(thread_id).map_err(anyhow::Error::msg)
 }
 
 fn debug_wait_remaining(deadline: Instant, activity: Option<&WaitActivity>) -> Duration {

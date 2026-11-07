@@ -518,11 +518,14 @@ pub enum EngineOp {
         source: bool,
         patience_ms: u32,
     },
-    /// Correlate the current live x64 thread's ordinary, unwind, call-site and CET shadow-stack
-    /// evidence. Collection is read-only and remains on the worker's engine thread.
+    /// Correlate one live x64 thread's ordinary, unwind, call-site and CET shadow-stack evidence.
+    /// Collection and guarded thread selection remain on the worker's engine thread.
     StackLineage {
         /// How many frames to walk. Bounded by the supervisor before it gets here.
         frames: u32,
+        /// Operating-system thread id, or `None` for the already-selected current thread.
+        #[serde(default)]
+        thread_system_id: Option<u32>,
     },
     /// A run of instructions, as values and as the listing rendered from them.
     ///
@@ -1442,6 +1445,25 @@ mod tests {
                         && managed_secure_kernel_peer == managed_peer
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn stack_lineage_thread_system_id_survives_the_worker_wire() {
+        for thread_system_id in [None, Some(0x1234)] {
+            let op = EngineOp::StackLineage {
+                frames: 64,
+                thread_system_id,
+            };
+            let encoded = serde_json::to_value(&op).unwrap();
+            let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
+            assert!(matches!(
+                decoded,
+                EngineOp::StackLineage {
+                    frames: 64,
+                    thread_system_id: decoded_thread_system_id,
+                } if decoded_thread_system_id == thread_system_id
+            ));
         }
     }
 
