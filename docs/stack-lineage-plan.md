@@ -692,6 +692,22 @@ TTD bullets above and must not be inferred from dump support.
 **Purpose:** prove the detector sees an active inconsistency and survives normal
 Windows control-flow transitions.
 
+**M6 complete (2026-11-07):** the CET-compatible fixture now links one small
+x64 MASM arm whose inner function replaces its ordinary caller return with a
+different, real call-return address inside the same typed unwind region. It
+does not write the shadow stack and breaks before the mismatched `RET` can
+execute. Through the public MCP tool this produced an unambiguous shadow
+`anomaly`: four of five eligible returns matched, with one ordinary-only forged
+return and the original return retained as shadow-only. The aggregate was
+`anomalous` even though call-site and origin evidence remained unavailable.
+
+The PowerShell runner now asserts that result and also asserts that normal,
+tail-call, SEH continuation, thread-pool and fiber controls are never
+anomalous. An opt-in MCP smoke test builds and runs all six arms under
+`WINDBG_MCP_STACK_LINEAGE_FIXTURE=1`, compares every before/after backtrace,
+and owns teardown while the synthetic arm is still stopped. No mismatch is
+executed and the fixture exposes no reusable spoofing API.
+
 The opt-in Windows fixture is env-gated as
 `WINDBG_MCP_STACK_LINEAGE_FIXTURE=1`. Its arms stop at a common observation
 point:
@@ -720,6 +736,11 @@ must stop before that failure so there is evidence to inspect.
 - the replay/continuation control demonstrates the stated detection limit;
 - `docs/smoke-test.md` records exact prerequisites and commands;
 - repeated runs on the supported DbgEng build are stable.
+
+**Exit gate met:** the synthetic arm was repeatably caught for the raw shadow
+reason above; all five normal controls stayed inconclusive for their documented
+unwind/call-site/origin gaps; the exact opt-in command and prerequisites are in
+[`smoke-test.md`](smoke-test.md).
 
 ### M7 — Release hardening and documentation
 

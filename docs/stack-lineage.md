@@ -109,6 +109,7 @@ Build the fixture and run one case through the public MCP tool:
 $build = .\tools\build_stack_lineage_fixture.ps1 | ConvertFrom-Json
 .\tools\run_stack_lineage_tool.ps1 -Fixture $build.output -Case normal
 .\tools\run_stack_lineage_tool.ps1 -Fixture $build.output -Case threadpool -SelectOtherThread
+.\tools\run_stack_lineage_tool.ps1 -Fixture $build.output -Case synthetic
 .\tools\run_stack_lineage_tool.ps1 -Dump .\target\stack-lineage-observations\normal-full.dmp -Context current
 .\tools\run_stack_lineage_tool.ps1 -Dump .\target\stack-lineage-observations\normal-full.dmp -Context stored_exception
 ```
@@ -121,6 +122,12 @@ non-current fixture thread, verifies both reported id namespaces, and uses the
 same before/after check to prove the original selection was restored.
 `-Dump` switches the opener to `open_dump`; `-Context` chooses `current` or
 `stored_exception` while preserving the same before/after check.
+
+The `synthetic` arm changes one ordinary return to another valid call return in
+the same typed unwind region, leaves CET's shadow entry untouched, and stops
+before executing `RET`. The runner requires `assessment: anomalous`, a shadow
+`anomaly`, and non-zero mismatch coverage, then ends the process at that stop.
+It also rejects an anomalous result from any of the five normal controls.
 
 On the measured 2026-11-07 host all five public-tool controls reproduced M0's
 exact shadow alignment: 6/6, 3/3, 4/4, 5/5, and 3/3 respectively. All returned
@@ -144,6 +151,13 @@ both `current` and `stored_exception`; each matched 6/6 and returned
 The checked-in small user-fault dump is the negative fixture: the debugger-tier
 smoke test exercises both contexts, requires missing/partial evidence not to
 become an anomaly, and proves the current backtrace is identical afterwards.
+
+On the measured adversarial arm, four of five eligible returns matched. The
+forged ordinary return appeared under `ordinary_only`, its original CET entry
+under `shadow_only`, and the aggregate was `anomalous`; call-site and origin
+gaps did not suppress that completed contradiction. Run the complete opt-in
+matrix with `WINDBG_MCP_STACK_LINEAGE_FIXTURE=1` as documented in
+[smoke-test.md](smoke-test.md).
 
 The lower-level capability measurements and full-dump preservation result are
 in [stack-lineage-probe.md](stack-lineage-probe.md).

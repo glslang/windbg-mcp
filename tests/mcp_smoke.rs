@@ -10402,6 +10402,84 @@ fn stack_lineage_distinguishes_dump_contexts_without_querying_the_host() {
     server.call_tool("end_session", json!({ "session_id": session }), STEP);
 }
 
+/// The opt-in adversarial fixture is caught while its synthetic return is active, and every
+/// ordinary Windows control stays non-anomalous through the same public MCP route.
+///
+/// The assembly arm changes one ordinary return to another valid call return inside the same
+/// typed unwind region and stops before executing the mismatched `RET`. It does not alter the
+/// shadow stack or attempt a reusable continuation. The PowerShell runner owns teardown and also
+/// compares the selected backtrace before/after every call.
+#[test]
+fn stack_lineage_detects_the_active_synthetic_fixture_without_false_positive_controls() {
+    if std::env::var_os("WINDBG_MCP_STACK_LINEAGE_FIXTURE").is_none() {
+        skip("set WINDBG_MCP_STACK_LINEAGE_FIXTURE=1 to build and run the adversarial fixture");
+        return;
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output_directory = root.join("target/stack-lineage-fixture-m6");
+    let built = Command::new("powershell.exe")
+        .args(["-NoLogo", "-NoProfile", "-File"])
+        .arg(root.join("tools/build_stack_lineage_fixture.ps1"))
+        .arg("-OutputDirectory")
+        .arg(&output_directory)
+        .output()
+        .expect("start the stack-lineage fixture build");
+    assert!(
+        built.status.success(),
+        "fixture build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let build: Value = serde_json::from_slice(&built.stdout)
+        .unwrap_or_else(|error| panic!("fixture build emitted no JSON ({error}): {built:?}"));
+    let fixture = build["output"]
+        .as_str()
+        .unwrap_or_else(|| panic!("fixture build returned no output path: {build}"));
+
+    for case_name in ["normal", "tail", "seh", "threadpool", "fiber", "synthetic"] {
+        let ran = Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-File"])
+            .arg(root.join("tools/run_stack_lineage_tool.ps1"))
+            .arg("-Server")
+            .arg(EXE)
+            .arg("-Fixture")
+            .arg(fixture)
+            .arg("-Case")
+            .arg(case_name)
+            .arg("-Frames")
+            .arg("64")
+            .output()
+            .unwrap_or_else(|error| panic!("start the {case_name} fixture runner: {error}"));
+        assert!(
+            ran.status.success(),
+            "{case_name} fixture failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let data: Value = serde_json::from_slice(&ran.stdout).unwrap_or_else(|error| {
+            panic!(
+                "{case_name} fixture emitted no result JSON ({error}): {}",
+                String::from_utf8_lossy(&ran.stdout)
+            )
+        });
+        if case_name == "synthetic" {
+            assert_eq!(data["assessment"], "anomalous", "{data:#}");
+            assert_eq!(data["shadow"]["status"], "anomaly", "{data:#}");
+            assert!(
+                data["shadow"]["evidence"]["coverage"]["mismatched"]
+                    .as_u64()
+                    .is_some_and(|count| count > 0),
+                "the verdict did not retain the planted mismatch: {data:#}"
+            );
+        } else {
+            assert_ne!(
+                data["assessment"], "anomalous",
+                "the {case_name} control was a false positive: {data:#}"
+            );
+        }
+    }
+}
+
 /// **The same fault on a 32-bit target, which is a different ABI rather than a smaller dump.**
 ///
 /// Measured by building one program twice and having it print its own record: a 32-bit C++ throw
