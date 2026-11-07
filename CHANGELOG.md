@@ -53,6 +53,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the version's release tag — not the commit, so a rebuild does not make a client approve the
   skill again; those pages are build inputs too, and `skills/` and `docs/**/*.md` are
   checked out with LF everywhere so a Windows build serves the same bytes and digests as any other.
+- **`stack_lineage` detects active Stack Moonwalk-style contradictions without
+  claiming that a coherent stack is authentic.** On stopped local x64 user
+  processes it correlates typed unwind coverage, bounded call-site decoding,
+  CET policy and ordinary/shadow returns; it can temporarily select an OS TID
+  through dbgscope's restoration guard. On x64 user dumps it can inspect the
+  current or typed stored-exception context through a distinct event guard and
+  never queries the host with recorded process/thread ids. Every signal keeps
+  gaps and coverage explicit, and the aggregate is `anomalous`,
+  `no_anomaly_observed`, or `inconclusive`. The CET-compatible adversarial
+  fixture plants one active ordinary/shadow return mismatch and catches it
+  while normal, tail-call, SEH, thread-pool and fiber controls stay
+  non-anomalous. TTD, kernel and non-x64 profiles remain explicitly gated.
 
 ### Changed
 

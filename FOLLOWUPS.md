@@ -87,6 +87,9 @@ reopen it). An unmarked line is simply open.
 - [Item 134](#134-windbg-mcp-the-transition-drain-faults-on-an-unattributed-ntdlldbgbreakpoint-stop-in-vmwp) — [windbg-mcp] The transition drain faults on an unattributed `ntdll!DbgBreakPoint` stop in `vmwp` — **implementation landed; live drain unexercised**
 - [Item 135](#135-windbg-mcp-a-secure-kernel-debuggers-public-peer-is-kept-unresolved-after-its-controller-has-released) — [windbg-mcp] A Secure Kernel debugger's public peer is kept unresolved after its controller has released
 - [Item 136](#136-windbg-mcp-dispatcher-discovery-waits-sixty-seconds-for-one-arrival-that-sometimes-never-comes) — [windbg-mcp] Dispatcher discovery waits sixty seconds for one arrival that sometimes never comes
+- [Item 137](#137-windbg-mcp--dbgscope-stack-lineage-temporal-evidence-and-ttd-replay-profile) — [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
+- [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
+- [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2307,11 +2310,103 @@ dispatcher.
     as the precedent;
   - the two runs' `k4-auto-k3-sk-live-identity.log`.
 
+## 137. [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
+
+**Repo:** `windbg-mcp` and `dbgscope`. **Origin:** stack-lineage M5/M7, 2026-11-07.
+
+The snapshot tool can catch an inconsistency only while it exists. A restored
+synthetic stack and a genuine chain can produce the same later state, while a
+cloned/template chain may remain coherent at every one position and reveal
+itself only by repeating across unrelated activity. Neither case can be
+inferred from one `StackLineage` value.
+
+There are two gates, in this order:
+
+1. Admit one x64 TTD position as a capability profile. Capture positive and
+   negative replay fixtures; establish whether typed `ssp` and shadow pages are
+   position-correct; add bounded typed `ThreadCreate` event access in dbgscope;
+   and prove process, thread, scope and TTD position restoration on success,
+   error and unwind.
+2. Design temporal evidence over an explicit caller-selected list of snapshots
+   or positions. Define which fields are comparable across time and a
+   false-positive matrix for normal repeated call paths before scoring template
+   rigidity. An opt-in workflow that moves execution must have its own mutation,
+   stop and restoration contract; it is not an implicit mode of the read-only
+   snapshot call.
+
+**Why deferred:** no checked-in TTD fixture currently proves shadow-state
+preservation, and dbgscope exposes `ThreadCreate` only through raw data-model
+output. Adding a loop over the current tool would create movement without an
+owned position guard and would turn absence into history.
+
+**Where it picks up:** `stack_lineage_origin_refusal` and the stored-context
+collector in `src/worker.rs`, typed TTD position/event APIs in dbgscope,
+`tests/mcp_smoke.rs`, and the M5/temporal sections of
+[`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
+
+## 138. [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
+
+**Repo:** `windbg-mcp` and `dbgscope`. **Origin:** stack-lineage M7 support audit, 2026-11-07.
+
+V1's evidence rules are x64 facts: CET_U and `ssp`, x64 runtime-function
+coverage, at most fifteen instruction bytes before a return, and x64
+direct/indirect call decoding. Reusing that profile for x86/WoW64,
+ARM64/ARM64EC or ARM64X would produce a mostly empty result that looked
+analysed, so those machines are refused by name.
+
+**What would close it:** one profile per architecture family, each with control
+and adversarial fixtures, a typed register/context route, its real unwind and
+leaf-function rules, architecture-correct call/return decoding, and a defined
+independent return-protection signal. WoW64 also needs an explicit choice and
+tests for which machine/context owns each frame. The common aggregate may be
+reused only after the profile defines which signals are required and what their
+coverage means.
+
+**Why deferred:** only x64 has measured ordinary/shadow alignment and an active
+contradiction fixture. ARM64 return-address protection is not x64 CET with new
+register names, and x86 unwind/no-entry semantics make today's coverage rules
+wrong even before shadow evidence is considered.
+
+**Where it picks up:** `stack_lineage_arch_refusal`, `src/lineage.rs`,
+dbgscope's typed register/function-extent APIs, and the fixture builder under
+`tools/`.
+
+## 139. [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
+
+**Repo:** `windbg-mcp` and `dbgscope`. **Origin:** stack-lineage M7 support audit, 2026-11-07.
+
+Kernel targets are not admitted by changing the user-mode address checks.
+Supervisor CET has different state, privilege transitions and interrupt/trap
+frames; a live kernel can also be moving unless the debugger owns a real stop.
+A kernel dump may retain a different subset again. Applying the user profile
+would misclassify transitions and could compare an ordinary kernel walk with
+the wrong protected-return source.
+
+**What would close it:** first measure typed supervisor-CET state and ordinary
+frame mapping on a stopped live x64 kernel and on named dump producers. Define
+transition-frame eligibility, per-CPU/thread selection, page-read gaps and
+required signals; then build normal interrupt, exception, syscall and context-
+switch controls plus an adversarial inconsistency fixture. Selection and state
+reads that are generally useful belong in dbgscope, under typed restoration
+guards; the worker remains their only MCP-side caller.
+
+**Why deferred:** there is no measured supervisor-CET transport or
+false-positive matrix. The existing kernel and Secure Kernel sessions have
+separate ownership/stop contracts, so user-mode V1 cannot safely generalise to
+them.
+
+**Where it picks up:** the target-kind gate in `src/worker.rs`, dbgscope's
+kernel context APIs, the live-kernel smoke tier, and a separate design next to
+[`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
 closed since this record was written, and the record is kept with them in it: what a cluster was
 filed against is most of why the items left in it are worded the way they are.
+
+Items 137-139 come from stack-lineage M7's explicit deferral of temporal/TTD,
+non-x64 and kernel evidence profiles (2026-11-07).
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

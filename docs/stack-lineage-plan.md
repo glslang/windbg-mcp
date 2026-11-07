@@ -97,7 +97,7 @@ predicted here.
 
 The first public version accepted only:
 
-```
+```text
 stack_lineage
   session_id : string | null
   frames     : integer | null    // default 32, maximum 256, as backtrace
@@ -105,7 +105,7 @@ stack_lineage
 
 M4 adds state-neutral named-thread selection:
 
-```
+```text
   thread_system_id : integer | null
 ```
 
@@ -241,7 +241,7 @@ observations about a stopped snapshot, not intent or provenance.
 
 Coverage is explicit:
 
-```
+```text
 Coverage {
   walked       : u32
   eligible     : u32
@@ -263,7 +263,7 @@ missing evidence, not target evidence.
 
 The planned structured result is:
 
-```
+```text
 StackLineage {
   assessment       : anomalous | no_anomaly_observed | inconclusive
   architecture     : string
@@ -745,6 +745,28 @@ unwind/call-site/origin gaps; the exact opt-in command and prerequisites are in
 ### M7 — Release hardening and documentation
 
 **Purpose:** make the public promise match the measured implementation.
+
+**M7 complete (2026-11-07):** the served 90-tool surface was re-measured at
+141,420 model-visible bytes and 425,930 wire bytes; `stack_lineage` accounts for
+1,773 and 9,774 bytes respectively, and the 11-tool `inspect` group is 15,258
+bytes. All 28 documented surface figures agree with the running server.
+
+The public guide now gives abridged `anomalous`, `no_anomaly_observed` and
+`inconclusive` examples, an action for every aggregate and signal status, the
+active-sampling requirement, and a capability-based target matrix anchored by
+the measured Windows/DbgEng/x64 host without making that build an allowlist.
+The rendered tool answer carries the same next action without expanding the
+wire schema. The decision log freezes contradiction-not-provenance semantics;
+`FOLLOWUPS.md` items 137-139 give explicit gates for temporal/TTD, non-x64 and
+kernel evidence. The release checklist runs the six-arm fixture separately on
+a CET-capable x64 host so hosted CI cannot turn missing hardware into a false
+green.
+
+**Exit gate met:** strict formatting and Clippy pass; 1,675 unit tests and 185
+default MCP smoke tests pass with 29 environment-specific tests ignored; the
+pinned Markdown linter reports zero findings across 81 files; and the opt-in
+live fixture again caught the planted shadow contradiction while all five
+controls stayed non-anomalous and every selection was restored.
 
 **Work:**
 

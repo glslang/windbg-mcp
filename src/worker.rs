@@ -8273,6 +8273,7 @@ fn frame_shadow_evidence(
 fn render_stack_lineage(result: &lineage::StackLineage) -> String {
     format!(
         "Stack lineage: {:?}. {} frame(s), shadow {:?}, unwind {:?}, call sites {:?}, origin {:?}.\n\
+         {}\n\
          This is snapshot consistency evidence, not proof of provenance.",
         result.assessment,
         result.frames.len(),
@@ -8280,7 +8281,26 @@ fn render_stack_lineage(result: &lineage::StackLineage) -> String {
         result.unwind.status,
         result.call_sites.status,
         result.origin.status,
+        stack_lineage_guidance(result.assessment),
     )
+}
+
+fn stack_lineage_guidance(assessment: lineage::Assessment) -> &'static str {
+    match assessment {
+        lineage::Assessment::Anomalous => {
+            "Preserve this stopped state or dump and inspect every signal marked Anomaly; the \n\
+             per-frame evidence names the contradictory return addresses."
+        }
+        lineage::Assessment::NoAnomalyObserved => {
+            "No required V1 signal contradicted this snapshot. Sample again while the suspected \n\
+             stack manipulation is active; this result does not authenticate earlier history."
+        }
+        lineage::Assessment::Inconclusive => {
+            "Inspect each required signal that is not Pass and its reason. Recapture missing \n\
+             pages or state, raise the frame bound when truncated, or use a supported stopped \n\
+             live x64 context before drawing a clean conclusion."
+        }
+    }
 }
 
 fn lineage_address(value: u64) -> String {
@@ -24987,6 +25007,22 @@ mod tests {
             let reason = stack_lineage_arch_refusal(machine).unwrap();
             assert!(reason.contains("x64") && reason.contains("WoW64/x86"));
         }
+    }
+
+    #[test]
+    fn every_stack_lineage_assessment_renders_an_action_without_claiming_provenance() {
+        let anomaly = stack_lineage_guidance(lineage::Assessment::Anomalous);
+        assert!(anomaly.contains("Preserve") && anomaly.contains("contradictory"));
+
+        let clean = stack_lineage_guidance(lineage::Assessment::NoAnomalyObserved);
+        assert!(clean.contains("Sample again") && clean.contains("does not authenticate"));
+
+        let inconclusive = stack_lineage_guidance(lineage::Assessment::Inconclusive);
+        assert!(
+            inconclusive.contains("not Pass")
+                && inconclusive.contains("Recapture")
+                && inconclusive.contains("raise the frame bound")
+        );
     }
 
     #[test]
