@@ -29,6 +29,23 @@ event carries DbgEng process-relative engine ids, not host ids. Both restore the
 original process, thread and scope; the call does not move execution or leave
 debugger selection changed.
 
+Support is capability-gated, not an OS or DbgEng version allowlist. The
+measured qualification host was x64 Windows `10.0.26300` with DbgEng
+`10.0.29661.1004`, a CPU advertising CET shadow stacks, and a target whose
+mitigation policy enabled them. Another build is accepted when it supplies the
+same typed x64 context, `ssp` register and readable target pages; missing facts
+remain `unavailable` or `error` rather than being inferred from a version.
+
+| Target profile | Evidence V1 can collect | Why another profile is refused or limited |
+|---|---|---|
+| stopped local x64 process | live CET policy, typed SSP/shadow pages, x64 unwind/call-site evidence, best-effort thread origin | supported current or named OS thread |
+| x64 user dump | typed current or stored-exception walk, SSP/shadow pages where captured, x64 unwind/call-site evidence | host policy and thread origin cannot be safely recovered from recorded ids, so a clean aggregate is not earned |
+| TTD replay | none claimed by V1 | needs positive/negative SSP-preservation fixtures and bounded typed `ThreadCreate` navigation with position restoration |
+| x86/WoW64 | none claimed by V1 | needs its own calling convention, unwind/no-entry rules, shadow mapping and decoder profile |
+| ARM64/ARM64EC/ARM64X | none claimed by V1 | needs architecture-specific unwind and return-protection evidence; x64 CET_U rules do not apply |
+| kernel target or dump | none claimed by V1 | supervisor CET state and kernel transitions need a separate evidence and false-positive profile |
+| remote live process | none claimed by V1 | local policy and thread-origin APIs cannot identify a process hosted elsewhere |
+
 Arguments:
 
 ```json
@@ -89,6 +106,68 @@ Each signal separately reports `pass`, `anomaly`, `unavailable`,
 truncation, indirect calls, overlapping x86 decodes, possible tail/thunk
 transfers and absent unwind entries never become a pass.
 
+Use the aggregate as a next-action selector:
+
+- `anomalous`: preserve the exact stopped state or dump, then inspect each
+  signal and frame marked `anomaly`; `ordinary_only`, `shadow_only`, and the
+  per-frame reasons identify the contradictory return addresses;
+- `no_anomaly_observed`: every required V1 signal completed and passed for this
+  snapshot only; sample again while the suspected manipulation is active, and
+  do not treat coherence as authentication of earlier history;
+- `inconclusive`: inspect every required signal that is not `pass` and its
+  reason; recapture omitted pages/state, raise `frames` if
+  `frames_truncated` is true, or use a supported stopped live x64 context.
+
+At signal level, `unavailable` asks for missing target state or a supported
+profile, `not_applicable` says that signal cannot decide this target, and
+`error` asks the caller to address the reported collection failure before
+retrying. A completed `anomaly` is not weakened by any of those secondary
+gaps.
+
+These abridged examples show the three aggregate readings. The first is the
+measured synthetic arm:
+
+```json
+{
+  "assessment": "anomalous",
+  "shadow": {
+    "status": "anomaly",
+    "evidence": {
+      "coverage": { "eligible": 5, "matched": 4, "mismatched": 1 },
+      "ordinary_only": [{ "frame_index": 1, "address": "0x..." }],
+      "shadow_only": [{ "shadow_index": 1, "address": "0x..." }]
+    }
+  }
+}
+```
+
+A fully covered live profile can produce a clean snapshot result. This is an
+illustrative contract shape, not a provenance claim and not the measured
+control result below:
+
+```json
+{
+  "assessment": "no_anomaly_observed",
+  "cet_policy": { "status": "pass" },
+  "shadow": { "status": "pass" },
+  "unwind": { "status": "pass" },
+  "call_sites": { "status": "pass" }
+}
+```
+
+An otherwise coherent dump remains explicitly incomplete because live-only
+facts are absent:
+
+```json
+{
+  "assessment": "inconclusive",
+  "cet_policy": { "status": "unavailable" },
+  "shadow": { "status": "pass" },
+  "unwind": { "status": "pass" },
+  "origin": { "status": "unavailable" }
+}
+```
+
 A direct call outside the visible inner frame is not by itself anomalous:
 optimized tail calls legitimately produce that shape. V1 records it as
 unresolved until a future bounded control-flow check can exclude a tail or
@@ -116,7 +195,8 @@ $build = .\tools\build_stack_lineage_fixture.ps1 | ConvertFrom-Json
 
 The runner launches an MCP server, stops at the fixture's stable break, calls
 `backtrace`, `stack_lineage`, then `backtrace` again, and fails if the two stack
-snapshots differ. Cases are `normal`, `tail`, `seh`, `threadpool`, and `fiber`.
+snapshots differ. Cases are `normal`, `tail`, `seh`, `threadpool`, `fiber`, and
+`synthetic`.
 `-ThreadSystemId` selects an explicit OS TID. `-SelectOtherThread` discovers a
 non-current fixture thread, verifies both reported id namespaces, and uses the
 same before/after check to prove the original selection was restored.
@@ -128,6 +208,8 @@ the same typed unwind region, leaves CET's shadow entry untouched, and stops
 before executing `RET`. The runner requires `assessment: anomalous`, a shadow
 `anomaly`, and non-zero mismatch coverage, then ends the process at that stop.
 It also rejects an anomalous result from any of the five normal controls.
+This timing is part of the test contract: inspecting before the replacement or
+after restoration cannot reveal an ephemeral synthetic stack.
 
 On the measured 2026-11-07 host all five public-tool controls reproduced M0's
 exact shadow alignment: 6/6, 3/3, 4/4, 5/5, and 3/3 respectively. All returned

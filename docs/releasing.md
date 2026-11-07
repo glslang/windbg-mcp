@@ -125,7 +125,21 @@ protection" if you stop there.
    where Claude Code loads it as project instructions all the same. Measured 2026-10-07 on
    Claude Code 2.1.292, cutting 0.22.0, with the file still at the root: `--strict` failed on
    that tree and on `v0.21.0`'s alike, and passed once the file moved.
-5. **Commit, push, and wait for `main`'s CI to go green *before* tagging.** Then tag annotated —
+5. **Run the opt-in stack-lineage fixture on a CET-capable x64 host.** Hosted CI
+   does not promise the hardware shadow-stack state this test measures, so it
+   remains a separate release gate rather than a silently skipped CI claim. It
+   builds all six arms, requires the active planted contradiction to be
+   anomalous, requires all five Windows controls to stay non-anomalous, and
+   verifies debugger selection restoration after every call:
+
+   ```pwsh
+   $env:WINDBG_MCP_STACK_LINEAGE_FIXTURE = "1"
+   cargo test --test mcp_smoke stack_lineage_detects_the_active_synthetic_fixture_without_false_positive_controls -- --exact --nocapture
+   ```
+
+   The exact prerequisites and measured support boundary are in
+   [`smoke-test.md`](smoke-test.md) and [`stack-lineage.md`](stack-lineage.md).
+6. **Commit, push, and wait for `main`'s CI to go green *before* tagging.** Then tag annotated —
    `git tag -a vX.Y.Z -m "Release X.Y.Z"` — and push the tag.
 
 **Tagging is the irreversible step**, which is why it is last and why the wait is not optional: the

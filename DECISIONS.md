@@ -5,6 +5,46 @@ status. Keep entries short; link to code with `file:line` where it helps a futur
 
 ---
 
+## Stack lineage proves contradictions, not authentic history (2026-11-07)
+
+**Context.** Stack Moonwalk derivatives are designed to make the ordinary unwind
+chain internally coherent. A single stopped snapshot can compare that chain
+with independent facts, especially CET's shadow stack, but it cannot observe a
+synthetic chain that has already been restored or distinguish two histories
+that produced the same complete state.
+
+**Decision.** `stack_lineage` is a bounded, read-only consistency tool with
+three aggregate outcomes: a completed contradiction is `anomalous`, every
+required V1 signal passing is `no_anomaly_observed`, and every missing,
+inapplicable or failed required fact is `inconclusive`. A match never becomes a
+provenance or technique-identification claim. An anomaly survives unavailable
+secondary evidence, while a read gap, truncation or ambiguous alignment never
+becomes a pass.
+
+The first support profile is a stopped local x64 user process or x64 user dump.
+Support is admitted by typed capabilities, not by OS-version inference:
+DbgEng's effective machine, typed stack frames, typed function extents, a typed
+`ssp` register and individually readable target pages. Live-only policy and
+thread-origin facts are not queried using a dump's recorded host ids.
+
+All DbgEng collection remains in the session worker on its engine thread. The
+temporary current/named-thread and stored-event selections are dbgscope
+responsibilities: its two typed guards keep OS thread ids distinct from
+DbgEng's process-relative event ids and restore process, thread and scope on
+success, error and unwind. No second selection implementation belongs in the
+MCP server.
+
+**Consequences.** Sampling timing is part of the answer: inspect while the
+suspected synthetic stack is active. TTD, kernel CET and non-x64 architectures
+need separate capability and false-positive profiles rather than relaxed V1
+gates. The deferred work is tracked in `FOLLOWUPS.md` items 137-139.
+
+**Status:** accepted and implemented through stack-lineage M7; the measured
+capability boundary and adversarial fixture are in
+[`docs/stack-lineage.md`](docs/stack-lineage.md).
+
+---
+
 ## Ask the component that owns a fact; do not infer it one layer up (2026-08-20)
 
 **Context.** This is the second time a review has walked a correct fix inward one layer at a time,
