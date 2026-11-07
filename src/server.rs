@@ -2491,6 +2491,17 @@ pub struct BacktraceArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct StackLineageArgs {
+    /// How many frames to correlate (default 32, maximum 256).
+    #[serde(default)]
+    pub frames: Option<u32>,
+    /// Which stopped live x64 user session to inspect. Omit for the current session.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CurrentLocationArgs {
     /// Which session to act on. Omit for the current one.
     #[serde(default)]
@@ -7215,6 +7226,36 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
+    /// Correlate the selected current thread's ordinary stack walk with typed unwind regions,
+    /// bounded x64 call-site decoding and its active CET shadow stack. This is a stopped-snapshot
+    /// consistency check, not proof of historical provenance. V1 supports only a stopped local
+    /// x64 user process and never changes thread selection, scope or execution state.
+    #[rmcp::tool(
+        annotations(
+            title = "Analyse stack lineage",
+            read_only_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<crate::lineage::StackLineage>>()
+    )]
+    async fn stack_lineage(
+        &self,
+        Parameters(args): Parameters<StackLineageArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::StackLineage {
+                    frames: args
+                        .frames
+                        .unwrap_or(DEFAULT_BACKTRACE_FRAMES)
+                        .clamp(1, MAX_BACKTRACE_FRAMES),
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
     /// List modules, as typed values and as a listing rendered from those same values: each
     /// module's name, image name, start/end addresses and **symbol state** — `deferred` (not
     /// fetched yet) is not the same as `none` (this module has no symbols), which `lm` renders as
@@ -10581,6 +10622,7 @@ mod tests {
             "inspect_type",
             "locals",
             "backtrace",
+            "stack_lineage",
             "disassemble",
             "modules",
             "decode_ioctl",

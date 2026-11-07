@@ -39,6 +39,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::mem::size_of;
 use std::num::NonZeroUsize;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, RawHandle};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -59,7 +60,12 @@ use dbgscope::pool::{
     DiagnosticShape, PoolDiagnostics, PoolSpan, PoolState, display_is_ambiguous, parse_raw_tag,
     parse_tag, raw_tag_hex, tag_label,
 };
-use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE_FLAG_INHERIT, SetHandleInformation};
+use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
+use windows_sys::Win32::System::Threading::{
+    GetProcessMitigationPolicy, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    ProcessUserShadowStackPolicy,
+};
 
 use crate::batch::{self, BatchOp, Debuggee, Held, Ran, Sealed};
 use crate::device;
@@ -70,6 +76,7 @@ use crate::driver::{
 use crate::fault;
 use crate::hazards;
 use crate::ioctl;
+use crate::lineage;
 use crate::managed;
 use crate::memmap;
 use crate::proto::{
@@ -93,6 +100,18 @@ use dbgscope::pe;
 /// The argument that turns this executable into a worker. Not a documented CLI: the supervisor
 /// re-executes itself with it, and nothing else should.
 pub const WORKER_FLAG: &str = "--engine-worker";
+
+/// Runs the opt-in stack-lineage M0 capability probe with the same engine construction and
+/// single-thread ownership as an engine worker, without adding a public MCP tool.
+pub(crate) fn run_stack_lineage_probe(args: &[String]) -> anyhow::Result<()> {
+    let (engine, limitation) = build_engine(None).map_err(anyhow::Error::msg)?;
+    if let Some(limitation) = limitation {
+        anyhow::bail!(
+            "the selected debugger engine cannot run the stack-lineage probe: {limitation}"
+        );
+    }
+    crate::stackprobe::run(args, &engine)
+}
 
 /// Runs the opt-in K4.2b acceptance path with the same engine construction and thread ownership as
 /// an engine worker, but without exposing a public MCP surface before the live adapter passes.
@@ -4438,6 +4457,7 @@ fn execute(
                 .then(|| symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()))
                 .flatten(),
         ),
+        EngineOp::StackLineage { frames } => stack_lineage(e, frames as usize),
         EngineOp::Disassemble {
             address,
             count,
@@ -7628,6 +7648,432 @@ fn backtrace(
         restoration,
     };
     Ok(Output::typed(render_backtrace(&trace, frames), trace))
+}
+
+/// The current stopped live x64 thread, correlated without changing engine selection or scope.
+fn stack_lineage(e: &DebugEngine, frame_cap: usize) -> Result<Output, Failed> {
+    require_stack_lineage_target(e)?;
+    let (attributed, frames_truncated) =
+        walk_attributed(e, frame_cap, "stack_lineage").map_err(failed)?;
+    let system_id = e.current_thread_system_id().map_err(failed)?;
+
+    let policy_observation = lineage_process_policy(e);
+    let cet_policy = lineage::analyze_cet_policy(&policy_observation);
+
+    let mut unwind_inputs = Vec::with_capacity(attributed.len());
+    let mut callee_ranges = HashMap::new();
+    for attributed_frame in &attributed {
+        let frame = &attributed_frame.frame;
+        let lookup = match e.function_extent(frame.instruction_offset) {
+            Ok(FunctionExtent::Region { begin, end }) => {
+                if begin < end && (begin..end).contains(&frame.instruction_offset) {
+                    callee_ranges.insert(frame.index, lineage::FunctionRange { start: begin, end });
+                }
+                lineage::UnwindLookup::Region { begin, end }
+            }
+            Ok(FunctionExtent::NoEntry) => lineage::UnwindLookup::NoEntry,
+            Ok(FunctionExtent::Unsupported(_)) => lineage::UnwindLookup::Unsupported,
+            Err(error) => lineage::UnwindLookup::Failed {
+                reason: error.to_string(),
+            },
+        };
+        unwind_inputs.push(lineage::UnwindInput {
+            frame_index: frame.index,
+            instruction_address: frame.instruction_offset,
+            lookup,
+        });
+    }
+    let unwind =
+        lineage::analyze_unwinds(attributed.len() as u32, &unwind_inputs, frames_truncated);
+
+    let ordinary = attributed
+        .iter()
+        .filter(|attributed_frame| attributed_frame.frame.return_offset != 0)
+        .map(|attributed_frame| lineage::OrdinaryReturn {
+            frame_index: attributed_frame.frame.index,
+            address: attributed_frame.frame.return_offset,
+        })
+        .collect::<Vec<_>>();
+    let (shadow_observation, ssp) = collect_lineage_shadow(
+        e,
+        &policy_observation,
+        attributed.len() as u32,
+        ordinary,
+        frames_truncated,
+    );
+    let shadow = lineage::analyze_shadow_observation(&shadow_observation);
+
+    let call_inputs = attributed
+        .iter()
+        .filter(|attributed_frame| attributed_frame.frame.return_offset != 0)
+        .map(|attributed_frame| {
+            let frame = &attributed_frame.frame;
+            collect_call_site(
+                e,
+                frame.index,
+                frame.return_offset,
+                callee_ranges.get(&frame.index).copied(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let call_sites =
+        lineage::analyze_call_sites(attributed.len() as u32, &call_inputs, frames_truncated);
+
+    let mut unwind_by_frame = unwind
+        .frames
+        .into_iter()
+        .map(|frame| (frame.frame_index, frame.evidence))
+        .collect::<HashMap<_, _>>();
+    let mut call_by_frame = call_sites
+        .frames
+        .into_iter()
+        .map(|frame| (frame.frame_index, frame.evidence))
+        .collect::<HashMap<_, _>>();
+    let frames = attributed
+        .iter()
+        .map(|attributed_frame| {
+            let raw = &attributed_frame.frame;
+            lineage::LineageFrame {
+                frame: triage::frame_info(attributed_frame),
+                return_address: (raw.return_offset != 0)
+                    .then(|| lineage_address(raw.return_offset)),
+                stack_address: Some(lineage_address(raw.stack_offset)),
+                frame_address: Some(lineage_address(raw.frame_offset)),
+                unwind: unwind_by_frame
+                    .remove(&raw.index)
+                    .expect("every walked frame has unwind evidence"),
+                call_site: call_by_frame.remove(&raw.index).unwrap_or_else(|| {
+                    lineage::FrameCallSiteEvidence {
+                        status: lineage::SignalStatus::NotApplicable,
+                        kind: lineage::CallSiteKind::Unresolved,
+                        instruction_address: None,
+                        target: None,
+                        reason: "the terminal frame has no return address".to_string(),
+                    }
+                }),
+                shadow: frame_shadow_evidence(raw.index, raw.return_offset, ssp, &shadow),
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let origin = lineage::Signal {
+        status: lineage::SignalStatus::Unavailable,
+        reason: "thread-start origin is deferred until guarded arbitrary-thread selection"
+            .to_string(),
+        evidence: lineage::OriginEvidence {
+            start_address: None,
+        },
+    };
+    let assessment = lineage::assess(
+        lineage::LIVE_X64_CURRENT_THREAD_REQUIRED,
+        &[
+            (lineage::SignalKind::CetPolicy, cet_policy.status),
+            (lineage::SignalKind::Shadow, shadow.status),
+            (lineage::SignalKind::Unwind, unwind.signal.status),
+            (lineage::SignalKind::CallSites, call_sites.signal.status),
+            (lineage::SignalKind::Origin, origin.status),
+        ],
+    );
+    let result = lineage::StackLineage {
+        assessment,
+        architecture: "x64".to_string(),
+        context_source: lineage::ContextSource::Current,
+        thread: lineage::ThreadIdentity {
+            system_id,
+            engine_id: None,
+        },
+        frames_truncated,
+        cet_policy,
+        shadow,
+        unwind: unwind.signal,
+        call_sites: call_sites.signal,
+        origin,
+        frames,
+        limitations: vec![
+            "This describes one stopped snapshot; matching evidence is not historical provenance."
+                .to_string(),
+            "Only the debugger's already-selected current thread is inspected.".to_string(),
+            "Indirect calls and frames without typed unwind coverage remain unresolved."
+                .to_string(),
+        ],
+    };
+    Ok(Output::typed(render_stack_lineage(&result), result))
+}
+
+fn require_stack_lineage_target(e: &DebugEngine) -> Result<(), Failed> {
+    if let Some(reason) = stack_lineage_origin_refusal(TARGET_ORIGIN.get().copied()) {
+        return Err(failed(reason));
+    }
+    let machine = e.effective_processor_type().map_err(failed)? as u16;
+    if let Some(reason) = stack_lineage_arch_refusal(machine) {
+        return Err(failed(reason));
+    }
+    if e.is_running().map_err(failed)? {
+        return Err(failed(
+            "stack_lineage requires the live target to be stopped; wait_for_stop before inspecting it",
+        ));
+    }
+    Ok(())
+}
+
+fn stack_lineage_origin_refusal(origin: Option<TargetOrigin>) -> Option<&'static str> {
+    match origin {
+        Some(TargetOrigin::LocalProcess) => None,
+        Some(TargetOrigin::Recorded) => Some(
+            "stack_lineage V1 refuses crash dumps and TTD replays because M0 established SSP and shadow-memory preservation only for a live local process",
+        ),
+        Some(TargetOrigin::Kernel) => Some(
+            "stack_lineage V1 refuses kernel targets; it supports only a live local x64 user process",
+        ),
+        None => Some(
+            "stack_lineage V1 requires a live local user process opened by launch or attach_process",
+        ),
+    }
+}
+
+fn stack_lineage_arch_refusal(machine: u16) -> Option<String> {
+    (Arch::of_machine(machine) != Some(Arch::X64)).then(|| {
+        format!(
+            "stack_lineage V1 supports only an x64 current context; the debugger's effective machine is {machine:#06x} (WoW64/x86 and ARM64 are not yet supported)"
+        )
+    })
+}
+
+fn lineage_process_policy(e: &DebugEngine) -> lineage::CetPolicyObservation {
+    let pid = match e.current_process_system_id() {
+        Ok(pid) => pid,
+        Err(error) => {
+            return lineage::CetPolicyObservation::Failed {
+                reason: format!("reading the current process id failed: {error}"),
+            };
+        }
+    };
+    // SAFETY: the pid names the current live local process. The handle is checked, used only for
+    // this fixed-size policy query, and closed on every path after creation.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return lineage::CetPolicyObservation::Failed {
+            reason: format!(
+                "opening process {pid} for its CET policy failed: {}",
+                std::io::Error::last_os_error()
+            ),
+        };
+    }
+    let mut policy = PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY::default();
+    let ok = unsafe {
+        GetProcessMitigationPolicy(
+            process,
+            ProcessUserShadowStackPolicy,
+            (&mut policy as *mut PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY).cast(),
+            size_of::<PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY>(),
+        )
+    };
+    let error = (ok == 0).then(std::io::Error::last_os_error);
+    unsafe {
+        CloseHandle(process);
+    }
+    match error {
+        Some(error) => lineage::CetPolicyObservation::Failed {
+            reason: format!("reading process {pid}'s CET policy failed: {error}"),
+        },
+        None => {
+            // SAFETY: the successful call initialized the policy union through its Flags member.
+            let flags = unsafe { policy.Anonymous.Flags };
+            lineage::CetPolicyObservation::Observed {
+                raw_flags: flags,
+                user_shadow_stack_enabled: flags & (1 << 0) != 0,
+                audit_enabled: flags & (1 << 1) != 0,
+                strict_mode: flags & (1 << 4) != 0,
+            }
+        }
+    }
+}
+
+fn collect_lineage_shadow(
+    e: &DebugEngine,
+    policy: &lineage::CetPolicyObservation,
+    walked: u32,
+    ordinary: Vec<lineage::OrdinaryReturn>,
+    ordinary_truncated: bool,
+) -> (lineage::ShadowObservation, Option<u64>) {
+    if matches!(
+        policy,
+        lineage::CetPolicyObservation::Observed {
+            user_shadow_stack_enabled: false,
+            ..
+        }
+    ) {
+        return (lineage::ShadowObservation::CetDisabled, None);
+    }
+    let ssp = match e.integer_register("ssp") {
+        Ok(ssp) if ssp != 0 && ssp % 8 == 0 => ssp,
+        Ok(ssp) => {
+            return (
+                lineage::ShadowObservation::MalformedSsp {
+                    value: Some(ssp),
+                    reason: "the typed register is zero or not eight-byte aligned".to_string(),
+                },
+                Some(ssp),
+            );
+        }
+        Err(error) => {
+            return (
+                lineage::ShadowObservation::SspUnavailable {
+                    reason: format!("typed `ssp` register is unavailable: {error}"),
+                },
+                None,
+            );
+        }
+    };
+    let mut shadow = Vec::with_capacity(ordinary.len());
+    let mut read_gaps = Vec::new();
+    for index in 0..ordinary.len() {
+        let Some(slot) = (index as u64)
+            .checked_mul(8)
+            .and_then(|offset| ssp.checked_add(offset))
+        else {
+            read_gaps.push(lineage::ShadowReadFailure {
+                shadow_index: index as u32,
+                address: u64::MAX,
+                reason: "SSP range overflowed the address space".to_string(),
+            });
+            continue;
+        };
+        match e.read_memory(slot, 8) {
+            Ok(bytes) if bytes.len() == 8 => {
+                shadow.push(lineage::ShadowReturn {
+                    shadow_index: index as u32,
+                    address: u64::from_le_bytes(bytes.try_into().expect("length checked")),
+                });
+            }
+            Ok(bytes) => read_gaps.push(lineage::ShadowReadFailure {
+                shadow_index: index as u32,
+                address: slot,
+                reason: format!("short read: expected 8 bytes, received {}", bytes.len()),
+            }),
+            Err(error) => read_gaps.push(lineage::ShadowReadFailure {
+                shadow_index: index as u32,
+                address: slot,
+                reason: error.to_string(),
+            }),
+        }
+    }
+    let complete = shadow.len() == ordinary.len();
+    (
+        lineage::ShadowObservation::Captured(lineage::ShadowInput {
+            walked,
+            ssp: Some(ssp),
+            ordinary,
+            shadow,
+            relevant_interval_complete: complete,
+            read_gaps,
+            ordinary_truncated,
+            shadow_truncated: false,
+        }),
+        Some(ssp),
+    )
+}
+
+fn collect_call_site(
+    e: &DebugEngine,
+    frame_index: u32,
+    return_address: u64,
+    expected_callee: Option<lineage::FunctionRange>,
+) -> lineage::CallSiteInput {
+    const WINDOW: usize = 15;
+    let window_start = return_address.saturating_sub(WINDOW as u64);
+    let wanted = (return_address - window_start) as usize;
+    let bytes = e.read_memory(window_start, wanted).unwrap_or_default();
+    if bytes.len() == wanted {
+        lineage::CallSiteInput {
+            frame_index,
+            return_address,
+            window_start,
+            bytes,
+            window_complete: true,
+            expected_callee,
+            direct_target_required: false,
+        }
+    } else {
+        lineage::CallSiteInput {
+            frame_index,
+            return_address,
+            window_start: return_address,
+            bytes: Vec::new(),
+            window_complete: false,
+            expected_callee,
+            direct_target_required: false,
+        }
+    }
+}
+
+fn frame_shadow_evidence(
+    frame_index: u32,
+    return_address: u64,
+    ssp: Option<u64>,
+    signal: &lineage::Signal<lineage::ShadowEvidence>,
+) -> lineage::FrameShadowEvidence {
+    if return_address == 0 {
+        return lineage::FrameShadowEvidence {
+            status: lineage::SignalStatus::NotApplicable,
+            shadow_index: None,
+            shadow_address: None,
+            value: None,
+            reason: "the terminal frame has no eligible return address".to_string(),
+        };
+    }
+    if let Some(matched) = signal
+        .evidence
+        .matches
+        .iter()
+        .find(|matched| matched.frame_index == frame_index)
+    {
+        return lineage::FrameShadowEvidence {
+            status: lineage::SignalStatus::Pass,
+            shadow_index: Some(matched.shadow_index),
+            shadow_address: ssp
+                .and_then(|ssp| ssp.checked_add(u64::from(matched.shadow_index) * 8))
+                .map(lineage_address),
+            value: Some(matched.address.clone()),
+            reason: "ordinary return matches the ordered shadow entry".to_string(),
+        };
+    }
+    let ordinary_only = signal
+        .evidence
+        .ordinary_only
+        .iter()
+        .any(|entry| entry.frame_index == frame_index);
+    lineage::FrameShadowEvidence {
+        status: if ordinary_only && signal.status == lineage::SignalStatus::Anomaly {
+            lineage::SignalStatus::Anomaly
+        } else {
+            signal.status
+        },
+        shadow_index: None,
+        shadow_address: None,
+        value: None,
+        reason: if ordinary_only && signal.status == lineage::SignalStatus::Anomaly {
+            "ordinary return has no corresponding shadow entry".to_string()
+        } else {
+            signal.reason.clone()
+        },
+    }
+}
+
+fn render_stack_lineage(result: &lineage::StackLineage) -> String {
+    format!(
+        "Stack lineage: {:?}. {} frame(s), shadow {:?}, unwind {:?}, call sites {:?}.\n\
+         This is snapshot consistency evidence, not proof of provenance.",
+        result.assessment,
+        result.frames.len(),
+        result.shadow.status,
+        result.unwind.status,
+        result.call_sites.status,
+    )
+}
+
+fn lineage_address(value: u64) -> String {
+    format!("{value:#018x}")
 }
 
 /// The stack a person reads, built from the records beside it.
@@ -24292,6 +24738,23 @@ mod tests {
             Some(Arch::Arm),
             Some(Arch::Arm64)
         ));
+    }
+
+    #[test]
+    fn stack_lineage_names_every_unsupported_target_mode_and_architecture() {
+        assert!(stack_lineage_origin_refusal(Some(TargetOrigin::LocalProcess)).is_none());
+        let recorded = stack_lineage_origin_refusal(Some(TargetOrigin::Recorded)).unwrap();
+        assert!(recorded.contains("crash dumps") && recorded.contains("TTD replays"));
+        let kernel = stack_lineage_origin_refusal(Some(TargetOrigin::Kernel)).unwrap();
+        assert!(kernel.contains("kernel targets"));
+        let absent = stack_lineage_origin_refusal(None).unwrap();
+        assert!(absent.contains("launch or attach_process"));
+
+        assert!(stack_lineage_arch_refusal(0x8664).is_none());
+        for machine in [0x014c, 0xaa64, 0x01c4, 0xffff] {
+            let reason = stack_lineage_arch_refusal(machine).unwrap();
+            assert!(reason.contains("x64") && reason.contains("WoW64/x86"));
+        }
     }
 
     /// **Every opener says what it opens, and a trace says `Recorded`.**

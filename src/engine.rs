@@ -6676,6 +6676,23 @@ mod tests {
     }
 
     #[test]
+    fn stack_lineage_is_refused_on_every_secure_kernel_session_kind() {
+        let op = EngineOp::StackLineage { frames: 32 };
+        for kind in [
+            SessionKind::SecureKernel,
+            SessionKind::SecureKernelLive,
+            SessionKind::SecureKernelKd,
+        ] {
+            let reason = refuse_op_on_kind(kind, &op)
+                .unwrap_or_else(|| panic!("{kind:?} accepted an ordinary stack_lineage op"));
+            assert!(
+                reason.contains("Secure Kernel"),
+                "{kind:?} refusal does not name the boundary: {reason}"
+            );
+        }
+    }
+
+    #[test]
     fn a_live_secure_kernel_session_accepts_only_epoch_bound_live_ops() {
         let epoch = crate::skcontrol::StopEpoch::new("0123456789abcdef")
             .expect("the fixture epoch is valid");

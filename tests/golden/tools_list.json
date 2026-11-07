@@ -3377,6 +3377,41 @@
     },
     {
       "hints": {
+        "destructive": null,
+        "idempotent": null,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "stack_lineage",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/StackLineage",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "frames: integer|null/uint32",
+        "session_id: string|null"
+      ],
+      "required": [],
+      "title": "Analyse stack lineage"
+    },
+    {
+      "hints": {
         "destructive": false,
         "idempotent": false,
         "openWorld": true,

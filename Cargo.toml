@@ -103,6 +103,9 @@ windows-sys = { version = "0.61", features = [
     # `CreateToolhelp32Snapshot` + `Process32FirstW`/`Process32NextW`, used to resolve an
     # `attach_process` executable name to a PID before the worker architecture is chosen.
     "Win32_System_Diagnostics_ToolHelp",
+    # The M0 stack-lineage capability probe records the real host build through RtlGetVersion.
+    # This foreground role exits before MCP starts and is the only caller.
+    "Wdk_System_SystemServices",
     # `GetThreadContext`/`SetThreadContext` preserve the exact stopped vmwp thread around the
     # profiled VidGetHvPartitionId call used by Secure Kernel target discovery.
     "Win32_System_Kernel",

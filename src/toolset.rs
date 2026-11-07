@@ -1,7 +1,7 @@
 //! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 179,902 bytes — roughly 45k tokens (measured 2026-12-04; every figure here moves with any edit
+//! 181,675 bytes — roughly 45k tokens (measured 2026-12-05; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one
@@ -23,7 +23,7 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         21   37,882  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         22   39,655  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         11   18,290  opening or capturing a target, ending it, and watching this server
@@ -40,8 +40,8 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-04** and move with any edit to a description — the
-//! whole surface they are shares of is 108 tools, which is what the rows above sum to.
+//! Those bytes are a measurement of **2026-12-05** and move with any edit to a description — the
+//! whole surface they are shares of is 109 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
@@ -136,6 +136,7 @@ const GROUPS: &[Group] = &[
             "inspect_type",
             "locals",
             "backtrace",
+            "stack_lineage",
             "disassemble",
             "read_memory",
             "event_filters",
@@ -666,7 +667,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "14 of 108 tools (session, crash)");
+        assert_eq!(set.summary(), "14 of 109 tools (session, crash)");
     }
 
     #[test]
@@ -677,7 +678,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "13 of 108 tools (session, backtrace, registers)"
+            "13 of 109 tools (session, backtrace, registers)"
         );
     }
 
@@ -789,7 +790,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("14 of 108 tools (session, crash)"), "{said}");
+            assert!(said.contains("14 of 109 tools (session, crash)"), "{said}");
         }
     }
 
