@@ -2495,6 +2495,9 @@ pub struct StackLineageArgs {
     /// How many frames to correlate (default 32, maximum 256).
     #[serde(default)]
     pub frames: Option<u32>,
+    /// Operating-system thread id to inspect. Omit to inspect the already-selected current thread.
+    #[serde(default)]
+    pub thread_system_id: Option<u32>,
     /// Which stopped live x64 user session to inspect. Omit for the current session.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -7226,10 +7229,12 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
-    /// Correlate the selected current thread's ordinary stack walk with typed unwind regions,
-    /// bounded x64 call-site decoding and its active CET shadow stack. This is a stopped-snapshot
-    /// consistency check, not proof of historical provenance. V1 supports only a stopped local
-    /// x64 user process and never changes thread selection, scope or execution state.
+    /// Correlate one stopped thread's ordinary stack walk with typed unwind regions, bounded x64
+    /// call-site decoding, its active CET shadow stack and its typed Win32 start function. Pass an
+    /// OS thread id to inspect a non-current thread under a process/thread/scope restoration guard.
+    /// This is a stopped-snapshot consistency check, not proof of historical provenance. V1
+    /// supports only a stopped local x64 user process and leaves selection, scope and execution
+    /// state unchanged.
     #[rmcp::tool(
         annotations(
             title = "Analyse stack lineage",
@@ -7250,6 +7255,7 @@ impl WindbgServer {
                         .frames
                         .unwrap_or(DEFAULT_BACKTRACE_FRAMES)
                         .clamp(1, MAX_BACKTRACE_FRAMES),
+                    thread_system_id: args.thread_system_id,
                 },
             )
             .await;

@@ -519,6 +519,14 @@ None of these is a bug. They are recorded because they were invisible, and
    B**, leaving 1,529 B (1.1%) and 320 B (0.08%) respectively. The tool already uses
    `constraints_of`; this is one new output closure rather than an existing shared type expanding.
 
+   M4 adds current/named-thread origin evidence and guarded OS-TID selection. The start address,
+   symbol, function range and matching-frame indices add 301 B of output schema; the optional
+   selector and the description of its state-neutral contract bring the `stack_lineage` row to
+   **1,147 model-visible bytes** and **9,148 wire bytes** (7,896 B of output schema). The complete
+   totals are **140,794 B** model-visible and **425,304 B** on the wire. The wire ceiling moves
+   deliberately to **427,000 B**, leaving 1,696 B (0.40%); the model ceiling leaves 1,206 B
+   (0.86%).
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
    is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with

@@ -1,6 +1,6 @@
 # Stack lineage and shadow-stack coherence for windbg-mcp
 
-Prepared 2026-10-28; revised 2026-11-06 after design review. This is the
+Prepared 2026-10-28; revised 2026-11-07 during M4 implementation. This is the
 delivery plan for a read-only debugger tool that finds inconsistencies in a
 thread's apparent call lineage. Its first target is stack moonwalking and the
 family of synthetic, desynchronised, truncated and replayed-stack techniques
@@ -95,7 +95,7 @@ parameter to an existing tool would never add another tool count. Description
 and group byte figures are re-measured when the surface lands rather than
 predicted here.
 
-The first public version accepts only:
+The first public version accepted only:
 
 ```
 stack_lineage
@@ -103,16 +103,17 @@ stack_lineage
   frames     : integer | null    // default 32, maximum 256, as backtrace
 ```
 
-It analyses the selected current thread and says so. A later milestone may add:
+M4 adds state-neutral named-thread selection:
 
 ```
   thread_system_id : integer | null
-  context          : current | stored_exception
 ```
 
-Those parameters do not appear until state-neutral selection and the distinction
-between current and stored-event contexts are implemented and tested. “Current /
-faulting” is not a valid default because they are different contexts.
+Omitting it analyses the already-selected current thread. Supplying it maps an
+operating-system TID through a typed `dbgscope` guard and restores the prior
+process, thread and scope. A future `context: current | stored_exception`
+parameter still waits for M5; “current / faulting” is not a valid default
+because they are different contexts.
 
 ## 2. Technical corrections that shape the plan
 
@@ -287,11 +288,19 @@ LineageFrame {
   call_site      : FrameCallSiteEvidence
   shadow         : FrameShadowEvidence
 }
+
+OriginEvidence {
+  start_address          : string | null
+  symbol                 : string | null
+  displacement           : string | null
+  function_start         : string | null
+  function_end           : string | null
+  matching_frame_indices : Vec<u32>
+}
 ```
 
-Exact nested field names settle in Milestone 1 and are pinned by JSON-schema
-tests before engine wiring. Addresses follow the repository's existing padded,
-lowercase convention.
+Exact nested field names settled in Milestone 1 and are pinned by JSON-schema
+tests. Addresses follow the repository's existing padded, lowercase convention.
 
 ## 4. Signals
 
@@ -363,8 +372,8 @@ address on either stack; the control fixtures decide how DbgEng represents it.
 Origin is independent, best-effort evidence:
 
 - local live process: a typed
-  `NtQueryInformationThread(ThreadQuerySetWin32StartAddress)` query, after a
-  state-neutral thread selector exists;
+  `NtQueryInformationThread(ThreadQuerySetWin32StartAddress)` query for the
+  current or guarded named thread;
 - TTD: a typed and bounded `ThreadCreate` query, not a scrape of the current
   unbounded `ttd_events` rendering;
 - dump: documented thread metadata only when the dump actually carries it.
@@ -465,7 +474,7 @@ current-thread profile; other dump writers and target kinds remain unmeasured.
 - create at least one full user dump and record separately whether it preserved
   SSP state and whether it preserved the shadow memory pages.
 
-**Exit gate:**
+**Exit gate met:**
 
 - a typed, reproducible SSP acquisition route exists for a live x64 user target;
 - a documented mapping says which raw frame returns correspond to which shadow
@@ -521,7 +530,7 @@ possible instruction start in the final 15 bytes, accepts only a unique direct
 call into the measured inner-frame range, and keeps indirect, incomplete,
 overlapping, and possible tail/thunk decodes unresolved. CET-disabled,
 SSP-unavailable and malformed-SSP
-states remain distinct. Twenty-one debugger-free tests cover these rules and
+states remain distinct. Twenty-six debugger-free tests cover these rules and
 aggregate precedence; the module has no engine dependency.
 
 **Files:**
@@ -596,19 +605,27 @@ is now 90 tools and its wire/budget goldens are updated.
 **Purpose:** analyse a named stopped thread without leaving debugger state
 changed.
 
-**Work:**
+**M4 complete (2026-11-07):** `dbgscope` commit
+`d7b30de557ca0b748f7c4fd3c86f0f74fe1f7a90` owns the reusable typed
+thread-selection guard. It maps an operating-system TID through
+`IDebugSystemObjects`, keeps DbgEng's process-relative engine id separate, and
+restores process, thread and scope in that order. Its live tests cover explicit
+success, error return, panic unwinding, an invalid TID and a stale guard after
+target replacement. windbg-mcp now accepts optional `thread_system_id`, holds
+that guard across all collection, and reports both id namespaces.
 
-- add or upstream a `dbgscope` thread-selection guard keyed explicitly by system
-  thread id;
-- save and restore current process/thread and scope on success, error and panic;
-- add `thread_system_id` to the tool only after that guard exists;
-- retain the M3 live-process policy observation while selection moves to a
-  named thread;
-- query the selected thread's Win32 start address through
-  `NtQueryInformationThread`;
-- define origin comparison from measured legitimate cases.
+The shared typed host query reads the selected thread's Win32 start address,
+resolves its symbol and typed function extent, and compares that half-open range
+with the captured instruction addresses. A match is weak `pass`; no current
+frame is `unavailable`, never `anomaly`, because the start routine may already
+have returned or tail-transferred. On the five current-thread controls, only
+the thread-pool case retained its start routine (`ntdll!TppWorkerThread`, frame
+3); all five remained `inconclusive`, and before/after backtraces were
+identical. The named-thread thread-pool control selected its non-current main
+thread, returned its distinct OS and engine ids, reproduced a 7/7 exact shadow
+alignment, and left the original current-thread backtrace unchanged.
 
-**Exit gate:**
+**Exit gate met:**
 
 - tests prove selection and restoration on every exit path;
 - DbgEng ids and OS tids cannot be confused at the wire;

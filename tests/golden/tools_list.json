@@ -3405,7 +3405,8 @@
       },
       "params": [
         "frames: integer|null/uint32",
-        "session_id: string|null"
+        "session_id: string|null",
+        "thread_system_id: integer|null/uint32"
       ],
       "required": [],
       "title": "Analyse stack lineage"

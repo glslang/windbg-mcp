@@ -31,6 +31,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use windows_sys::Wdk::System::Threading::{
+    NtQueryInformationThread, ThreadQuerySetWin32StartAddress,
+};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
 };
@@ -42,8 +45,8 @@ use windows_sys::Win32::System::SystemInformation::{
     IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_UNKNOWN,
 };
 use windows_sys::Win32::System::Threading::{
-    GetProcessTimes, IsWow64Process2, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetProcessTimes, IsWow64Process2, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, THREAD_QUERY_INFORMATION, WaitForSingleObject,
 };
 
 /// `MDMP`, little-endian — the signature of a user-mode minidump.
@@ -130,6 +133,40 @@ pub enum DumpTarget {
     /// Anything else — a kernel dump, a TTD trace, a file this does not recognise. Says nothing
     /// about whether the engine can open it.
     Other,
+}
+
+/// Read a stopped local thread's Win32 start address without selecting it in DbgEng.
+pub(crate) fn thread_start_address(thread_id: u32) -> Result<u64, String> {
+    // SAFETY: the id comes from DbgEng for a local process. The handle is checked, used only for
+    // this fixed query, and closed before returning.
+    let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, 0, thread_id) };
+    if thread.is_null() {
+        return Err(format!(
+            "opening thread {thread_id:#x} for start-address attribution failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut address = 0usize;
+    // SAFETY: the handle has query access and `address` is the SDK-sized writable result for this
+    // information class. The fixed-size query needs no return-length pointer.
+    let status = unsafe {
+        NtQueryInformationThread(
+            thread,
+            ThreadQuerySetWin32StartAddress,
+            std::ptr::from_mut(&mut address).cast(),
+            std::mem::size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        )
+    };
+    // SAFETY: closes the non-null handle returned by OpenThread above.
+    unsafe { CloseHandle(thread) };
+    if status < 0 {
+        return Err(format!(
+            "querying thread {thread_id:#x} start address failed with NTSTATUS {:#010x}",
+            status as u32
+        ));
+    }
+    Ok(address as u64)
 }
 
 /// One process visible to the host snapshot used by name-based attach.

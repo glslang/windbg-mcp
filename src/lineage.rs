@@ -42,7 +42,7 @@ pub enum SignalKind {
 }
 
 /// V1's required evidence. Origin is best-effort and therefore deliberately absent.
-pub const LIVE_X64_CURRENT_THREAD_REQUIRED: &[SignalKind] = &[
+pub const LIVE_X64_THREAD_REQUIRED: &[SignalKind] = &[
     SignalKind::CetPolicy,
     SignalKind::Shadow,
     SignalKind::Unwind,
@@ -247,6 +247,41 @@ pub struct CallSiteEvidence {
 pub struct OriginEvidence {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displacement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function_start: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function_end: Option<String>,
+    pub matching_frame_indices: Vec<u32>,
+}
+
+/// Typed result of resolving the thread start address to a function range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginFunction {
+    Region(FunctionRange),
+    NoEntry,
+    Unsupported,
+    Failed { reason: String },
+}
+
+/// Plain facts used to compare a thread's start function with its current stack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginInput {
+    pub start_address: u64,
+    pub symbol: Option<(String, u64)>,
+    pub function: OriginFunction,
+    pub frames: Vec<(u32, u64)>,
+}
+
+/// Acquisition outcome before origin evidence reaches the engine-free rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginObservation {
+    Observed(OriginInput),
+    Unavailable { reason: String },
+    Failed { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -630,6 +665,106 @@ fn empty_shadow_evidence() -> ShadowEvidence {
         ordinary_only: Vec::new(),
         shadow_only: Vec::new(),
         read_gaps: Vec::new(),
+    }
+}
+
+fn empty_origin_evidence() -> OriginEvidence {
+    OriginEvidence {
+        start_address: None,
+        symbol: None,
+        displacement: None,
+        function_start: None,
+        function_end: None,
+        matching_frame_indices: Vec::new(),
+    }
+}
+
+/// Compares a typed thread start function with the current stack.
+///
+/// Presence is only weak corroboration, while absence is never contradictory: a legitimate start
+/// routine may already have returned or tail-transferred before this snapshot was taken.
+pub fn analyze_origin(observation: &OriginObservation) -> Signal<OriginEvidence> {
+    let OriginObservation::Observed(input) = observation else {
+        return match observation {
+            OriginObservation::Unavailable { reason } => Signal {
+                status: SignalStatus::Unavailable,
+                reason: reason.clone(),
+                evidence: empty_origin_evidence(),
+            },
+            OriginObservation::Failed { reason } => Signal {
+                status: SignalStatus::Error,
+                reason: reason.clone(),
+                evidence: empty_origin_evidence(),
+            },
+            OriginObservation::Observed(_) => unreachable!(),
+        };
+    };
+
+    let (function_start, function_end, matching_frame_indices) = match &input.function {
+        OriginFunction::Region(range) => (
+            Some(address(range.start)),
+            Some(address(range.end)),
+            input
+                .frames
+                .iter()
+                .filter_map(|(index, instruction)| {
+                    (range.start..range.end)
+                        .contains(instruction)
+                        .then_some(*index)
+                })
+                .collect(),
+        ),
+        OriginFunction::NoEntry | OriginFunction::Unsupported | OriginFunction::Failed { .. } => {
+            (None, None, Vec::new())
+        }
+    };
+    let evidence = OriginEvidence {
+        start_address: Some(address(input.start_address)),
+        symbol: input.symbol.as_ref().map(|(name, _)| name.clone()),
+        displacement: input
+            .symbol
+            .as_ref()
+            .map(|(_, displacement)| format!("{displacement:#x}")),
+        function_start,
+        function_end,
+        matching_frame_indices,
+    };
+
+    match &input.function {
+        OriginFunction::Region(range) if range.start >= range.end => Signal {
+            status: SignalStatus::Error,
+            reason: "the thread start address resolved to an empty or reversed function range"
+                .to_string(),
+            evidence,
+        },
+        OriginFunction::Region(_) if !evidence.matching_frame_indices.is_empty() => Signal {
+            status: SignalStatus::Pass,
+            reason: "the current stack contains a frame in the measured thread start function; this is weak origin corroboration"
+                .to_string(),
+            evidence,
+        },
+        OriginFunction::Region(_) => Signal {
+            status: SignalStatus::Unavailable,
+            reason: "the current stack does not contain the thread start function; it may already have returned or tail-transferred"
+                .to_string(),
+            evidence,
+        },
+        OriginFunction::NoEntry => Signal {
+            status: SignalStatus::Unavailable,
+            reason: "no typed function range covers the thread start address".to_string(),
+            evidence,
+        },
+        OriginFunction::Unsupported => Signal {
+            status: SignalStatus::Unavailable,
+            reason: "the target unwind layout cannot resolve the thread start function"
+                .to_string(),
+            evidence,
+        },
+        OriginFunction::Failed { reason } => Signal {
+            status: SignalStatus::Error,
+            reason: format!("resolving the thread start function failed: {reason}"),
+            evidence,
+        },
     }
 }
 
@@ -1182,6 +1317,61 @@ mod tests {
     }
 
     #[test]
+    fn thread_start_function_on_stack_is_weak_origin_corroboration() {
+        let result = analyze_origin(&OriginObservation::Observed(OriginInput {
+            start_address: 0x2050,
+            symbol: Some(("app!worker".to_string(), 0x50)),
+            function: OriginFunction::Region(FunctionRange {
+                start: 0x2000,
+                end: 0x2100,
+            }),
+            frames: vec![(0, 0x4000), (3, 0x2070)],
+        }));
+        assert_eq!(result.status, SignalStatus::Pass);
+        assert_eq!(result.evidence.symbol.as_deref(), Some("app!worker"));
+        assert_eq!(result.evidence.displacement.as_deref(), Some("0x50"));
+        assert_eq!(result.evidence.matching_frame_indices, vec![3]);
+    }
+
+    #[test]
+    fn absent_thread_start_function_is_not_an_anomaly() {
+        let result = analyze_origin(&OriginObservation::Observed(OriginInput {
+            start_address: 0x2050,
+            symbol: None,
+            function: OriginFunction::Region(FunctionRange {
+                start: 0x2000,
+                end: 0x2100,
+            }),
+            frames: vec![(0, 0x4000)],
+        }));
+        assert_eq!(result.status, SignalStatus::Unavailable);
+        assert!(result.evidence.matching_frame_indices.is_empty());
+    }
+
+    #[test]
+    fn invalid_thread_start_range_is_an_observation_error() {
+        let result = analyze_origin(&OriginObservation::Observed(OriginInput {
+            start_address: 0x2050,
+            symbol: None,
+            function: OriginFunction::Region(FunctionRange {
+                start: 0x2100,
+                end: 0x2000,
+            }),
+            frames: Vec::new(),
+        }));
+        assert_eq!(result.status, SignalStatus::Error);
+    }
+
+    #[test]
+    fn thread_start_query_failure_is_an_error_without_invented_evidence() {
+        let result = analyze_origin(&OriginObservation::Failed {
+            reason: "access denied".to_string(),
+        });
+        assert_eq!(result.status, SignalStatus::Error);
+        assert_eq!(result.evidence.start_address, None);
+    }
+
+    #[test]
     fn covering_unwind_region_is_a_pass() {
         let result = analyze_unwind(&UnwindInput {
             frame_index: 0,
@@ -1364,7 +1554,7 @@ mod tests {
             (SignalKind::CallSites, SignalStatus::Unavailable),
         ];
         assert_eq!(
-            assess(LIVE_X64_CURRENT_THREAD_REQUIRED, &signals),
+            assess(LIVE_X64_THREAD_REQUIRED, &signals),
             Assessment::Anomalous
         );
     }
@@ -1379,7 +1569,7 @@ mod tests {
             (SignalKind::Origin, SignalStatus::Unavailable),
         ];
         assert_eq!(
-            assess(LIVE_X64_CURRENT_THREAD_REQUIRED, &signals),
+            assess(LIVE_X64_THREAD_REQUIRED, &signals),
             Assessment::NoAnomalyObserved
         );
     }
@@ -1393,7 +1583,7 @@ mod tests {
             (SignalKind::CallSites, SignalStatus::Pass),
         ];
         assert_eq!(
-            assess(LIVE_X64_CURRENT_THREAD_REQUIRED, &signals),
+            assess(LIVE_X64_THREAD_REQUIRED, &signals),
             Assessment::Inconclusive
         );
     }
@@ -1427,6 +1617,20 @@ mod tests {
             "frames",
         ] {
             assert!(required.iter().any(|value| value == field), "{field}");
+        }
+        let origin = schema
+            .pointer("/$defs/OriginEvidence/properties")
+            .and_then(|value| value.as_object())
+            .unwrap();
+        for field in [
+            "start_address",
+            "symbol",
+            "displacement",
+            "function_start",
+            "function_end",
+            "matching_frame_indices",
+        ] {
+            assert!(origin.contains_key(field), "{field}");
         }
     }
 }
