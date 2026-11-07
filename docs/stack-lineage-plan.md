@@ -397,6 +397,16 @@ tool. A later V3 may:
 
 It must not be smuggled into this read-only call as an implied history.
 
+The first feasibility measurement (2026-11-07) followed each return slot to its
+last TTD write in the existing six-case fixture. The synthetic case's planted
+slot was the only one not written by its own call; all 25 legitimate slots in
+the five controls were. This freezes a candidate slot-level signal, not a V3
+contract. All legitimate writers were five-byte `call rel32` instructions, the
+SEH stop was after the handler returned, and no runtime that legitimately
+rewrites returns (for example, .NET thread suspension for GC) was exercised.
+A production version first needs typed TTD memory-access records in dbgscope;
+the current `ttd_memory` tool renders a constructed `dx` query.
+
 ## 5. Target support matrix
 
 | Target | First supported milestone | Initial disposition |
@@ -656,7 +666,11 @@ SSP only after their bounded raw stacks agree exactly; otherwise the join is
 unavailable, never anomalous. Kernel dumps and bare image targets are refused
 before collection. TTD is not advertised: there is no checked-in replay fixture
 and no typed bounded `ThreadCreate` route yet, so accepting it would fail this
-milestone's own capability and state-neutrality gates.
+milestone's own capability and state-neutrality gates. TTD `1.11.584.0` also
+refused every attempt to record the fixture with shadow stacks enabled. The
+non-CET temporal trace above therefore says nothing about position-correct
+`ssp` or shadow pages; the CET snapshot fixture and TTD temporal fixture cover
+separate questions.
 
 **Dump work:**
 
@@ -670,7 +684,10 @@ milestone's own capability and state-neutrality gates.
 **TTD work:**
 
 - establish whether the selected TTD position exposes a trustworthy SSP and
-  shadow memory;
+  shadow memory, using a recorder/replay combination that admits a
+  shadow-stack-enabled process;
+- add typed, bounded memory-access records before promoting the measured
+  last-writer experiment into a production signal;
 - add a typed, bounded `ThreadCreate` lookup before using it as origin evidence;
 - keep travel outside this snapshot op: it analyses the caller-selected
   position and does not silently move the trace.
@@ -684,15 +701,16 @@ milestone's own capability and state-neutrality gates.
 - target support is capability-based and covered by tests.
 
 **Dump exit gate met. TTD exit gate open:** positive and negative dump fixtures
-cover current/stored contexts and restoration; replay work remains the three
-TTD bullets above and must not be inferred from dump support.
+cover current/stored contexts and restoration; replay work remains the TTD
+bullets above and must not be inferred from dump support or from the separate
+non-CET last-writer measurement.
 
 ### M6 — Adversarial fixture and false-positive matrix
 
 **Purpose:** prove the detector sees an active inconsistency and survives normal
 Windows control-flow transitions.
 
-**M6 complete (2026-11-07):** the CET-compatible fixture now links one small
+**M6 primitive complete (2026-11-07):** the CET-compatible fixture now links one small
 x64 MASM arm whose inner function replaces its ordinary caller return with a
 different, real call-return address inside the same typed unwind region. It
 does not write the shadow stack and breaks before the mismatched `RET` can
@@ -737,10 +755,65 @@ must stop before that failure so there is evidence to inspect.
 - `docs/smoke-test.md` records exact prerequisites and commands;
 - repeated runs on the supported DbgEng build are stable.
 
-**Exit gate met:** the synthetic arm was repeatably caught for the raw shadow
+**Primitive exit gate met:** the synthetic arm was repeatably caught for the raw shadow
 reason above; all five normal controls stayed inconclusive for their documented
 unwind/call-site/origin gaps; the exact opt-in command and prerequisites are in
 [`smoke-test.md`](smoke-test.md).
+
+### M6.1 — Genuine Moonwalk-derived fixture
+
+**Purpose:** demonstrate the detector against the actual multi-frame desynchronised
+unwind/control-flow construction, rather than treating one overwritten return as
+proof of Stack Moonwalk coverage.
+
+**Status: open.** The implementation is derived from the BSD-3-Clause
+SilentMoonwalk PoC at commit `c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`,
+but must be narrowed into a disposable regression fixture: one hard-coded
+`DebugBreak` target, no arbitrary-call API, no injection or payload, and process
+termination at the observation stop. The upstream copyright and license travel
+with every adapted source file.
+
+**Arms:**
+
+1. `moonwalk_cet_off` — execute the original desynchronised-stack construction
+   in a non-CET-compatible image and stop inside `DebugBreak` while the genuine
+   caller is hidden;
+2. `moonwalk_cet_on_observe` — run the same construction in a CET-compatible
+   image and inspect it before the target returns, while the ordinary synthetic
+   chain and hardware shadow chain disagree;
+3. `moonwalk_cet_on_execute` — after recording the active state, continue the
+   disposable CET-compatible process and record whether Windows raises a
+   control-protection failure at the first mismatched return. This is a platform
+   prevention result, not credit for the detector.
+
+**Work:**
+
+- dynamically select the same four classes of unwind-compatible frames/gadgets
+  as SilentMoonwalk rather than planting a single return;
+- publish fixture-only ground truth for original RSP, synthetic RSP, selected
+  return sites and the `active` stage;
+- prove spoof construction independently: the ordinary backtrace contains the
+  selected synthetic system-module frames, unwinds to a plausible thread root,
+  and excludes the fixture's real caller;
+- collect `backtrace` and `stack_lineage` through the public MCP surface at the
+  same stop, then prove that the tool leaves selection and scope unchanged;
+- keep the spoof oracle and detector oracle separate. A faithful CET-off result
+  may be `inconclusive`; that is a measured structural-detection gap, not a test
+  to weaken or doctor;
+- repeat the three-arm matrix through an explicitly env-gated smoke test and
+  document the exact Windows/DbgEng/image capabilities observed.
+
+**Exit gate:**
+
+- the fixture proves an active, fully unwindable multi-frame spoof rather than
+  inferring one from its requested case name;
+- the CET-off arm freezes the detector's honest measured result;
+- the CET-on observation arm is `anomalous` for an ordinary/shadow contradiction
+  whenever typed SSP and the relevant shadow pages are available;
+- the execution arm distinguishes an OS control-protection stop from an MCP
+  detector verdict;
+- every arm owns teardown and exposes no reusable arbitrary-call spoofer;
+- the existing six-arm primitive/control matrix remains green.
 
 ### M7 — Release hardening and documentation
 
@@ -796,7 +869,8 @@ controls stayed non-anomalous and every selection was restored.
 | M3 | Current-thread live x64 tool | State-neutral V1 and CI pass |
 | M4 | Arbitrary live thread + origin/policy | Selector restores all debugger state |
 | M5 | Dump and TTD profiles | Capability fixtures for each target kind |
-| M6 | Active synthetic-stack fixture | Catch planted inconsistency; controls stay clean/inconclusive |
+| M6 | Primitive synthetic-stack fixture | Catch planted inconsistency; controls stay clean/inconclusive |
+| M6.1 | Genuine Moonwalk-derived fixture | Prove the spoof independently, then freeze detector and CET outcomes |
 | M7 | Release hardening | Docs, budgets, CI and live runbook complete |
 
 No milestone may claim a later target kind or signal merely because the types
@@ -812,12 +886,32 @@ exist. The exit gate is the authority to advance.
 - **Policy enabled is not SSP available.**
 - **Shadow match is not provenance.**
 - **`.pdata` match is not provenance.**
+- **Full agreement across all five observations is not absence of
+  manipulation**, and this is distinct from the coverage case above. A read
+  failure makes a clean aggregate *inconclusive*; an unwind-coherent synthetic
+  chain observed without a shadow sequence makes it clean *by contract*. V1
+  specifies that outcome, so a coherent chain passing is not a detector gap to
+  be discovered by test and cannot fail one.
 - **A leaf/no-entry frame is not automatically suspicious.**
 - **Tail calls are measured, not special-cased from lore.**
 - **An unreadable page is not an unmatched return address.**
 - **Current and stored-exception contexts are not interchangeable.**
 - **Engine thread id and system thread id are not interchangeable.**
 - **A snapshot after restoration cannot reveal an earlier ephemeral spoof.**
+- **An authored stack state is not a captured technique.** A fixture whose
+  frame chain is written by hand — by the debugger or into a dump — tests the
+  implementation against its author's model of the technique, so a wrong model
+  yields a passing straw man. Such a fixture is a sweep over stack *shapes* and
+  a regression pin; ground truth about what a family member actually produces
+  comes from a capture of a real one, obtained rather than written.
+- **A dump cannot exercise the five-signal correlation, and the missing two are
+  not the CET ones.** Host policy and thread origin come from live host APIs and
+  are `unavailable` on a dump, so it reaches three observations. The shadow
+  sequence is *not* among the losses: a full `/ma` round trip preserved typed
+  SSP and all six shadow returns in both contexts, 6/6 exact (2026-11-07,
+  above). Other dump writers remain unmeasured. So "CET needs a live target" is
+  true of the *policy* signal and measured false of the shadow sequence, and a
+  dump result attributed to the full correlation still overstates it.
 - **Kernel CET is not user CET with different addresses.**
 - **No fixed-offset context parse is accepted without a header-backed layout and
   a measured DbgEng transport contract.**

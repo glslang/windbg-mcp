@@ -90,6 +90,7 @@ reopen it). An unmarked line is simply open.
 - [Item 137](#137-windbg-mcp--dbgscope-stack-lineage-temporal-evidence-and-ttd-replay-profile) — [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
+- [Item 140](#140-windbg-mcp-demonstrate-stack-lineage-against-a-genuine-moonwalk-derived-stack) — [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2334,13 +2335,38 @@ There are two gates, in this order:
    stop and restoration contract; it is not an implicit mode of the read-only
    snapshot call.
 
-**Why deferred:** no checked-in TTD fixture currently proves shadow-state
-preservation, and dbgscope exposes `ThreadCreate` only through raw data-model
-output. Adding a loop over the current tool would create movement without an
-owned position guard and would turn absence into history.
+**First temporal measurement (2026-11-07):** the existing six-case fixture was
+rebuilt without `/cetcompat` and recorded under TTD. At each case's break, every
+ordinary return slot was followed back to its last write. The synthetic case's
+one planted slot was the only slot whose last writer was not the `call` that
+stored its own return address. The five controls produced no finding: all 25
+legitimate slots were last written by their own call.
+
+That is evidence for a bounded last-writer signal, not completion of either
+gate. Every legitimate writer in this matrix was a five-byte `call rel32`.
+Indirect calls remain unmeasured; the SEH case stops after its handler returns,
+so exception-dispatch frames built by the kernel remain unmeasured; and runtimes
+that legitimately rewrite returns, such as .NET suspending threads for GC,
+remain unmeasured. Production also needs a typed TTD memory-access query in
+dbgscope: `ttd_memory` currently constructs a `dx` expression in
+`src/server.rs`, while pinned dbgscope `7fb9252` exposes typed `ttd_position` but
+not typed access records.
+
+The temporal and snapshot measurements are deliberately separate. TTD
+`1.11.584.0` refused to record every shadow-stack-enabled process, so the traces
+could not measure position-correct `ssp` or shadow pages; the snapshot fixture
+keeps `/cetcompat` and supplies that CET evidence outside TTD. The temporal run
+used server `0.24.0+gd3f6a9cc`, DbgEng `10.0.29661.1004`, and OS `10.0.26300`.
+
+**Why deferred:** there is still no checked-in replay fixture or TTD build on
+this bench that can prove shadow-state preservation. dbgscope has neither the
+typed memory-access records needed by the measured last-writer rule nor a typed
+bounded `ThreadCreate` route. Adding a loop over the current text-rendered tool
+would create movement without an owned position guard and would turn absence
+into history.
 
 **Where it picks up:** `stack_lineage_origin_refusal` and the stored-context
-collector in `src/worker.rs`, typed TTD position/event APIs in dbgscope,
+collector in `src/worker.rs`, typed TTD position/event/memory APIs in dbgscope,
 `tests/mcp_smoke.rs`, and the M5/temporal sections of
 [`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
 
@@ -2399,6 +2425,51 @@ them.
 kernel context APIs, the live-kernel smoke tier, and a separate design next to
 [`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
 
+## 140. [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack
+
+**Repo:** `windbg-mcp`. **Origin:** review of the M6 adversarial claim, 2026-11-07.
+
+M6's current assembly arm overwrites one ordinary return with another real call
+return and correctly proves the shadow-sequence comparator. It does not build
+SilentMoonwalk's multi-frame RBP/RSP desynchronisation, hide the real caller
+behind system-module frames, or exercise the gadget/unwind relationships a
+Moonwalk detector is expected to judge. Calling that arm a Moonwalk test would
+confuse a tested primitive with the technique.
+
+**What would close it:** M6.1 in
+[`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md), against a **capture**
+of a real family member rather than an adaptation written here. Revised
+2026-11-07 on two grounds, both now §9 non-claims:
+
+- *Not an authored adaptation.* An in-repo adaptation of SilentMoonwalk
+  `c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6` — the earlier criterion — is a
+  working multi-frame unwind-desynchronisation primitive whose reusable part is
+  the pivot and the unwind-compatible frame selection, which a one-target
+  restriction does not contain. It is also weak evidence: a hand-built chain
+  tests the implementation against its author's model of the technique. Ground
+  truth is a captured stopped snapshot of the published PoC run on an isolated
+  guest by the operator, carrying `backtrace`, `stack_lineage`, the module
+  identities and the stack region.
+- *The CET-off arm is not a criterion.* V1 specifies that an unwind-coherent
+  chain observed without a shadow sequence reports clean, so that arm cannot
+  fail and establishes nothing about the detector. What closes the item is
+  per-signal assertions on a real capture — what each of the five observations
+  reported — plus the CET-on contradiction and execution arms, which
+  `synthetic_case` partly reaches already and which are live-only.
+
+Still required unchanged: fixture/capture state proving the spoof was active
+independently of `stack_lineage`, and measured detector results not rewritten to
+make the test pass.
+
+**Why it stays separate from item 137:** this is one active stopped snapshot and
+can close without TTD or history. Item 137 asks the different question of what
+several positions say about a coherent or already-restored chain.
+
+**Where it picks up:** `tools/stack_lineage_fixture.c`, the assembly and build
+scripts beside it, the env-gated stack-lineage test in `tests/mcp_smoke.rs`, and
+the M6.1 gate above. The fixture must remain a test-only one-target construction,
+not a general-purpose spoof-call library.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2407,6 +2478,10 @@ filed against is most of why the items left in it are worded the way they are.
 
 Items 137-139 come from stack-lineage M7's explicit deferral of temporal/TTD,
 non-x64 and kernel evidence profiles (2026-11-07).
+
+Item 140 comes from checking M6's claim against the mechanism it named: the
+existing one-return contradiction is valuable, but it is not a multi-frame
+Moonwalk construction (2026-11-07).
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
