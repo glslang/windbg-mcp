@@ -2299,7 +2299,7 @@ impl VmwpDispatcherState {
                 .retained_event
                 .as_ref()
                 .is_some_and(|retained| retained.event.vector == BREAKPOINT_VECTOR);
-        if !(self.vm_paused && self.provider_writes_quiesced) && !sole_vp_event_barrier {
+        if !(sole_vp_event_barrier || self.vm_paused && self.provider_writes_quiesced) {
             bail!(
                 "software breakpoint restoration requires a proved VM-wide pause or sole-VP event"
             );

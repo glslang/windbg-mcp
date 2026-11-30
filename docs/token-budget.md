@@ -342,29 +342,28 @@ None of these is a bug. They are recorded because they were invisible, and
    and, since item 41, for the sentences the tools it keeps used to spend on pointing at them.
    Where the bytes sit, and what each profile costs:
 
-   Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as recorded
-   on **2026-10-30** by serving build `0.23.0+gf72424e4-dirty.f6d9a4cc`; they move with any edit to
-   a description. The `securekernel` row is an extra group: the absent spec omits it, while `all`
-   includes it.
+   Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
+   on **2026-11-30**; they move with any edit to a description. The `securekernel` row is an extra
+   group: the absent spec omits it, while `all` includes it.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 14.2% |
-   | `ioctl` | 11 | 16,088 | 11.5% |
-   | `securekernel` | 23 | 35,941 | 25.7% |
-   | `exec` | 10 | 15,087 | 10.8% |
-   | `session` | 10 | 14,380 | 10.3% |
-   | `inspect` | 10 | 13,485 | 9.7% |
-   | `batch` | 1 | 10,296 | 7.4% |
-   | `crash` | 3 | 7,473 | 5.4% |
-   | `ttd` | 9 | 7,090 | 5.1% |
+   | `allocator` | 12 | 19,807 | 13.8% |
+   | `ioctl` | 11 | 16,088 | 11.2% |
+   | `securekernel` | 23 | 35,941 | 25.0% |
+   | `exec` | 10 | 15,087 | 10.5% |
+   | `session` | 10 | 14,380 | 10.0% |
+   | `inspect` | 11 | 17,388 | 12.1% |
+   | `batch` | 1 | 10,296 | 7.2% |
+   | `crash` | 3 | 7,473 | 5.2% |
+   | `ttd` | 9 | 7,090 | 4.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 66 | 103,706 |
-   | `all` | 89 | 139,647 |
-   | `session,inspect,exec,crash` | 33 | 49,504 |
-   | `session,inspect,crash` | 23 | 34,264 |
+   | *(absent)* | 67 | 107,609 |
+   | `all` | 90 | 143,550 |
+   | `session,inspect,exec,crash` | 34 | 53,407 |
+   | `session,inspect,crash` | 24 | 38,167 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -435,6 +434,22 @@ None of these is a bug. They are recorded because they were invisible, and
    sixteen tools' output schemas and nothing model-visible, to **139,647 B** and **416,605 B**. The
    model and wire ceilings remain **142,000 B** and **420,000 B**, leaving 2,353 B (1.7%) and
    3,395 B (0.8%) respectively.
+
+   W1's first process-context slice adds `processes` on 2026-11-29: **1,032 B** model-visible and
+   **2,870 B** as one complete tool definition. The full surface is therefore **90 tools and
+   140,679 B** to the model; the serialized `tools/list` payload is **419,476 B**. The ceilings
+   remain fixed, with 1,321 B (0.9%) and 524 B (0.1%) of headroom. The narrow wire margin is
+   intentional evidence for the next gate: another schema-bearing tool requires a surface
+   reduction or an explicit ceiling decision.
+
+   Full W1 converts the existing `threads` tool to typed rows and adds explicit scoped selectors,
+   context identity and restoration evidence to `threads`, `backtrace`, `current_location` and
+   `processes`. It adds no tool name. The model-visible surface moves **140,679 -> 143,550 B**;
+   the wire payload moves **419,476 -> 429,923 B**. The ceilings deliberately move to **146,000
+   B** and **440,000 B**, leaving 2,450 B (1.7%) and 10,077 B (2.3%). The larger wire delta is the
+   same process/thread/context contract independently inlined into four output closures, plus 280 B
+   for `exception_triage`'s selected/event-thread comparison. Neither is a model-visible cost or an
+   opener-family multiplication.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

@@ -36,8 +36,8 @@
 //! # What a name buys besides isolation
 //!
 //! A **tool surface of its own**. A client is a budget as much as it is a boundary: the
-//! arrangement this listener was built for is a local model that can hold twenty-three tools beside a
-//! hosted client that can hold fifty-seven, on the same box and against the same debug sessions. So
+//! arrangement this listener was built for is a local model that can hold twenty-four tools beside a
+//! hosted client that can hold ninety, on the same box and against the same debug sessions. So
 //! a credential may carry a [`crate::toolset::Toolset`] as well as a name — configured beside the
 //! token, under the same variable prefix or in the same file entry — and a client that names none
 //! is served whatever the run serves. That is `FOLLOWUPS.md` item 36, and the identity above is
@@ -1917,7 +1917,7 @@ mod tests {
         ][..];
         assert_eq!(
             surface(configured, "bench").as_deref(),
-            Some("13 of 89 tools (session, crash)"),
+            Some("13 of 90 tools (session, crash)"),
             "`bench` is served the surface its own variable names"
         );
         assert_eq!(
@@ -1935,7 +1935,7 @@ mod tests {
                 "local"
             )
             .as_deref(),
-            Some("20 of 89 tools (session, inspect)")
+            Some("21 of 90 tools (session, inspect)")
         );
     }
 
@@ -2022,7 +2022,7 @@ mod tests {
             creds
                 .surface_for("ci")
                 .map(crate::toolset::Toolset::summary),
-            Some("13 of 89 tools (session, crash)".to_string()),
+            Some("13 of 90 tools (session, crash)".to_string()),
             "the file's surface stands, not the variable's"
         );
     }
@@ -2042,7 +2042,7 @@ mod tests {
         assert_eq!(creds.surface_for("ci"), None);
         assert_eq!(
             creds.surfaces(),
-            vec![("bench", "10 of 89 tools (session)".to_string())],
+            vec![("bench", "10 of 90 tools (session)".to_string())],
             "only the client that named one is listed"
         );
     }

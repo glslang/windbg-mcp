@@ -62,7 +62,6 @@ reopen it). An unmarked line is simply open.
 - [Item 50](#50-windbg-mcp-the-released-binary-is-unsigned--only-the-certificate-is-left) — [windbg-mcp] The released binary is unsigned — only the certificate is left — **half landed**
 - [Item 53](#53-windbg-mcp-a-break-raised-after-a-runs-stop-is-built-labels-the-result-cut-short) — [windbg-mcp] A break raised *after* a run's stop is built labels the result cut short
 - [Item 56](#56-windbg-mcp-resolves--expr-is-a-callers-command-on-nobodys-clock) — [windbg-mcp] `resolve`'s `? <expr>` is a caller's command on nobody's clock
-- [Item 59](#59-dbgscope--windbg-mcp-nothing-can-ask-which-thread-the-engine-has-selected) — [dbgscope + windbg-mcp] Nothing can ask which thread the engine has selected
 - [Item 61](#61-windbg-mcp-attribute-the-cve-2026-83498-fix-independently-of-similarity-scores) — [windbg-mcp] Attribute the CVE-2026-83498 fix independently of similarity scores
 - [Item 62](#62-windbg-mcp--binja-windbg-mcp-capture-a-live-securekernel-handoff) — [windbg-mcp + binja-windbg-mcp] Capture a live securekernel handoff
 - [Item 64](#64-binary-ninja-upstream-verify-the-firstsetupdialog-shutdown-fix) — [Binary Ninja upstream] Verify the FirstSetupDialog shutdown fix
@@ -771,38 +770,6 @@ its op is its own; this one is not, for the reason below.
   server can block that too — see `EngineOp::Backtrace`. This item is worth doing because a
   *command* is bounded cheaply and there is no reason to leave one that is not; it is not worth
   doing as a claim that the symbol-server hazard is gone.
-
-## 59. [dbgscope + windbg-mcp] Nothing can ask which thread the engine has selected
-
-`exception_triage` reads the fault from the stored event where there is one and from `last_event`
-otherwise. `DebugEvent` carries `thread` — the **engine** thread index the event belongs to — so on
-a live target the tool could check whether the thread it is about to walk is the one that raised the
-exception, and it cannot: `IDebugSystemObjects::GetCurrentThreadId` is used inside dbgscope's
-`current_processor` and is not public, and the only public thread call,
-`current_thread_system_id`, answers in a different namespace from `DebugEvent::thread`. There is no
-public listing pairing the two either.
-
-So a live session where the caller has selected another thread since the fault — `~Ns`, or an
-`execute` of one — gets this fault's record beside that thread's frames, and the buried-throw scan
-searches that thread's stack. Found by Codex on
-[#286](https://github.com/glslang/windbg-mcp/pull/286).
-
-- **Why deferred:** the fix is a typed getter in dbgscope and a `rev` pin moved, which is the
-  two-repo flow, for a case that needs the caller to have changed threads between the fault and the
-  call.
-- **What would close it:** `DebugEngine::current_thread_id` (the engine index, beside
-  `current_thread_system_id`), and `worker::exception_triage` comparing it to `DebugEvent::thread`
-  — reporting the mismatch as a field rather than silently combining the two, in the shape
-  `stored_crash_context` already established. Walking the *right* thread would mean selecting it,
-  which this tool does not do: leaving the selection alone is what makes it read-only where
-  `crash_triage` needed a scope guard.
-- **What it costs meanwhile:** the result says which stack it walked rather than claiming it is the
-  crash's — the tool description, the `STACK` line and the scanned-record caution all say the
-  stack is the selected thread's when no stored context was found. That is honest and it is not the
-  same as knowing, which is what this item buys.
-
-**Where it picks up.** `worker::exception_triage` in `src/worker.rs`, `fault::render`'s `STACK`
-line, and dbgscope's `src/dbgeng.rs` beside `current_thread_system_id`.
 
 ## 61. [windbg-mcp] Attribute the CVE-2026-83498 fix independently of similarity scores
 

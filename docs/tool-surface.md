@@ -6,10 +6,10 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
-serves all eighty-nine tools. Their definitions are paid before the model has asked anything, once
+serves all ninety tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
-figure on this page reads `tests/golden/tool_budget.json` as recorded on 2026-10-30 by serving
-build `0.23.0+gf72424e4-dirty.f6d9a4cc`, rather than being an invariant: any edit to a tool's
+figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-11-30, rather than
+being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
 running server by `every_documented_surface_figure_matches_the_served_surface`; this sentence is
@@ -25,10 +25,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 66 | 103,706 B |
-| `all` | 89 | 139,647 B |
-| `session,inspect,exec,crash` | 33 | 49,504 B |
-| `session,inspect,crash` | 23 | 34,264 B |
+| *(absent)* — ordinary groups | 67 | 107,609 B |
+| `all` | 90 | 143,550 B |
+| `session,inspect,exec,crash` | 34 | 53,407 B |
+| `session,inspect,crash` | 24 | 38,167 B |
 | `crash` | 13 | 20,687 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
@@ -63,8 +63,8 @@ is written into the command line the SCM stores, and read back at every start). 
 **run's** surface, and under stdio it is the whole story: one process, one client.
 
 A `--listen` server names its clients, and **a client may be served a surface of its own** — which
-is what lets one listener hold a local model that can fit twenty-three tools beside a hosted client
-that can hold eighty-nine, against the same debug sessions:
+is what lets one listener hold a local model that can fit twenty-four tools beside a hosted client
+that can hold ninety, against the same debug sessions:
 
 ```pwsh
 setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"

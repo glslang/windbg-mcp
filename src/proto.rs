@@ -249,6 +249,25 @@ pub enum EngineOp {
     },
     /// The selected instruction pointer, context, and containing image coordinate.
     CurrentLocation,
+    /// The user-mode processes this session holds, as typed engine/system id pairs.
+    ///
+    /// DbgEng uses its own small integer to select a process and the operating system uses a PID.
+    /// They are different namespaces, so both cross the worker boundary and neither is inferred
+    /// from the other. `limit` bounds only what is returned; the worker still counts the complete
+    /// engine inventory so a short listing cannot read as the whole session.
+    Processes {
+        /// How many rows to return. Bounded by the supervisor before it gets here.
+        limit: u32,
+    },
+    /// The threads in the current or explicitly selected process, in both id namespaces.
+    Threads {
+        /// A user-mode process to inspect. Kernel thread rows are processors and have no process
+        /// selector in this first context contract.
+        #[serde(default)]
+        process: Option<crate::structured::ContextIdSelector>,
+        /// How many rows to return. Bounded by the supervisor before it gets here.
+        limit: u32,
+    },
     /// The target's registers, as text (`r`) *and* as values.
     ///
     /// `all` is the caller's choice between the integer registers — which is what `r` prints, and
@@ -326,6 +345,9 @@ pub enum EngineOp {
     Backtrace {
         /// How many frames to walk. Bounded by the supervisor before it gets here.
         frames: u32,
+        /// A temporary process/thread selection, restored before the operation returns.
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
     },
     /// A run of instructions, as values and as the listing rendered from them.
     ///

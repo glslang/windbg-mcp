@@ -981,6 +981,39 @@ pub struct ModulesArgs {
     pub session_id: Option<String>,
 }
 
+/// Parameters for `processes`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProcessesArgs {
+    /// Maximum process rows to return (default 64, 1 to 2000). `total` reports the complete
+    /// engine inventory, and `selected` is retained even when its row lies beyond this limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Parameters for `threads`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadsArgs {
+    /// Select a user-mode process before listing its threads. Use exactly one namespace:
+    /// `{ "engine_id": 1 }` for DbgEng's session-local id or `{ "system_id": 4242 }` for an
+    /// operating-system PID. Omit this for the current process or on a kernel target.
+    #[serde(default)]
+    pub process: Option<structured::ContextIdSelector>,
+    /// Maximum thread rows to return (default 128, 1 to 2000). `total` reports the complete
+    /// inventory, and `selected` is retained even when its row lies beyond this limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
 /// Parameters for `registers`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1942,6 +1975,12 @@ pub struct BacktraceArgs {
     /// How many frames to walk (default 32, maximum 256).
     #[serde(default)]
     pub frames: Option<u32>,
+    /// Temporarily select a process and/or thread for this stack only. Each id names its namespace
+    /// explicitly: `{ "engine_id": 0 }` or `{ "system_id": 1234 }`. Thread engine ids are local
+    /// to the selected (or current) process. The prior process, thread and frame scope are restored
+    /// before the call returns, and the result reports whether that restoration was confirmed.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
     #[serde(default)]
@@ -1958,6 +1997,11 @@ pub struct BacktraceArgs {
 /// who needs more knows to ask rather than reading a truncated stack as a short one.
 const MAX_BACKTRACE_FRAMES: u32 = 256;
 const DEFAULT_BACKTRACE_FRAMES: u32 = 32;
+
+const MAX_PROCESSES: u32 = 2_000;
+const DEFAULT_PROCESSES: u32 = 64;
+const MAX_THREADS: u32 = 2_000;
+const DEFAULT_THREADS: u32 = 128;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -6032,7 +6076,8 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
-    /// Show the call stack of the current thread as typed frames. Each carries `module` + `rva` —
+    /// Show the call stack of the current or explicitly selected thread as typed frames. Each
+    /// carries `module` + `rva` —
     /// the offset into the image, from its load base — beside the `module!Symbol` the debugger
     /// resolves: the symbol is missing on a driver with no PDB, the offset never is, and it stays
     /// comparable across reboots and joins a disassembler's function list.
@@ -6057,6 +6102,7 @@ impl WindbgServer {
                         .frames
                         .unwrap_or(DEFAULT_BACKTRACE_FRAMES)
                         .clamp(1, MAX_BACKTRACE_FRAMES),
+                    context: args.context,
                 },
             )
             .await;
@@ -6114,26 +6160,67 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
-    /// List threads (`~`).
-    #[rmcp::tool(annotations(
-        title = "List threads",
-        read_only_hint = true,
-        open_world_hint = true
-    ))]
-    async fn threads(
+    /// List a user-mode debugger session's processes. Each row keeps DbgEng's session-local engine
+    /// ID separate from the OS PID; they are different namespaces. `total` and `truncated` qualify
+    /// the bounded result. `selected` is retained beyond `limit`; `selection_error` says why it is
+    /// unavailable. Kernel process discovery uses a different object walk and is not supported.
+    #[rmcp::tool(
+        annotations(
+            title = "List processes",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ProcessList>>()
+    )]
+    async fn processes(
         &self,
-        Parameters(args): Parameters<SessionArgs>,
+        Parameters(args): Parameters<ProcessesArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let out = self
             .run(
                 args.session_id.as_deref(),
-                EngineOp::BoundedCommand {
-                    command: "~".to_string(),
-                    patience_ms: 0,
+                EngineOp::Processes {
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_PROCESSES)
+                        .clamp(1, MAX_PROCESSES),
                 },
             )
             .await;
-        engine_result(out)
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// List threads as typed records in DbgEng's engine-id and OS-id namespaces. On a user target,
+    /// pass `process` to inspect another process without leaving it selected; on a kernel target
+    /// the rows are processors and `process` is refused. Available TEB/data offsets and processor
+    /// mappings are carried per row. `total`, `truncated`, `selected` and `restoration` qualify the
+    /// bounded result.
+    #[rmcp::tool(
+        annotations(
+            title = "List threads",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ThreadList>>()
+    )]
+    async fn threads(
+        &self,
+        Parameters(args): Parameters<ThreadsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::Threads {
+                    process: args.process,
+                    limit: args.limit.unwrap_or(DEFAULT_THREADS).clamp(1, MAX_THREADS),
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// Disassemble at an address/symbol (or the current IP), as typed instructions and as a

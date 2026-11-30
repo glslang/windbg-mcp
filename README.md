@@ -166,7 +166,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 
 ## Tools
 
-Eighty-nine tools in nine `--tools` groups; the rows below split some of those groups by theme. The
+Ninety tools in nine `--tools` groups; the rows below split some of those groups by theme. The
 `--tools` column is the name that selects one — see
 [Serving fewer tools](docs/tool-surface.md#serving-fewer-tools---tools).
 
@@ -174,7 +174,7 @@ Eighty-nine tools in nine `--tools` groups; the rows below split some of those g
 |-------|-----------|-------|
 | Session | `session` | `open_dump`, `open_trace`, `attach_kernel_local`, `attach_kernel`, `attach_process`, `launch`, `interrupt`, `end_session`, `session_status` |
 | Server   | `session` | `server_log` — the server's own log: the supervisor's records, plus those of the sessions you opened, tagged with the session each belongs to |
-| State   | `inspect` | `current_location` (instruction pointer, execution context, and PE coordinate), `registers`, `read_memory`, `backtrace` (the stack as typed frames, each carrying `module`+`RVA` where the engine can place it, as well as its symbol), `modules` (`refresh: true` resynchronises the debugger's inventory with the target first — what a fresh kernel attach needs before "not loaded" means anything), `threads`, `disassemble` (instructions as records, each with its encoding and, where the engine can place it, its `RVA`), `dx`, `set_symbol_path` |
+| State   | `inspect` | `current_location` (instruction pointer, full process/thread/processor/frame context, and PE coordinate), `processes` (typed user-mode engine IDs, system PIDs and PEBs, with selection and restoration explicit), `threads` (typed engine/system IDs plus TEB/data offsets; optionally scoped to a user process, and processor-mapped on a kernel), `registers`, `read_memory`, `backtrace` (typed `module`+`RVA` frames from the current or an explicitly selected process/thread, with the original context restored), `modules` (`refresh: true` resynchronises the debugger's inventory with the target first — what a fresh kernel attach needs before "not loaded" means anything), `disassemble` (instructions as records, each with its encoding and, where the engine can place it, its `RVA`), `dx`, `set_symbol_path` |
 | Crash   | `crash` | `crash_triage` — a bug check as fields: code and parameters, crashing process, the stack as `module+RVA`, and the faulting driver frame; `exception_triage` — the user-mode counterpart: the exception record decoded, what kind of fault it is, the thrown C++ object and the HRESULT it carries, and the stack walked from the crash context; `decode_error_reporting` — an HRESULT, NTSTATUS or Win32 error as fields, with the message the system's own tables give it |
 | Control | `exec` | `go`, `step_over`, `step_into`, `set_breakpoint`, `breakpoints` (the session's whole inventory, as records — what to check before resuming or detaching a live target), `clear_breakpoints` (by `ids`, or `all: true`), `run_to_address` |
 | Async control | `exec` | `continue_async` (resume and return a handle), `wait_for_stop` (collect the stop; running out of the wait is a poll, not a failure), `break_in` |
@@ -189,7 +189,7 @@ Eighty-nine tools in nine `--tools` groups; the rows below split some of those g
 | Secure Kernel (extra) | `securekernel` | Capture: `open_sk_capture`, `sk_modules`, `sk_read_memory`, `sk_symbol`. Live selected-VP control: `open_sk_live_control`, `sk_live_arm`, `sk_live_wait`, `sk_live_break`, `sk_live_registers`, `sk_live_read_memory`, `sk_live_write_memory`, `sk_live_step`, `sk_live_continue_to_breakpoints`, `sk_live_continue_to_software_breakpoints`, `sk_live_continue`, plus the manifest-pinned `sk_service_trace` / `sk_service_trace_read` lifecycle, the managed `open_sk_kd` facade, and the one-handle `open_sk_debugger` composite. VTL0 call tracing on an ordinary kernel session: `sk_call_trace`, `sk_call_trace_read`. Hypervisor transitions in a distinct hypervisor KD session: `hv_transition_trace`, `hv_transition_trace_read`. A live session may arm additional selected VPs through independently validated providers. This extra group is omitted by default; name it or use `--tools all`. Capture needs an admitted Windows SDK saved-state provider root; live control needs startup policy, an operator-installed h3probe driver (or custom provider) and an exact-build `vmwp` profile. Writes and software breakpoints additionally need explicit startup-policy authority and a bounded instruction-coherent transport capability; the first software-breakpoint slice and semantic tracer require a Hyper-V VM proved to have one vCPU. |
 
 The ordinary eight groups are served by default; the `securekernel` extra is opt-in. Explicit
-`--tools all` serves all eighty-nine. `--tools session,inspect,crash` cuts the surface to twenty-three
+`--tools all` serves all ninety. `--tools session,inspect,crash` cuts the surface to twenty-four
 tools, and a `--listen` client can be given a different surface from the run's default. The exact
 byte figures are **not restated here**: they live in the
 [`docs/tool-surface.md`](docs/tool-surface.md) tables, which

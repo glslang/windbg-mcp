@@ -29,12 +29,12 @@
     },
     {
       "annotations": 68,
-      "description": 610,
-      "inputSchema": 492,
-      "modelVisible": 1152,
+      "description": 634,
+      "inputSchema": 1825,
+      "modelVisible": 2509,
       "name": "backtrace",
-      "outputSchema": 1650,
-      "wire": 2901
+      "outputSchema": 3249,
+      "wire": 5857
     },
     {
       "annotations": 114,
@@ -87,8 +87,8 @@
       "inputSchema": 343,
       "modelVisible": 489,
       "name": "current_location",
-      "outputSchema": 2417,
-      "wire": 3006
+      "outputSchema": 3625,
+      "wire": 4214
     },
     {
       "annotations": 134,
@@ -195,8 +195,8 @@
       "inputSchema": 1373,
       "modelVisible": 3238,
       "name": "exception_triage",
-      "outputSchema": 3921,
-      "wire": 7313
+      "outputSchema": 4201,
+      "wire": 7593
     },
     {
       "annotations": 124,
@@ -458,6 +458,15 @@
       "name": "pool_trace_read",
       "outputSchema": 2580,
       "wire": 3779
+    },
+    {
+      "annotations": 113,
+      "description": 369,
+      "inputSchema": 613,
+      "modelVisible": 1032,
+      "name": "processes",
+      "outputSchema": 3028,
+      "wire": 4204
     },
     {
       "annotations": 90,
@@ -739,13 +748,13 @@
       "wire": 2464
     },
     {
-      "annotations": 65,
-      "description": 21,
-      "inputSchema": 343,
-      "modelVisible": 412,
+      "annotations": 111,
+      "description": 387,
+      "inputSchema": 1491,
+      "modelVisible": 1926,
       "name": "threads",
-      "outputSchema": 0,
-      "wire": 492
+      "outputSchema": 3093,
+      "wire": 5161
     },
     {
       "annotations": 82,
@@ -803,15 +812,15 @@
     }
   ],
   "totals": {
-    "annotations": 10036,
-    "description": 51494,
-    "inputSchema": 83340,
+    "annotations": 10195,
+    "description": 52253,
+    "inputSchema": 86434,
     "instructions": 2022,
-    "modelVisible": 139647,
-    "outputSchema": 264303,
-    "payload": 416605,
-    "tools": 89,
-    "wire": 416505,
+    "modelVisible": 143550,
+    "outputSchema": 273511,
+    "payload": 429923,
+    "tools": 90,
+    "wire": 429822,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

@@ -9,6 +9,12 @@
   can hit `0xD000010A` (that PID is a transient launcher) — attach to a classic Win32 process.
 - `read_memory` takes a numeric/`0x`-hex address only; for register/symbol expressions use
   `execute` with `db`/`dd` (e.g. `db @rip`).
+- `processes` currently enumerates the user-mode debuggee processes held by one DbgEng session.
+  Kernel process discovery uses a different object walk and identity model, so a kernel call is
+  refused rather than returning the wrong inventory; use `execute` with `!process 0 0` until that
+  typed path is implemented. `threads` does support kernel targets, where DbgEng's rows are
+  processors and each row carries the processor mapping explicitly; its user-mode `process`
+  selector is refused there.
 - `reachable_from_dispatch` is **x86, x64 and ARM64**, and refuses anything else by name. It
   follows an instruction's control flow, which this build decodes from the encoding for those
   three sets and for no other — so on a target outside them every instruction's flow is unknown

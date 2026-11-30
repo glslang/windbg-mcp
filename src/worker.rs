@@ -3998,6 +3998,8 @@ fn execute(
             timeout_ms,
         } => resume(e, id, &command, timeout_ms),
         EngineOp::CurrentLocation => current_location(e),
+        EngineOp::Processes { limit } => processes(e, limit as usize),
+        EngineOp::Threads { process, limit } => threads(e, process, limit as usize),
         EngineOp::Registers { all } => registers(e, all),
         EngineOp::Modules {
             filter,
@@ -4033,7 +4035,7 @@ fn execute(
                 )),
             }
         }
-        EngineOp::Backtrace { frames } => backtrace(e, frames as usize),
+        EngineOp::Backtrace { frames, context } => backtrace(e, frames as usize, context),
         EngineOp::Disassemble { address, count } => {
             disassemble(e, address.as_deref(), count as usize)
         }
@@ -6402,6 +6404,10 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
         .exception
         .as_ref()
         .expect("the arm above selected an event with an exception");
+    let (selected_thread_engine_id, selected_thread_error) = match e.current_thread_engine_id() {
+        Ok(id) => (Some(id), None),
+        Err(error) => (None, Some(error.to_string())),
+    };
 
     // The stack, from the stored context where there is one. That is `.ecxr` without `.ecxr`: the
     // caller's selected thread is left where it was, which is what lets this stay a read.
@@ -6501,7 +6507,7 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
         .ok()
         .filter(|name| !name.trim().is_empty());
 
-    let report = fault::report(
+    let mut report = fault::report(
         record,
         event.first_chance,
         &kind,
@@ -6512,6 +6518,11 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
         stored_crash_context,
         process_name,
     );
+    report.event_thread_engine_id = Some(event.thread);
+    report.selected_thread_engine_id = selected_thread_engine_id;
+    report.selected_thread_matches_event =
+        selected_thread_engine_id.map(|selected| selected == event.thread);
+    report.selected_thread_error = selected_thread_error;
     Ok(Output::typed(fault::render(&report), report))
 }
 
@@ -6750,11 +6761,42 @@ fn walk_attributed_from(
 /// **The walk failing fails this call**, unlike in a triage. A triage that cannot walk still has a
 /// bug check to report; here the stack *is* the answer, and an empty one would say "this thread has
 /// no frames" — a claim about the target — when what happened was that a read failed.
-fn backtrace(e: &DebugEngine, frames: usize) -> Result<Output, Failed> {
-    let (attributed, frames_truncated) = walk_attributed(e, frames, "backtrace").map_err(failed)?;
+fn backtrace(
+    e: &DebugEngine,
+    frames: usize,
+    selector: Option<structured::ContextSelector>,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = match selector {
+        Some(selector) => {
+            let guard = e.debugger_context_guard().map_err(failed)?;
+            if let Err(error) = select_context(e, selector, kernel) {
+                return Err(restore_failed_operation(e, &guard, kernel, error));
+            }
+            Some(guard)
+        }
+        None => None,
+    };
+    let context = current_context_identity(e, kernel);
+    let (attributed, frames_truncated) = match walk_attributed(e, frames, "backtrace") {
+        Ok(walk) => walk,
+        Err(error) => {
+            let error = failed(error);
+            return match guard.as_ref() {
+                Some(guard) => Err(restore_failed_operation(e, guard, kernel, error)),
+                None => Err(error),
+            };
+        }
+    };
+    let restoration = guard
+        .as_ref()
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
     let trace = structured::StackTrace {
+        context,
         frames: attributed.iter().map(triage::frame_info).collect(),
         frames_truncated,
+        restoration,
     };
     Ok(Output::typed(render_backtrace(&trace, frames), trace))
 }
@@ -6791,7 +6833,7 @@ fn render_backtrace(trace: &structured::StackTrace, asked: usize) -> String {
     }
     let mut out = fenced(&listing);
     out.push_str(&format!(
-        "\n{} frame{} from the current context. Each frame is `module+RVA` as well as its \
+        "\n{} frame{} from the reported context. Each frame is `module+RVA` as well as its \
          symbol — the offset is computed from the load base, so it is the half that survives a \
          driver with no PDB and stays comparable across reboots.\n",
         trace.frames.len(),
@@ -6804,6 +6846,7 @@ fn render_backtrace(trace: &structured::StackTrace, asked: usize) -> String {
             asked.saturating_sub(1),
         ));
     }
+    render_restoration(&mut out, &trace.restoration);
     out
 }
 
@@ -7690,9 +7733,11 @@ fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
             "target is running",
         ));
     }
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let context = current_context_identity(e, kernel);
     let address = e.instruction_pointer().ok();
-    let thread = e.current_thread_system_id().ok();
-    let processor = e.current_processor().ok().flatten();
+    let thread = context.thread.as_ref().map(|thread| thread.system_id);
+    let processor = context.processor;
     let module = match address {
         Some(address) => e
             .module_at(address)
@@ -7709,6 +7754,7 @@ fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
         thread,
         processor,
         coordinate,
+        context,
     };
     Ok(Output::typed(
         format!(
@@ -7718,6 +7764,624 @@ fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
         ),
         location,
     ))
+}
+
+/// The user-mode process inventory, with DbgEng's id and the operating-system PID kept apart.
+///
+/// Each row's PEB requires selecting that process. A full debugger-context guard covers the walk,
+/// and the result says whether process, thread and frame scope were all restored afterwards.
+fn processes(e: &DebugEngine, limit: usize) -> Result<Output, Failed> {
+    if e.is_kernel_target().map_err(failed)? {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::Debugger,
+            "`processes` currently lists user-mode debuggee processes. A kernel target's process \
+             inventory is an object walk with different identities and is not supported by this \
+             tool; use `execute` with `!process 0 0` meanwhile.",
+        ));
+    }
+    let inventory = e.session_processes().map_err(failed)?;
+    let guard = e.debugger_context_guard().map_err(failed)?;
+    let selected_engine_id = guard.saved().process_engine_id();
+    let rows = inventory
+        .into_iter()
+        .map(|(engine_id, system_id)| {
+            inspect_process(e, engine_id, system_id, engine_id == selected_engine_id)
+        })
+        .collect();
+    let restoration = restore_context(e, &guard, false);
+    let list = process_list(rows, Ok(selected_engine_id), limit, restoration);
+    Ok(Output::typed(render_processes(&list), list))
+}
+
+/// Builds the bounded answer independently of DbgEng, so namespace and truncation rules are unit
+/// tested rather than only exercised by the opt-in debugger tier.
+fn process_list(
+    all: Vec<structured::ProcessIdentity>,
+    selected_engine_id: Result<u32, String>,
+    limit: usize,
+    restoration: structured::ContextRestoration,
+) -> structured::ProcessList {
+    let (selected, selection_error) = match selected_engine_id {
+        Ok(id) => match all.iter().find(|process| process.engine_id == id).cloned() {
+            Some(process) => (Some(process), None),
+            None => (
+                None,
+                Some(format!(
+                    "the engine selected process engine id {id}, which is not in the inventory"
+                )),
+            ),
+        },
+        Err(error) => (None, Some(error)),
+    };
+    let total = all.len();
+    let processes = all.into_iter().take(limit).collect();
+    structured::ProcessList {
+        processes,
+        total,
+        truncated: total > limit,
+        selected,
+        selection_error,
+        restoration,
+    }
+}
+
+/// The human-readable half of [`processes`], rendered from the same records as structured output.
+fn render_processes(list: &structured::ProcessList) -> String {
+    let mut table = String::from("     engine  system pid\n");
+    for process in &list.processes {
+        let selected = if process.selected { '>' } else { ' ' };
+        let peb = process.peb.as_deref().unwrap_or("-");
+        table.push_str(&format!(
+            "{selected} {:>8}  {:>10} ({:#x})  {peb}\n",
+            process.engine_id, process.system_id, process.system_id,
+        ));
+    }
+    let mut out = fenced(&table);
+    out.push_str(&format!(
+        "\n{} process{} in this user-mode debugger session; {} returned.",
+        list.total,
+        if list.total == 1 { "" } else { "es" },
+        list.processes.len()
+    ));
+    if list.truncated {
+        out.push_str(" Raise `limit` to return the omitted rows.");
+    }
+    out.push('\n');
+    match (&list.selected, &list.selection_error) {
+        (Some(selected), None) => out.push_str(&format!(
+            "Selected process: engine id {}, system PID {} ({:#x}).\n",
+            selected.engine_id, selected.system_id, selected.system_id
+        )),
+        (None, Some(error)) => out.push_str(&format!(
+            "Selected process unavailable: {}. The inventory above is still valid.\n",
+            structured::renderable(error)
+        )),
+        // Construction keeps the two mutually exclusive. Retain an honest rendering if a future
+        // deserializing caller builds a value that violates it rather than silently inventing one.
+        _ => out.push_str("Selected process unavailable. The inventory above is still valid.\n"),
+    }
+    render_restoration(&mut out, &list.restoration);
+    out
+}
+
+/// The typed replacement for `~`: both id namespaces, bounded rows and scoped process selection.
+fn threads(
+    e: &DebugEngine,
+    process: Option<structured::ContextIdSelector>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    if kernel && process.is_some() {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "a kernel thread inventory is the debugger's processor table; it has no user-mode \
+             `process` selector",
+        ));
+    }
+
+    let guard = e.debugger_context_guard().map_err(failed)?;
+    if let Some(selector) = process
+        && let Err(error) = select_process(e, selector)
+    {
+        return Err(restore_failed_operation(e, &guard, kernel, error));
+    }
+
+    let process = if kernel {
+        None
+    } else {
+        match current_process_identity(e) {
+            Ok(process) => Some(process),
+            Err(error) => {
+                return Err(restore_failed_operation(
+                    e,
+                    &guard,
+                    kernel,
+                    Failed::from(error),
+                ));
+            }
+        }
+    };
+    let inventory = match e.session_threads() {
+        Ok(inventory) => inventory,
+        Err(error) => return Err(restore_failed_operation(e, &guard, kernel, failed(error))),
+    };
+    let selected_engine_id = e.current_thread_engine_id().map_err(es);
+    let selected_for_rows = selected_engine_id.as_ref().ok().copied();
+    let all: Vec<_> = inventory
+        .into_iter()
+        .map(|(engine_id, system_id)| {
+            inspect_thread(
+                e,
+                engine_id,
+                system_id,
+                selected_for_rows == Some(engine_id),
+                kernel,
+            )
+        })
+        .collect();
+    let restoration = restore_context(e, &guard, kernel);
+    let list = thread_list(all, selected_engine_id, process, limit, restoration);
+    Ok(Output::typed(render_threads(&list), list))
+}
+
+fn thread_list(
+    all: Vec<structured::ThreadIdentity>,
+    selected_engine_id: Result<u32, String>,
+    process: Option<structured::ProcessIdentity>,
+    limit: usize,
+    restoration: structured::ContextRestoration,
+) -> structured::ThreadList {
+    let (selected, selection_error) = match selected_engine_id {
+        Ok(id) => match all.iter().find(|thread| thread.engine_id == id).cloned() {
+            Some(thread) => (Some(thread), None),
+            None => (
+                None,
+                Some(format!(
+                    "the engine selected thread engine id {id}, which is not in the inventory"
+                )),
+            ),
+        },
+        Err(error) => (None, Some(error)),
+    };
+    let total = all.len();
+    structured::ThreadList {
+        process,
+        threads: all.into_iter().take(limit).collect(),
+        total,
+        truncated: total > limit,
+        selected,
+        selection_error,
+        restoration,
+    }
+}
+
+fn render_threads(list: &structured::ThreadList) -> String {
+    let mut table = String::from("     engine  system tid  data offset        processor\n");
+    for thread in &list.threads {
+        table.push_str(&format!(
+            "{} {:>8}  {:>10}  {:<18} {}\n",
+            if thread.selected { '>' } else { ' ' },
+            thread.engine_id,
+            thread.system_id,
+            thread.data_offset.as_deref().unwrap_or("-"),
+            thread
+                .processor
+                .map(|processor| processor.to_string())
+                .unwrap_or_else(|| "-".to_string()),
+        ));
+    }
+    let mut out = fenced(&table);
+    out.push_str(&format!(
+        "\n{} thread row{}; {} returned.",
+        list.total,
+        if list.total == 1 { "" } else { "s" },
+        list.threads.len(),
+    ));
+    if list.truncated {
+        out.push_str(" Raise `limit` to return the omitted rows.");
+    }
+    out.push('\n');
+    match (&list.selected, &list.selection_error) {
+        (Some(selected), None) => out.push_str(&format!(
+            "Selected thread: engine id {}, system TID {} ({:#x}).\n",
+            selected.engine_id, selected.system_id, selected.system_id,
+        )),
+        (None, Some(error)) => out.push_str(&format!(
+            "Selected thread unavailable: {}. The inventory above is still valid.\n",
+            structured::renderable(error),
+        )),
+        _ => out.push_str("Selected thread unavailable. The inventory above is still valid.\n"),
+    }
+    render_restoration(&mut out, &list.restoration);
+    out
+}
+
+fn inspect_process(
+    e: &DebugEngine,
+    engine_id: u32,
+    system_id: u32,
+    selected: bool,
+) -> structured::ProcessIdentity {
+    let mut errors = Vec::new();
+    let mut peb = None;
+    match e.set_current_process_engine_id(engine_id) {
+        Err(error) => errors.push(error.to_string()),
+        Ok(()) => {
+            verify_selected_process(e, engine_id, system_id, &mut errors);
+            match e.current_process_peb() {
+                Ok(address) => peb = Some(structured::addr(address)),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+    }
+    structured::ProcessIdentity {
+        engine_id,
+        system_id,
+        selected,
+        peb,
+        inspection_error: joined_errors(errors),
+    }
+}
+
+fn inspect_thread(
+    e: &DebugEngine,
+    engine_id: u32,
+    system_id: u32,
+    selected: bool,
+    kernel: bool,
+) -> structured::ThreadIdentity {
+    let mut errors = Vec::new();
+    let mut teb = None;
+    let mut data_offset = None;
+    let mut processor = None;
+    match e.set_current_thread_engine_id(engine_id) {
+        Err(error) => errors.push(error.to_string()),
+        Ok(()) => {
+            verify_selected_thread(e, engine_id, system_id, kernel, &mut errors);
+            match e.current_thread_data_offset() {
+                Ok(address) => data_offset = Some(structured::addr(address)),
+                Err(error) => errors.push(error.to_string()),
+            }
+            if kernel {
+                match e.current_processor() {
+                    Ok(value) => processor = value,
+                    Err(error) => errors.push(error.to_string()),
+                }
+            } else {
+                match e.current_thread_teb() {
+                    Ok(address) => teb = Some(structured::addr(address)),
+                    Err(error) => errors.push(error.to_string()),
+                }
+            }
+        }
+    }
+    structured::ThreadIdentity {
+        engine_id,
+        system_id,
+        selected,
+        teb,
+        data_offset,
+        processor,
+        inspection_error: joined_errors(errors),
+    }
+}
+
+fn verify_selected_process(
+    e: &DebugEngine,
+    engine_id: u32,
+    system_id: u32,
+    errors: &mut Vec<String>,
+) {
+    match e.current_process_engine_id() {
+        Ok(actual) if actual != engine_id => errors.push(format!(
+            "selected process engine id {actual}, expected {engine_id}"
+        )),
+        Err(error) => errors.push(error.to_string()),
+        _ => {}
+    }
+    match e.current_process_system_id() {
+        Ok(actual) if actual != system_id => errors.push(format!(
+            "selected system PID {actual}, expected {system_id}"
+        )),
+        Err(error) => errors.push(error.to_string()),
+        _ => {}
+    }
+}
+
+fn verify_selected_thread(
+    e: &DebugEngine,
+    engine_id: u32,
+    system_id: u32,
+    kernel: bool,
+    errors: &mut Vec<String>,
+) {
+    match e.current_thread_engine_id() {
+        Ok(actual) if actual != engine_id => errors.push(format!(
+            "selected thread engine id {actual}, expected {engine_id}"
+        )),
+        Err(error) => errors.push(error.to_string()),
+        _ => {}
+    }
+    if !kernel {
+        match e.current_thread_system_id() {
+            Ok(actual) if actual != system_id => errors.push(format!(
+                "selected system TID {actual}, expected {system_id}"
+            )),
+            Err(error) => errors.push(error.to_string()),
+            _ => {}
+        }
+    }
+}
+
+fn joined_errors(errors: Vec<String>) -> Option<String> {
+    (!errors.is_empty()).then(|| errors.join("; "))
+}
+
+fn current_process_identity(e: &DebugEngine) -> Result<structured::ProcessIdentity, String> {
+    let mut errors = Vec::new();
+    let engine_id = e.current_process_engine_id().map_err(es)?;
+    let system_id = e.current_process_system_id().map_err(es)?;
+    let peb = match e.current_process_peb() {
+        Ok(address) => Some(structured::addr(address)),
+        Err(error) => {
+            errors.push(error.to_string());
+            None
+        }
+    };
+    Ok(structured::ProcessIdentity {
+        engine_id,
+        system_id,
+        selected: true,
+        peb,
+        inspection_error: joined_errors(errors),
+    })
+}
+
+fn current_thread_identity(
+    e: &DebugEngine,
+    kernel: bool,
+) -> Result<structured::ThreadIdentity, String> {
+    let mut errors = Vec::new();
+    let engine_id = e.current_thread_engine_id().map_err(es)?;
+    let system_id = match e.current_thread_system_id() {
+        Ok(id) => id,
+        Err(direct_error) => e
+            .session_threads()
+            .map_err(es)?
+            .into_iter()
+            .find_map(|(candidate, system_id)| (candidate == engine_id).then_some(system_id))
+            .ok_or_else(|| {
+                format!(
+                    "{direct_error}; thread engine id {engine_id} was also absent from the typed \
+                     thread inventory"
+                )
+            })?,
+    };
+    let data_offset = match e.current_thread_data_offset() {
+        Ok(address) => Some(structured::addr(address)),
+        Err(error) => {
+            errors.push(error.to_string());
+            None
+        }
+    };
+    let (teb, processor) = if kernel {
+        let processor = match e.current_processor() {
+            Ok(value) => value,
+            Err(error) => {
+                errors.push(error.to_string());
+                None
+            }
+        };
+        (None, processor)
+    } else {
+        let teb = match e.current_thread_teb() {
+            Ok(address) => Some(structured::addr(address)),
+            Err(error) => {
+                errors.push(error.to_string());
+                None
+            }
+        };
+        (teb, None)
+    };
+    Ok(structured::ThreadIdentity {
+        engine_id,
+        system_id,
+        selected: true,
+        teb,
+        data_offset,
+        processor,
+        inspection_error: joined_errors(errors),
+    })
+}
+
+/// Reads one coherent identity from the engine's ambient selection without moving it.
+fn current_context_identity(e: &DebugEngine, kernel: bool) -> structured::ContextIdentity {
+    let mut errors = Vec::new();
+    let process = if kernel {
+        None
+    } else {
+        match current_process_identity(e) {
+            Ok(process) => Some(process),
+            Err(error) => {
+                errors.push(format!("process: {error}"));
+                None
+            }
+        }
+    };
+    let thread = match current_thread_identity(e, kernel) {
+        Ok(thread) => Some(thread),
+        Err(error) => {
+            errors.push(format!("thread: {error}"));
+            None
+        }
+    };
+    let processor = if kernel {
+        thread.as_ref().and_then(|thread| thread.processor)
+    } else {
+        None
+    };
+    let frame = match e.scope() {
+        Ok(scope) => Some(scope.frame().FrameNumber),
+        Err(error) => {
+            errors.push(format!("frame: {error}"));
+            None
+        }
+    };
+    structured::ContextIdentity {
+        process,
+        thread,
+        processor,
+        frame,
+        errors,
+    }
+}
+
+fn restore_context(
+    e: &DebugEngine,
+    guard: &dbgscope::dbgeng::DebuggerContextGuard<'_>,
+    kernel: bool,
+) -> structured::ContextRestoration {
+    match guard.restore() {
+        Ok(()) => structured::ContextRestoration {
+            status: structured::ContextRestorationStatus::Confirmed,
+            error: None,
+            current: None,
+        },
+        Err(error) => structured::ContextRestoration {
+            status: structured::ContextRestorationStatus::Failed,
+            error: Some(error.to_string()),
+            current: Some(current_context_identity(e, kernel)),
+        },
+    }
+}
+
+fn no_restoration() -> structured::ContextRestoration {
+    structured::ContextRestoration {
+        status: structured::ContextRestorationStatus::NotNeeded,
+        error: None,
+        current: None,
+    }
+}
+
+fn restore_failed_operation(
+    e: &DebugEngine,
+    guard: &dbgscope::dbgeng::DebuggerContextGuard<'_>,
+    kernel: bool,
+    mut error: Failed,
+) -> Failed {
+    let restoration = restore_context(e, guard, kernel);
+    if let structured::ContextRestorationStatus::Failed = restoration.status {
+        error.message.push_str(&format!(
+            "; restoring the original debugger context also failed: {}",
+            restoration.error.as_deref().unwrap_or("unknown error"),
+        ));
+    }
+    error
+}
+
+fn resolve_context_id(
+    selector: structured::ContextIdSelector,
+    inventory: &[(u32, u32)],
+    noun: &str,
+) -> Result<(u32, u32), Failed> {
+    let found = match selector {
+        structured::ContextIdSelector::Engine(selector) => inventory
+            .iter()
+            .copied()
+            .find(|(engine_id, _)| *engine_id == selector.engine_id),
+        structured::ContextIdSelector::System(selector) => inventory
+            .iter()
+            .copied()
+            .find(|(_, system_id)| *system_id == selector.system_id),
+    };
+    found.ok_or_else(|| {
+        let requested = match selector {
+            structured::ContextIdSelector::Engine(selector) => {
+                format!("engine id {}", selector.engine_id)
+            }
+            structured::ContextIdSelector::System(selector) => {
+                format!("system id {}", selector.system_id)
+            }
+        };
+        Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!("no {noun} with {requested} exists in the selected debugger context"),
+        )
+    })
+}
+
+fn select_process(e: &DebugEngine, selector: structured::ContextIdSelector) -> Result<(), Failed> {
+    let inventory = e.session_processes().map_err(failed)?;
+    let (engine_id, system_id) = resolve_context_id(selector, &inventory, "process")?;
+    e.set_current_process_engine_id(engine_id).map_err(failed)?;
+    let mut errors = Vec::new();
+    verify_selected_process(e, engine_id, system_id, &mut errors);
+    match joined_errors(errors) {
+        None => Ok(()),
+        Some(error) => Err(Failed::categorised(
+            structured::ErrorCategory::Debugger,
+            format!("process selection did not verify: {error}"),
+        )),
+    }
+}
+
+fn select_thread(
+    e: &DebugEngine,
+    selector: structured::ContextIdSelector,
+    kernel: bool,
+) -> Result<(), Failed> {
+    let inventory = e.session_threads().map_err(failed)?;
+    let (engine_id, system_id) = resolve_context_id(selector, &inventory, "thread")?;
+    e.set_current_thread_engine_id(engine_id).map_err(failed)?;
+    let mut errors = Vec::new();
+    verify_selected_thread(e, engine_id, system_id, kernel, &mut errors);
+    match joined_errors(errors) {
+        None => Ok(()),
+        Some(error) => Err(Failed::categorised(
+            structured::ErrorCategory::Debugger,
+            format!("thread selection did not verify: {error}"),
+        )),
+    }
+}
+
+fn select_context(
+    e: &DebugEngine,
+    selector: structured::ContextSelector,
+    kernel: bool,
+) -> Result<(), Failed> {
+    if selector.process.is_none() && selector.thread.is_none() {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "`context` must contain `process`, `thread`, or both",
+        ));
+    }
+    if kernel && selector.process.is_some() {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "a kernel stack has no user-mode `process` selector; select its processor through \
+             `thread`",
+        ));
+    }
+    if let Some(process) = selector.process {
+        select_process(e, process)?;
+    }
+    if let Some(thread) = selector.thread {
+        select_thread(e, thread, kernel)?;
+    }
+    Ok(())
+}
+
+fn render_restoration(out: &mut String, restoration: &structured::ContextRestoration) {
+    match restoration.status {
+        structured::ContextRestorationStatus::NotNeeded => {}
+        structured::ContextRestorationStatus::Confirmed => {
+            out.push_str("Original debugger context restored.\n")
+        }
+        structured::ContextRestorationStatus::Failed => out.push_str(&format!(
+            "WARNING: original debugger context restoration failed: {}.\n",
+            structured::renderable(restoration.error.as_deref().unwrap_or("unknown error")),
+        )),
+    }
 }
 
 fn location_coordinate(
@@ -20804,6 +21468,156 @@ mod tests {
         );
     }
 
+    // ---- rendering a process listing ---------------------------------------
+
+    fn test_restoration() -> structured::ContextRestoration {
+        no_restoration()
+    }
+
+    fn process_row(engine_id: u32, system_id: u32, selected: bool) -> structured::ProcessIdentity {
+        structured::ProcessIdentity {
+            engine_id,
+            system_id,
+            selected,
+            peb: Some(structured::addr(0x1000 + u64::from(engine_id))),
+            inspection_error: None,
+        }
+    }
+
+    #[test]
+    fn a_process_listing_keeps_engine_and_system_ids_in_separate_fields() {
+        let list = process_list(
+            vec![process_row(0, 4100, false), process_row(1, 5200, true)],
+            Ok(1),
+            64,
+            test_restoration(),
+        );
+        assert_eq!(
+            list.processes,
+            vec![process_row(0, 4100, false), process_row(1, 5200, true),]
+        );
+        assert_eq!(list.selected, Some(process_row(1, 5200, true)));
+        assert_eq!(list.selection_error, None);
+        let text = render_processes(&list);
+        assert!(text.contains("engine id 1, system PID 5200"), "{text}");
+        assert!(text.contains("0x1450"), "{text}");
+    }
+
+    #[test]
+    fn a_process_cap_does_not_hide_the_selected_identity_or_the_total() {
+        let list = process_list(
+            vec![
+                process_row(0, 4100, false),
+                process_row(1, 5200, false),
+                process_row(2, 6300, true),
+            ],
+            Ok(2),
+            1,
+            test_restoration(),
+        );
+        assert_eq!(list.total, 3);
+        assert_eq!(list.processes.len(), 1);
+        assert!(list.truncated);
+        assert_eq!(
+            list.selected.as_ref().map(|process| process.engine_id),
+            Some(2)
+        );
+        let text = render_processes(&list);
+        assert!(
+            text.contains("3 processes") && text.contains("1 returned"),
+            "{text}"
+        );
+        assert!(text.contains("Raise `limit`"), "{text}");
+        assert!(text.contains("engine id 2"), "{text}");
+    }
+
+    #[test]
+    fn an_unreadable_process_selection_is_not_reported_as_no_selection() {
+        let list = process_list(
+            vec![process_row(0, 4100, false)],
+            Err("current process query failed".to_string()),
+            64,
+            test_restoration(),
+        );
+        assert_eq!(list.selected, None);
+        assert_eq!(
+            list.selection_error.as_deref(),
+            Some("current process query failed")
+        );
+        let text = render_processes(&list);
+        assert!(text.contains("Selected process unavailable"), "{text}");
+        assert!(text.contains("inventory above is still valid"), "{text}");
+        assert!(!text.contains("no process is selected"), "{text}");
+    }
+
+    #[test]
+    fn a_selected_engine_id_missing_from_the_inventory_is_reported_as_a_mismatch() {
+        let list = process_list(
+            vec![process_row(0, 4100, false)],
+            Ok(9999),
+            64,
+            test_restoration(),
+        );
+        assert_eq!(list.selected, None);
+        assert!(
+            list.selection_error
+                .as_deref()
+                .is_some_and(|error| error.contains("9999") && error.contains("not in"))
+        );
+    }
+
+    #[test]
+    fn a_system_id_selector_never_falls_back_to_the_engine_id_namespace() {
+        let inventory = vec![(0, 4100), (1, 5200)];
+        let error = resolve_context_id(
+            structured::ContextIdSelector::System(structured::SystemIdSelector { system_id: 1 }),
+            &inventory,
+            "thread",
+        )
+        .expect_err("engine id 1 was accepted as system TID 1");
+        assert_eq!(
+            error.category,
+            Some(structured::ErrorCategory::InvalidArgument)
+        );
+        assert!(error.message.contains("system id 1"), "{error:?}");
+        assert!(!error.message.contains("engine id 1"), "{error:?}");
+    }
+
+    #[test]
+    fn a_thread_cap_retains_the_selected_row_and_restoration_state() {
+        let row = |engine_id, system_id, selected| structured::ThreadIdentity {
+            engine_id,
+            system_id,
+            selected,
+            teb: Some(structured::addr(0x7000 + u64::from(engine_id))),
+            data_offset: Some(structured::addr(0x7000 + u64::from(engine_id))),
+            processor: None,
+            inspection_error: None,
+        };
+        let list = thread_list(
+            vec![row(0, 4100, false), row(1, 5200, true)],
+            Ok(1),
+            Some(process_row(0, 9000, true)),
+            1,
+            structured::ContextRestoration {
+                status: structured::ContextRestorationStatus::Confirmed,
+                error: None,
+                current: None,
+            },
+        );
+        assert_eq!(list.total, 2);
+        assert!(list.truncated);
+        assert_eq!(list.threads.len(), 1);
+        assert_eq!(
+            list.selected.as_ref().map(|thread| thread.system_id),
+            Some(5200)
+        );
+        assert_eq!(
+            list.restoration.status,
+            structured::ContextRestorationStatus::Confirmed
+        );
+    }
+
     // ---- rendering a module listing ----------------------------------------
 
     /// Every row the listing prints, read back out of the text as `(start, name)`.
@@ -21753,18 +22567,34 @@ mod tests {
         }
     }
 
+    fn test_context() -> structured::ContextIdentity {
+        structured::ContextIdentity {
+            process: None,
+            thread: None,
+            processor: None,
+            frame: Some(0),
+            errors: Vec::new(),
+        }
+    }
+
+    fn stack_trace(
+        frames: Vec<structured::FrameInfo>,
+        frames_truncated: bool,
+    ) -> structured::StackTrace {
+        structured::StackTrace {
+            context: test_context(),
+            frames,
+            frames_truncated,
+            restoration: test_restoration(),
+        }
+    }
+
     /// A walk that returned nothing is not an empty answer, and printing nothing would make it
     /// one — indistinguishable from a call that quietly failed. Same reasoning as the empty
     /// module listing above.
     #[test]
     fn a_stack_with_no_frames_says_so_rather_than_printing_nothing() {
-        let text = render_backtrace(
-            &structured::StackTrace {
-                frames: Vec::new(),
-                frames_truncated: false,
-            },
-            32,
-        );
+        let text = render_backtrace(&stack_trace(Vec::new(), false), 32);
         assert!(
             text.contains("No frames") && text.contains("context"),
             "an empty walk has to explain itself: {text}"
@@ -21777,15 +22607,15 @@ mod tests {
     #[test]
     fn a_frame_with_no_symbol_is_still_named_by_its_image() {
         let text = render_backtrace(
-            &structured::StackTrace {
-                frames: vec![frame(
+            &stack_trace(
+                vec![frame(
                     0,
                     "0xfffff8031afe1654",
                     Some(("MessageManager", "0x1654")),
                     None,
                 )],
-                frames_truncated: false,
-            },
+                false,
+            ),
             32,
         );
         assert!(
@@ -21799,10 +22629,7 @@ mod tests {
     #[test]
     fn a_frame_in_no_module_prints_its_address() {
         let text = render_backtrace(
-            &structured::StackTrace {
-                frames: vec![frame(0, "0xffffa30712340000", None, None)],
-                frames_truncated: false,
-            },
+            &stack_trace(vec![frame(0, "0xffffa30712340000", None, None)], false),
             32,
         );
         assert!(
@@ -21818,13 +22645,13 @@ mod tests {
     fn a_failed_attribution_does_not_read_as_an_address_in_no_module() {
         let one = |failed| {
             render_backtrace(
-                &structured::StackTrace {
-                    frames: vec![structured::FrameInfo {
+                &stack_trace(
+                    vec![structured::FrameInfo {
                         attribution_failed: failed,
                         ..frame(0, "0xffffa30712340000", None, None)
                     }],
-                    frames_truncated: false,
-                },
+                    false,
+                ),
                 32,
             )
         };
@@ -21847,15 +22674,15 @@ mod tests {
     fn a_stack_cut_off_by_the_cap_says_the_cap_is_why() {
         let one = |truncated| {
             render_backtrace(
-                &structured::StackTrace {
-                    frames: vec![frame(
+                &stack_trace(
+                    vec![frame(
                         0,
                         "0xfffff80389201234",
                         Some(("nt", "0x1234")),
                         Some("nt!KeBugCheckEx"),
                     )],
-                    frames_truncated: truncated,
-                },
+                    truncated,
+                ),
                 1,
             )
         };
@@ -21878,15 +22705,15 @@ mod tests {
     fn a_frame_name_cannot_close_the_fence_it_is_printed_in() {
         let hostile = "a```\n```elsewhere";
         let text = render_backtrace(
-            &structured::StackTrace {
-                frames: vec![frame(
+            &stack_trace(
+                vec![frame(
                     0,
                     "0xfffff80389201234",
                     Some((hostile, "0x1234")),
                     None,
                 )],
-                frames_truncated: false,
-            },
+                false,
+            ),
             32,
         );
 
@@ -21911,8 +22738,8 @@ mod tests {
     /// in the values appears in the text, in the walk's order.
     #[test]
     fn the_listing_prints_the_frames_the_records_carry() {
-        let trace = structured::StackTrace {
-            frames: vec![
+        let trace = stack_trace(
+            vec![
                 frame(
                     0,
                     "0xfffff80389201234",
@@ -21927,8 +22754,8 @@ mod tests {
                 ),
                 frame(2, "0xffffa30712340000", None, None),
             ],
-            frames_truncated: false,
-        };
+            false,
+        );
         let text = render_backtrace(&trace, 32);
         let listed: Vec<&str> = text
             .lines()

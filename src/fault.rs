@@ -1644,6 +1644,10 @@ pub fn report(
         // a second place for the `&&` to live, which is where the wrong sentence below came from.
         frames_from_stored_context: stored_crash_context && !frames.is_empty(),
         stored_crash_context,
+        event_thread_engine_id: None,
+        selected_thread_engine_id: None,
+        selected_thread_matches_event: None,
+        selected_thread_error: None,
         frames,
         frames_truncated,
         process_name,
@@ -1743,11 +1747,29 @@ pub fn render(triage: &crate::structured::ExceptionTriage) -> String {
             // touched, and some other thread's on a session where `~Ns` has run since the fault.
             // The caution above warns about the record's age and said nothing about its thread.
             if !triage.frames_from_stored_context {
-                text.push_str(
-                    "  It was scanned on the stack above, which is the selected thread's rather \
-                     than one the target recorded for this fault — so on a session where the \
-                     thread has been changed since, it is a different thread's record.\n",
-                );
+                match triage.selected_thread_matches_event {
+                    Some(true) => text.push_str(
+                        "  It was scanned on the stack above. The selected engine thread matches \
+                         the exception event's thread, although the target stored no register \
+                         context that would make the stack independently reproducible.\n",
+                    ),
+                    Some(false) => text.push_str(&format!(
+                        "  It was scanned on selected engine thread {}, but the exception event \
+                         names engine thread {}. This is a different thread's record, not a \
+                         record attributed to the fault.\n",
+                        triage
+                            .selected_thread_engine_id
+                            .map_or_else(|| "?".to_string(), |id| id.to_string()),
+                        triage
+                            .event_thread_engine_id
+                            .map_or_else(|| "?".to_string(), |id| id.to_string()),
+                    )),
+                    None => text.push_str(
+                        "  It was scanned on the stack above, which is the selected thread's \
+                         rather than one the target recorded for this fault. The selected engine \
+                         thread could not be compared with the event thread.\n",
+                    ),
+                }
             }
         }
         if let Some(note) = &thrown.type_note {
@@ -1778,9 +1800,24 @@ pub fn render(triage: &crate::structured::ExceptionTriage) -> String {
         (false, false) if triage.frames.is_empty() => {
             "no stored crash context, and the selected thread did not walk either".to_string()
         }
-        (false, false) => "from the selected thread — this target stored no crash context, so it \
-             is not promised to be the crash"
-            .to_string(),
+        (false, false) => match triage.selected_thread_matches_event {
+            Some(true) => "from the selected thread, which matches the exception event's engine \
+                 thread — this target stored no crash context, so the stack is still ambient"
+                .to_string(),
+            Some(false) => format!(
+                "from selected engine thread {}, but the exception event names engine thread {} \
+                 — this is not the faulting thread's stack",
+                triage
+                    .selected_thread_engine_id
+                    .map_or_else(|| "?".to_string(), |id| id.to_string()),
+                triage
+                    .event_thread_engine_id
+                    .map_or_else(|| "?".to_string(), |id| id.to_string()),
+            ),
+            None => "from the selected thread — this target stored no crash context and the \
+                 selected engine thread could not be compared with the event"
+                .to_string(),
+        },
     };
     text.push_str(&format!(
         "\nSTACK ({} frames, {source}):\n",
@@ -3530,8 +3567,8 @@ mod tests {
     /// searched "the crashing thread's stack" (Codex, round twelve of
     /// [#286](https://github.com/glslang/windbg-mcp/pull/286)).
     ///
-    /// Knowing rather than qualifying needs `IDebugSystemObjects::GetCurrentThreadId`, which the
-    /// pinned dbgscope does not expose — `FOLLOWUPS.md` item 59.
+    /// The default below has no engine relation because this is a pure renderer test; the final
+    /// arm supplies one and pins the mismatch wording W1 added.
     #[test]
     fn test_a_scan_on_an_unpromised_stack_says_whose_stack_it_was() {
         let record = dbgscope::dbgeng::ExceptionRecord {
@@ -3551,7 +3588,7 @@ mod tests {
             type_note: None,
         };
         let built = |evidence, stored_crash_context| {
-            render(&report(
+            report(
                 &record,
                 false,
                 &kind,
@@ -3561,12 +3598,12 @@ mod tests {
                 false,
                 stored_crash_context,
                 None,
-            ))
+            )
         };
 
         // Scanned, with no stored context: the stack walked was the selected thread's, and the
         // caution has to say so rather than leave the record looking like this thread's fault.
-        let text = built(ThrowEvidence::Scanned, false);
+        let text = render(&built(ThrowEvidence::Scanned, false));
         assert!(text.contains("CAUTION"), "{text}");
         assert!(
             text.contains("selected thread's rather than one the target recorded"),
@@ -3574,10 +3611,22 @@ mod tests {
         );
 
         // Reported by the debugger: not a scan at all, so neither sentence belongs.
-        let text = built(ThrowEvidence::Reported, false);
+        let text = render(&built(ThrowEvidence::Reported, false));
         assert!(
             !text.contains("CAUTION") && !text.contains("selected thread's rather than"),
             "a record the debugger reported was cautioned as a scan: {text}"
+        );
+
+        let mut mismatch = built(ThrowEvidence::Scanned, false);
+        mismatch.event_thread_engine_id = Some(4);
+        mismatch.selected_thread_engine_id = Some(9);
+        mismatch.selected_thread_matches_event = Some(false);
+        let text = render(&mismatch);
+        assert!(
+            text.contains("selected engine thread 9")
+                && text.contains("exception event names engine thread 4")
+                && text.contains("different thread's record"),
+            "an event/selection mismatch was not made explicit: {text}"
         );
     }
 

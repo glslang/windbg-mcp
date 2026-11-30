@@ -146,6 +146,7 @@ reads — so the entry records the split as it was measured.
 - [Item 51](#51-windbg-mcp--dbgscope-end_session-on-a-user-mode-attach-kills-the-process-it-attached-to--done-2026-08-28) — [windbg-mcp + dbgscope] `end_session` on a user-mode attach kills the process it attached to — done (2026-08-28)
 - [Item 55](#55-windbg-mcp-a-retired-handle-cannot-release-its-own-session--done-2026-08-31) — [windbg-mcp] A retired handle cannot release its own session — done (2026-08-31)
 - [Item 57](#57-windbg-mcp-ioctl_trace-installs-a-breakpoint-and-reports-nothing-about-it--done-2026-09-02) — [windbg-mcp] `ioctl_trace` installs a breakpoint and reports nothing about it — done (2026-09-02)
+- [Item 59](#59-dbgscope--windbg-mcp-nothing-could-ask-which-thread-the-engine-had-selected--done-2026-11-30) — [dbgscope + windbg-mcp] Nothing could ask which thread the engine had selected — done (2026-11-30)
 - [Item 60](#60-windbg-mcp-structured-dispatch-reachability-paths-for-the-binary-ninja-bridge--done-2026-09-10) — [windbg-mcp] Structured dispatch reachability paths for the Binary Ninja bridge — done (2026-09-10)
 - [Item 63](#63-binja-windbg-mcp-decode-aarch64-clrbhb-in-instruction-text-and-analysis--done-locally-2026-09-15) — [binja-windbg-mcp] Native CLRBHB decoding and analysis — done locally (2026-09-15)
 - [Item 66](#66-windbg-mcp-the-switch-resolver-refuses-what-it-trips-over-rather-than-matching-what-a-compiler-emits--done-2026-10-05) — [windbg-mcp] The switch resolver refuses what it trips over rather than matching what a compiler emits — done (2026-10-05)
@@ -3417,6 +3418,49 @@ defence.
 
 **Where it picks up.** `ioctl_trace` in `src/server.rs`, `EngineOp::SetBreakpoint` in
 `src/proto.rs`, and `worker::set_breakpoint`.
+
+## 59. [dbgscope + windbg-mcp] Nothing could ask which thread the engine had selected — **done** (2026-11-30)
+
+`exception_triage` reads the fault from the stored event where there is one and from `last_event`
+otherwise. `DebugEvent` carries `thread` — the **engine** thread index the event belongs to — but
+the only public thread getter had answered with the Windows system ID. A live session where the
+caller selected another thread after the fault could therefore put one thread's exception beside
+another thread's frames, and the buried-throw scan searched that other thread's stack. Found by
+Codex on [#286](https://github.com/glslang/windbg-mcp/pull/286).
+
+**What landed.** dbgscope commit `f347b219466aacb862d3672a4dc8cda91e53ef3e` exposes the current
+process and thread in the engine-ID namespace, pairs every session thread's engine and system IDs,
+and adds a `DebuggerContext` token plus a restoring guard. Its real-engine tests select threads and
+processes, restore both, and refuse a context captured from another target. This repository pins
+that exact revision. The wider API is deliberate: W1's `threads`, scoped `backtrace`, and context
+restoration need the same namespace pairing that this item was missing, so a one-off getter would
+have closed the symptom and left every consumer to rebuild the dangerous parts.
+
+`ExceptionTriage` now carries `event_thread_engine_id`, `selected_thread_engine_id`,
+`selected_thread_matches_event`, and `selected_thread_error`. `worker::exception_triage` compares
+the selected thread with the stored event without changing selection; `fault::render` names a
+mismatch on both the `STACK` line and the scanned-record caution instead of silently joining the
+two. Leaving selection alone preserves the read-only contract — selecting the event thread belongs
+to a caller using W1's explicitly scoped stack query, not to triage.
+
+**What measured it.** The Windows ARM64 debugger tier attaches to an already multithreaded
+PowerShell process, observes the attach exception and a matching selected engine thread, selects a
+different engine thread with `~Ns`, and observes the same event ID beside the new selected ID and a
+false match field. It then restores the event thread and detaches without killing the process. A
+pure renderer test separately pins the mismatch wording. This is the caller-changed-threads case
+the original entry required, not a synthetic comparison of two numbers.
+
+**One distinction the implementation made visible.** Engine IDs and system IDs remain separate
+selector variants and never fall back into one another. The kernel engine can return
+`E_NOTIMPL` for the direct current-system-thread query, while the engine ID and the typed inventory
+still identify the selected thread; treating the namespaces as interchangeable would have hidden
+that target-specific behavior and recreated the original ambiguity.
+
+**Where it lives.** `DebuggerContext` and the engine/system-ID getters in dbgscope's
+`src/dbgeng.rs`; `worker::exception_triage` in `src/worker.rs`; `ExceptionTriage` in
+`src/structured.rs`; `fault::render` in `src/fault.rs`; and the debugger-tier assertion in
+`tests/mcp_smoke.rs`.
+
 ## 60. [windbg-mcp] Structured dispatch reachability paths for the Binary Ninja bridge — **done** (2026-09-10)
 
 **What it was filed for.** `reachable_from_dispatch` answered in prose alone, so a program that

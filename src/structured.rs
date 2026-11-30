@@ -195,6 +195,8 @@ pub struct CurrentLocation {
     pub thread: Option<u32>,
     pub processor: Option<u32>,
     pub coordinate: Option<ImageCoordinate>,
+    /// The full debugger selection this location was read from.
+    pub context: ContextIdentity,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1113,7 +1115,150 @@ pub struct ExecutionInfo {
     pub breaks_in_ms: Option<u64>,
 }
 
-// ---- registers, modules, breakpoints --------------------------------------
+// ---- processes, registers, modules, breakpoints ---------------------------
+
+/// A process identity in both namespaces DbgEng exposes.
+///
+/// `engine_id` is the small session-local id accepted by `SetCurrentProcessId`; `system_id` is
+/// the operating-system PID. They are deliberately separate fields because accepting one where
+/// the other is expected selects a plausible wrong process rather than necessarily failing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProcessIdentity {
+    pub engine_id: u32,
+    pub system_id: u32,
+    /// Whether this was the selected process at the point the containing operation inspected it.
+    pub selected: bool,
+    /// The process environment block, where DbgEng exposes one for this target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peb: Option<String>,
+    /// Why process-specific fields could not be inspected. The two ids remain valid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_error: Option<String>,
+}
+
+/// A thread identity in DbgEng's process-local and operating-system namespaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadIdentity {
+    pub engine_id: u32,
+    pub system_id: u32,
+    /// Whether this was the selected thread before the containing operation began inspecting rows.
+    pub selected: bool,
+    /// The native TEB on a user-mode target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub teb: Option<String>,
+    /// DbgEng's thread data offset: the TEB in user mode, an ETHREAD on a kernel target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_offset: Option<String>,
+    /// The processor this row maps to on a kernel target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processor: Option<u32>,
+    /// Why thread-specific fields could not be inspected. The two ids remain valid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_error: Option<String>,
+}
+
+/// Select one DbgEng or operating-system id namespace explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ContextIdSelector {
+    Engine(EngineIdSelector),
+    System(SystemIdSelector),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EngineIdSelector {
+    pub engine_id: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SystemIdSelector {
+    pub system_id: u32,
+}
+
+/// A scoped process/thread selection. Thread engine ids are local to the selected process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSelector {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ContextIdSelector>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ContextIdSelector>,
+}
+
+/// The process, thread, processor and frame selection an operation actually used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextIdentity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread: Option<ThreadIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processor: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+    /// Individual identity fields that DbgEng would not answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextRestorationStatus {
+    NotNeeded,
+    Confirmed,
+    Failed,
+}
+
+/// Whether a scoped inspection put DbgEng's ambient selection back where it began.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextRestoration {
+    pub status: ContextRestorationStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The selection observed after a failed restore, when it could still be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<ContextIdentity>,
+}
+
+/// The user-mode processes one debugger session holds.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProcessList {
+    /// Rows returned, in the engine's own order and capped by the request's `limit`.
+    pub processes: Vec<ProcessIdentity>,
+    /// How many processes the engine reported before the result was capped.
+    pub total: usize,
+    /// Whether rows were omitted by the request's limit.
+    pub truncated: bool,
+    /// The process DbgEng has selected, when that separate query answered and matched the
+    /// inventory. It may identify a row omitted by `limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<ProcessIdentity>,
+    /// Why the current selection could not be established. Absent when `selected` is present.
+    /// A failed selection read is not rendered as "no process is selected".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_error: Option<String>,
+    /// Restoring the selection after reading each process's PEB.
+    pub restoration: ContextRestoration,
+}
+
+/// The bounded thread inventory for one selected process (or a kernel target's processors).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadList {
+    /// The user-mode process whose threads were read. Absent on a kernel target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process: Option<ProcessIdentity>,
+    pub threads: Vec<ThreadIdentity>,
+    pub total: usize,
+    pub truncated: bool,
+    /// The thread selected before row inspection, retained even if its row is beyond `limit`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<ThreadIdentity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_error: Option<String>,
+    pub restoration: ContextRestoration,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSet {
@@ -2594,6 +2739,8 @@ pub struct FrameInfo {
 /// `execute { "command": "k" }` is that listing verbatim for anyone who wants it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct StackTrace {
+    /// The process/thread/frame selection the stack was walked from.
+    pub context: ContextIdentity,
     /// The frames, innermost first, capped by the call's `frames` argument.
     pub frames: Vec<FrameInfo>,
     /// Whether the stack went on past the cap.
@@ -2602,6 +2749,8 @@ pub struct StackTrace {
     /// [`CrashTriage::frames_truncated`] is — so a stack that happens to be exactly `frames` long
     /// reports `false`. When `true`, raise `frames` and ask again.
     pub frames_truncated: bool,
+    /// Whether an explicit selection was restored after the walk.
+    pub restoration: ContextRestoration,
 }
 
 /// A run of instructions, as values and as the listing rendered from them.
@@ -5101,6 +5250,18 @@ pub struct ExceptionTriage {
     /// data. Reported rather than derived from an empty `frames`, because a walk can also return
     /// nothing for reasons this cannot see.
     pub stored_crash_context: bool,
+    /// The engine-local thread id carried by the exception event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_thread_engine_id: Option<u32>,
+    /// The engine-local thread id selected when this triage walked an ambient stack.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_thread_engine_id: Option<u32>,
+    /// Whether the selected thread is the event thread. Absent when either id could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_thread_matches_event: Option<bool>,
+    /// Why the selected engine-thread id could not be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_thread_error: Option<String>,
     /// The process the fault happened in, where the engine could name it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_name: Option<String>,

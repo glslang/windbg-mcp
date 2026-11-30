@@ -2854,7 +2854,18 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// 2,822 B and moves the surface to 139,414 B across 89 tools. Its input intentionally repeats
 /// the facade's guarded admission contract; what it removes is the user's second attach and
 /// second lifecycle handle. The new ceiling leaves 2,586 B (1.9%).
-const MODEL_VISIBLE_CEILING: usize = 142_000;
+///
+/// **W1's process inventory stays under 142,000** (2026-11-29). `processes` adds 1,032 B and
+/// moves the surface to 140,679 B across 90 tools. The fixed ceiling leaves 1,321 B (0.9%); the
+/// next context tool therefore needs to account for this surface again rather than inheriting
+/// presumed headroom.
+///
+/// **142,000 -> 146,000 for full W1 context** (2026-11-30). Converting the existing `threads`
+/// tool to typed rows, adding explicit process/thread selectors to it and `backtrace`, and naming
+/// restoration and the context used moves the model-visible surface 140,679 -> 143,550 B. No new
+/// tool name is added; the 2,871 B are the two input contracts and the descriptions that explain
+/// their id namespaces and restoration semantics. The new ceiling leaves 2,450 B (1.7%).
+const MODEL_VISIBLE_CEILING: usize = 146_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3053,7 +3064,19 @@ const MODEL_VISIBLE_CEILING: usize = 142_000;
 /// M8.1's typed generated connection adds 40 B to each of the nine ordinary opener schemas,
 /// moving the payload to 413,930 B and leaving 6,070 B (1.4%). Only `open_sk_kd` populates it;
 /// paying the small shared-schema cost keeps the launcher from parsing a human target label.
-const WIRE_CEILING: usize = 420_000;
+///
+/// **W1's process inventory stays under 420,000** (2026-11-29). Its complete tool definition and
+/// one array comma move the recorded payload to 419,476 B, leaving 524 B (0.1%). That margin is
+/// deliberately not treated as room for another schema-bearing tool.
+///
+/// **420,000 -> 440,000 for full W1 context** (2026-11-30). The payload moves 419,476 ->
+/// 429,923 B. Unlike the model figure, most of the 10,447 B is the output contract: process/thread
+/// identities, the context used and restoration evidence are inlined into `current_location`,
+/// `processes`, `threads` and `backtrace`; the final 280 B name the selected and event engine
+/// threads in `exception_triage`. That repetition is intentional because each tool must validate
+/// its answer independently; it is not one shared result accidentally embedded in the session-wide
+/// opener family. The new ceiling leaves 10,077 B (2.3%).
+const WIRE_CEILING: usize = 440_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
@@ -4142,6 +4165,8 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ),
         // Everything else needs a session, and there is none.
         ("end_session", json!({}), "error"),
+        ("processes", json!({}), "error"),
+        ("threads", json!({}), "error"),
         ("registers", json!({}), "error"),
         ("current_location", json!({}), "error"),
         (
@@ -5410,7 +5435,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 13 of 89 tools (session, crash)"),
+        log.contains("serving 13 of 90 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5432,7 +5457,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 13 of 89 tools (session, crash)",
+            "except bench serves 13 of 90 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5496,7 +5521,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 20 of 89 tools (session, inspect) — except bench serves 13 of 89 tools \
+            "serving 21 of 90 tools (session, inspect) — except bench serves 13 of 90 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -5520,7 +5545,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 20, "{by_local:?}");
+    assert_eq!(by_local.len(), 21, "{by_local:?}");
     assert_eq!(by_bench.len(), 13, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
@@ -7526,6 +7551,334 @@ fn a_read_across_pages_is_the_range_it_asked_for() {
         "a read straddling the page boundary at {:#x} is not the bytes either side of it",
         base + PAGE
     );
+}
+
+/// A user-mode dump exposes DbgEng's process-selection namespace beside the captured OS PID.
+///
+/// The sessionless structured-result test covers the refusal path, while this debugger-tier case
+/// reaches the typed engine queries and proves the selected identity is one of the bounded rows.
+/// A kernel dump is deliberately not substituted: kernel process discovery is a different object
+/// walk and `processes` refuses it rather than returning the wrong namespace.
+#[test]
+fn a_user_mode_dump_lists_its_selected_process_in_both_namespaces() {
+    if !launch_tier() {
+        return;
+    }
+    if !std::path::Path::new(USER_FAULT_DUMP).exists() {
+        skip(&format!(
+            "user-mode fault dump not found at {USER_FAULT_DUMP}"
+        ));
+        return;
+    }
+    let mut server = Server::started();
+    let session = server.open_session("open_dump", json!({ "path": USER_FAULT_DUMP }), TARGET_STEP);
+
+    let listed = server.tool_data(
+        "processes",
+        json!({ "session_id": session, "limit": 1 }),
+        TARGET_STEP,
+    );
+    server.call_tool("end_session", json!({ "session_id": session }), STEP);
+
+    let rows = listed["processes"].as_array().expect("a process list");
+    assert_eq!(listed["total"], 1, "{listed}");
+    assert_eq!(rows.len(), 1, "{listed}");
+    assert_eq!(listed["truncated"], false, "{listed}");
+    assert_eq!(listed["selected"], rows[0], "{listed}");
+    assert_eq!(rows[0]["engine_id"], 0, "{listed}");
+    assert_eq!(rows[0]["selected"], true, "{listed}");
+    assert!(rows[0]["peb"].is_string(), "{listed}");
+    assert!(
+        rows[0]["system_id"].as_u64().is_some_and(|pid| pid > 0),
+        "{listed}"
+    );
+    assert!(listed["selection_error"].is_null(), "{listed}");
+    assert_eq!(listed["restoration"]["status"], "confirmed", "{listed}");
+}
+
+/// W1's whole scoped-context contract against both a live process and the dump made from it.
+///
+/// PowerShell is used only as a stock multi-threaded fixture. The debugger runs it long enough to
+/// initialise, breaks it back in, then the typed inventory selects two threads by **system TID**.
+/// Each stack reports the context it actually used and confirms that process, thread and frame
+/// scope were restored. A full dump preserves those thread contexts and repeats the same proof.
+#[test]
+fn scoped_thread_stacks_restore_the_live_and_dumped_context() {
+    if !launch_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let session = server.open_session(
+        "launch",
+        json!({
+            "command_line": "powershell.exe -NoLogo -NoProfile -Command Start-Sleep -Seconds 120"
+        }),
+        TARGET_STEP,
+    );
+    let started = server.tool_data(
+        "continue_async",
+        json!({ "session_id": &session, "max_run_ms": 300000 }),
+        TARGET_STEP,
+    );
+    let execution = started["execution"]
+        .as_str()
+        .expect("a started run mints an execution handle")
+        .to_string();
+    std::thread::sleep(Duration::from_secs(2));
+    server.tool_data(
+        "break_in",
+        json!({ "session_id": &session, "execution": &execution }),
+        TARGET_STEP,
+    );
+    let stopped = server.tool_data(
+        "wait_for_stop",
+        json!({
+            "session_id": &session,
+            "execution": &execution,
+            "timeout_ms": 30000
+        }),
+        TARGET_STEP,
+    );
+    assert!(stopped["stop"].is_object(), "{stopped}");
+
+    let assert_two_scoped_stacks = |server: &mut Server, session: &str| {
+        let original = server.tool_data(
+            "current_location",
+            json!({ "session_id": session }),
+            TARGET_STEP,
+        );
+        let processes =
+            server.tool_data("processes", json!({ "session_id": session }), TARGET_STEP);
+        let process = processes["selected"]
+            .as_object()
+            .unwrap_or_else(|| panic!("no selected user process: {processes}"));
+        let pid = process["system_id"].as_u64().expect("a system PID");
+        assert!(
+            process["selected"].as_bool().unwrap_or(false),
+            "{processes}"
+        );
+        assert!(process["peb"].as_str().is_some(), "{processes}");
+        assert_eq!(
+            processes["restoration"]["status"], "confirmed",
+            "{processes}"
+        );
+
+        let inventory = server.tool_data(
+            "threads",
+            json!({
+                "session_id": session,
+                "process": { "system_id": pid },
+                "limit": 2000
+            }),
+            TARGET_STEP,
+        );
+        let rows = inventory["threads"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no thread rows: {inventory}"));
+        assert!(
+            rows.len() > 1,
+            "the fixture is not multi-threaded: {inventory}"
+        );
+        assert_eq!(
+            inventory["total"].as_u64(),
+            Some(rows.len() as u64),
+            "{inventory}"
+        );
+        assert_eq!(inventory["truncated"], false, "{inventory}");
+        assert_eq!(
+            inventory["restoration"]["status"], "confirmed",
+            "{inventory}"
+        );
+        assert!(rows.iter().all(|row| row["teb"].is_string()), "{inventory}");
+        assert!(
+            rows.iter().all(|row| row["data_offset"].is_string()),
+            "{inventory}"
+        );
+
+        for row in rows.iter().take(2) {
+            let tid = row["system_id"].as_u64().expect("a system TID");
+            let trace = server.tool_data(
+                "backtrace",
+                json!({
+                    "session_id": session,
+                    "frames": 16,
+                    "context": {
+                        "process": { "system_id": pid },
+                        "thread": { "system_id": tid }
+                    }
+                }),
+                TARGET_STEP,
+            );
+            assert_eq!(trace["context"]["process"]["system_id"], pid, "{trace}");
+            assert_eq!(trace["context"]["thread"]["system_id"], tid, "{trace}");
+            assert_eq!(trace["restoration"]["status"], "confirmed", "{trace}");
+            assert!(
+                trace["frames"]
+                    .as_array()
+                    .is_some_and(|frames| !frames.is_empty()),
+                "{trace}"
+            );
+
+            let after = server.tool_data(
+                "current_location",
+                json!({ "session_id": session }),
+                TARGET_STEP,
+            );
+            assert_eq!(after["context"], original["context"], "{after}");
+        }
+
+        // Engine id zero exists in every ordinary process, but it is not a Windows TID. Naming it
+        // in the system-id field must be a refusal, never an implicit namespace fallback.
+        let refused = server.tool_failure(
+            "backtrace",
+            json!({
+                "session_id": session,
+                "context": { "thread": { "system_id": rows[0]["engine_id"] } }
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(
+            refused["error"]["category"], "invalid_argument",
+            "{refused}"
+        );
+        let after = server.tool_data(
+            "current_location",
+            json!({ "session_id": session }),
+            TARGET_STEP,
+        );
+        assert_eq!(after["context"], original["context"], "{after}");
+    };
+
+    assert_two_scoped_stacks(&mut server, &session);
+
+    let dump =
+        std::env::temp_dir().join(format!("windbg-mcp-w1-context-{}.dmp", std::process::id()));
+    let _ = std::fs::remove_file(&dump);
+    let written = server.tool_text(
+        "execute",
+        json!({
+            "session_id": &session,
+            "command": format!(".dump /ma /o \"{}\"", dump.display())
+        }),
+        TARGET_STEP,
+    );
+    assert!(
+        written.contains("Dump successfully written") && dump.is_file(),
+        "the multi-thread fixture dump was not written: {written}"
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+
+    let dumped = server.open_session(
+        "open_dump",
+        json!({ "path": dump.to_string_lossy() }),
+        TARGET_STEP,
+    );
+    assert_two_scoped_stacks(&mut server, &dumped);
+    server.call_tool("end_session", json!({ "session_id": &dumped }), TARGET_STEP);
+    let _ = std::fs::remove_file(dump);
+}
+
+/// FOLLOWUPS item 59: a live exception event and the ambient thread selection use the same typed
+/// engine-id namespace, so a later `~Ns` is visible instead of joining one thread's exception to
+/// another thread's stack silently.
+#[test]
+fn exception_triage_reports_when_the_selected_thread_is_not_the_event_thread() {
+    if !launch_tier() {
+        return;
+    }
+    let mut target = Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-Command",
+            "Start-Sleep -Seconds 300",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start a multithreaded process to attach to");
+    let mut server = Server::started();
+    let session = server.open_session("attach_process", json!({ "pid": target.id() }), TARGET_STEP);
+
+    // The attach breakpoint is the stored exception. PowerShell already has several threads by
+    // this point, so selecting a different one below cannot replace the event we compare against.
+    let matched = server.tool_data(
+        "exception_triage",
+        json!({ "session_id": &session, "frames": 8, "scan_stack": false }),
+        TARGET_STEP,
+    );
+    assert_eq!(matched["selected_thread_matches_event"], true, "{matched}");
+    let event_thread = matched["event_thread_engine_id"]
+        .as_u64()
+        .expect("the exception event names an engine thread");
+    assert_eq!(
+        matched["selected_thread_engine_id"], event_thread,
+        "{matched}"
+    );
+
+    let inventory = server.tool_data(
+        "threads",
+        json!({ "session_id": &session, "limit": 2000 }),
+        TARGET_STEP,
+    );
+    let other = inventory["threads"]
+        .as_array()
+        .and_then(|threads| {
+            threads
+                .iter()
+                .find(|thread| thread["engine_id"].as_u64() != Some(event_thread))
+        })
+        .and_then(|thread| thread["engine_id"].as_u64())
+        .unwrap_or_else(|| panic!("PowerShell exposed no second engine thread: {inventory}"));
+    server.tool_text(
+        "execute",
+        json!({ "session_id": &session, "command": format!("~{other}s") }),
+        TARGET_STEP,
+    );
+
+    let mismatched = server.tool_data(
+        "exception_triage",
+        json!({ "session_id": &session, "frames": 8, "scan_stack": false }),
+        TARGET_STEP,
+    );
+    assert_eq!(
+        mismatched["event_thread_engine_id"], event_thread,
+        "{mismatched}"
+    );
+    assert_eq!(
+        mismatched["selected_thread_engine_id"], other,
+        "{mismatched}"
+    );
+    assert_eq!(
+        mismatched["selected_thread_matches_event"], false,
+        "{mismatched}"
+    );
+
+    server.tool_text(
+        "execute",
+        json!({
+            "session_id": &session,
+            "command": format!("~{event_thread}s")
+        }),
+        TARGET_STEP,
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+    assert!(
+        still_running(&target),
+        "ending the attached lineage fixture killed it"
+    );
+    let _ = target.kill();
+    let _ = target.wait();
+    ran("the exception event-thread lineage tier");
 }
 
 /// **The §9 routine, as one call**, against a real unhandled-C++-exception dump.
@@ -11000,19 +11353,45 @@ fn a_dump_session_opens_reads_and_closes() {
         skip(NO_TARGET_READS_SKIP);
     }
 
-    // `threads` is `~`, which DbgEng only implements in user mode — against this kernel dump
-    // it fails, and that is the point: a real engine failure has to come back as a *tool*
-    // error carrying the engine's message, not as a protocol error or a killed worker thread.
-    let unsupported = server.call_tool("threads", json!({ "session_id": session_id }), TARGET_STEP);
-    assert_no_error(&unsupported, "threads on a kernel dump");
+    // The typed inventory does what raw `~` could not on a kernel dump: DbgEng's thread rows are
+    // processors here, and each namespace and mapping stays named rather than being parsed from a
+    // target-specific table.
+    let threads = server.tool_data("threads", json!({ "session_id": session_id }), TARGET_STEP);
     assert!(
-        is_tool_error(&unsupported),
-        "a command DbgEng cannot run here must set isError, got {unsupported}"
+        threads["total"].as_u64().is_some_and(|total| total > 0),
+        "{threads}"
     );
-    assert!(
-        !text_of(&unsupported["result"]).trim().is_empty(),
-        "the failure must explain itself: {unsupported}"
+    assert!(threads["process"].is_null(), "{threads}");
+    assert!(threads["selected"].is_object(), "{threads}");
+    assert_eq!(threads["restoration"]["status"], "confirmed", "{threads}");
+    let before = server.tool_data(
+        "current_location",
+        json!({ "session_id": session_id }),
+        TARGET_STEP,
     );
+    let engine_id = threads["selected"]["engine_id"]
+        .as_u64()
+        .expect("the selected kernel thread has an engine id");
+    let stack = server.tool_data(
+        "backtrace",
+        json!({
+            "session_id": session_id,
+            "context": { "thread": { "engine_id": engine_id } }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(
+        stack["context"]["thread"]["engine_id"], engine_id,
+        "{stack}"
+    );
+    assert!(stack["context"]["processor"].is_u64(), "{stack}");
+    assert_eq!(stack["restoration"]["status"], "confirmed", "{stack}");
+    let after = server.tool_data(
+        "current_location",
+        json!({ "session_id": session_id }),
+        TARGET_STEP,
+    );
+    assert_eq!(after["context"], before["context"], "{after}");
 
     // A handle this server never issued must be refused rather than silently answered against
     // whatever happens to be open — the contract `Sessions::resolve` owns. The refusal says so
@@ -15641,7 +16020,7 @@ fn a_worker_lets_go_and_exits_when_its_supervisor_is_killed_outright() {
 /// flagged `isError`, never as a JSON-RPC error the model never really sees.
 ///
 /// Both halves are exercised: a call with no session at all (refused by the supervisor, which now
-/// knows there is nowhere to route it) and a command a real engine rejects.
+/// knows there is nowhere to route it) and a raw command a real engine rejects.
 #[test]
 fn a_failed_debugger_operation_is_a_tool_error_not_a_protocol_error() {
     let Some(dump) = target_tier() else { return };
@@ -15664,11 +16043,17 @@ fn a_failed_debugger_operation_is_a_tool_error_not_a_protocol_error() {
         "a tool error must explain itself so the model can correct: {response}"
     );
 
-    // And the other half: a real engine failure, carrying the engine's own text. `~` is
-    // user-mode-only, so DbgEng rejects it against this kernel dump.
+    // And the other half: a real engine failure, carrying the engine's own text.
     let session_id = server.open_session("open_dump", json!({ "path": dump }), TARGET_STEP);
-    let unsupported = server.call_tool("threads", json!({ "session_id": session_id }), TARGET_STEP);
-    assert_no_error(&unsupported, "threads on a kernel dump");
+    let unsupported = server.call_tool(
+        "execute",
+        json!({
+            "session_id": session_id,
+            "command": "definitely_not_a_windbg_command"
+        }),
+        TARGET_STEP,
+    );
+    assert_no_error(&unsupported, "an invalid debugger command");
     assert!(
         is_tool_error(&unsupported),
         "a command DbgEng cannot run must set isError, got {unsupported}"
