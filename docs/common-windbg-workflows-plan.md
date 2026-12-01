@@ -6,14 +6,15 @@ tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
 Implementation status, 2026-12-01: **W2 is complete.** dbgscope revision
-`f401ced97b7ac330bbb2b45e7351f20931cf3519` supplies bounded expression, symbol,
+`8921f9e0f0cb59aae66cbb9f176038d27c99238c` supplies bounded expression, symbol,
 type, typed-data, scope and source primitives; this repository pins that exact
 revision and exposes `evaluate`, `symbols`, `inspect_type`, `locals` and
 `set_source_path`. `current_location` always carries source attribution, while
 frames and instructions resolve it only when requested. Symbol/source work shares
 the caller's deadline, scoped frame reads restore the prior debugger context, and
-an empty scope without private symbol provenance is unavailable rather than a
-false claim that the function has no variables.
+an empty DbgEng scope is unavailable rather than a false claim that the function
+has no variables: the engine's zero count cannot distinguish a genuinely empty
+function from a public/stripped PDB that omitted its locals.
 
 The W2 acceptance passed natively on the Parallels Windows ARM64 guest. One MSVC
 fixture built with a matching private PDB resolved an ARM64 register and function,
@@ -303,9 +304,9 @@ native stack analysis continue to work.
 builds both native fixtures with MSVC and passes this acceptance on ARM64. The
 fixture also verifies source-backed disassembly and confirmed restoration after
 the scoped calls. The no-PDB arm exposed and closed one ambiguity in DbgEng's
-scope group: a zero symbol count is reported as unavailable unless the selected
-module has private PDB/DIA provenance, preserving a genuine empty scope only when
-that distinction can be made.
+scope group: a zero symbol count is reported as unavailable because even a loaded
+PDB may be public/stripped and omit its locals. A non-empty scope retains the
+per-variable available, optimized-away, unavailable and unreadable states.
 
 ### W3 — Hang and deadlock triage
 
