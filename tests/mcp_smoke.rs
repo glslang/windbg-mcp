@@ -4188,6 +4188,21 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ("modules", json!({}), "error"),
         ("backtrace", json!({}), "error"),
         ("disassemble", json!({}), "error"),
+        // W2's five symbolic-inspection calls are all well formed, so each reaches the common
+        // session refusal rather than being mistaken for an argument-schema check.
+        ("evaluate", json!({ "expression": "@pc" }), "error"),
+        (
+            "symbols",
+            json!({ "query": { "kind": "exact", "name": "nt!KeBugCheckEx" } }),
+            "error",
+        ),
+        (
+            "inspect_type",
+            json!({ "module": "nt", "name": "_EPROCESS" }),
+            "error",
+        ),
+        ("locals", json!({ "context": { "frame": 0 } }), "error"),
+        ("set_source_path", json!({ "path": r"C:\source" }), "error"),
         (
             "set_breakpoint",
             json!({ "expression": "nt!KeBugCheckEx" }),
@@ -5556,7 +5571,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 21, "{by_local:?}");
+    assert_eq!(by_local.len(), 26, "{by_local:?}");
     assert_eq!(by_bench.len(), 13, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
@@ -7989,7 +8004,12 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
         "{source_path}"
     );
 
-    for expression in ["@rip", "w2fixture!inspect_here"] {
+    let instruction_pointer = if cfg!(target_arch = "aarch64") {
+        "@pc"
+    } else {
+        "@rip"
+    };
+    for expression in [instruction_pointer, "w2fixture!inspect_here"] {
         let evaluated = server.tool_data(
             "evaluate",
             json!({

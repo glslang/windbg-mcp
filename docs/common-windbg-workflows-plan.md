@@ -5,12 +5,35 @@ ordered delivery gates. It is a roadmap, not a claim that every proposed public
 tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
-Implementation status, 2026-11-30: **W1 is complete.** The dependency audit first
+Implementation status, 2026-12-01: **W2 is complete.** dbgscope revision
+`f401ced97b7ac330bbb2b45e7351f20931cf3519` supplies bounded expression, symbol,
+type, typed-data, scope and source primitives; this repository pins that exact
+revision and exposes `evaluate`, `symbols`, `inspect_type`, `locals` and
+`set_source_path`. `current_location` always carries source attribution, while
+frames and instructions resolve it only when requested. Symbol/source work shares
+the caller's deadline, scoped frame reads restore the prior debugger context, and
+an empty scope without private symbol provenance is unavailable rather than a
+false claim that the function has no variables.
+
+The W2 acceptance passed natively on the Parallels Windows ARM64 guest. One MSVC
+fixture built with a matching private PDB resolved an ARM64 register and function,
+exact and wildcard symbols, structure layout and known instance bytes, a non-top
+frame's local, and source on its frame and instructions while preserving the
+original context. The same source built without a PDB retained its native stack,
+module+RVA coordinates and numeric disassembly, while symbols, types, locals and
+source each reported unavailable. All 1,666 native unit tests pass; the focused
+native acceptance, output-schema coverage, per-client surface, golden wire surface,
+documented surface and token-budget checks pass. The full surface remains 95 tools,
+153,239 model-visible bytes and 462,054 payload bytes, inside the deliberately
+raised W2 ceilings. W3 is the next delivery gate.
+
+W1 completed on 2026-11-30. The dependency audit first
 found process inventory but no typed thread pairing or current engine-thread ID;
 dbgscope revision `f347b219466aacb862d3672a4dc8cda91e53ef3e` now supplies those
 primitives, typed process/thread selection, and a restoring `DebuggerContext`
-guard, with real-engine coverage. This repository pins that exact revision and
-ships bounded structured `processes` and `threads`, full context in
+guard, with real-engine coverage. That was W1's reviewed dependency checkpoint;
+W2's pin above contains it. This repository ships bounded structured `processes`
+and `threads`, full context in
 `current_location`, and process/thread selectors on `backtrace`. Every result says
 which engine/system-ID namespace it used and whether restoration was confirmed;
 an ID in the wrong namespace is refused rather than retried as another kind.
@@ -27,7 +50,7 @@ the dbgscope native suite pass. A broad opt-in debugger sweep still has eight
 unrelated fixture/environment failures (missing image/symbol inputs and existing
 x86 expectations), so it is not represented as a wholly green suite. Kernel
 process discovery remains separate and is refused explicitly rather than inferred
-from the user-mode inventory. W2 is the next delivery gate.
+from the user-mode inventory.
 
 The server already covers target lifecycle, ordinary and asynchronous execution,
 breakpoints, crash and exception triage, TTD, user heaps, kernel pool, driver
@@ -275,6 +298,14 @@ find an exact and wildcard symbol, inspect a structure layout and instance, sele
 a non-top frame, list its available locals, and map it to source. Repeat without
 the PDB and verify every missing fact is labelled unavailable while module+RVA and
 native stack analysis continue to work.
+
+**Completed 2026-12-01:** `symbolic_inspection_degrades_explicitly_without_a_private_pdb`
+builds both native fixtures with MSVC and passes this acceptance on ARM64. The
+fixture also verifies source-backed disassembly and confirmed restoration after
+the scoped calls. The no-PDB arm exposed and closed one ambiguity in DbgEng's
+scope group: a zero symbol count is reported as unavailable unless the selected
+module has private PDB/DIA provenance, preserving a genuine empty scope only when
+that distinction can be made.
 
 ### W3 — Hang and deadlock triage
 

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Common symbolic inspection is structured and bounded (workflow gate W2).** New `evaluate`,
+  `symbols`, `inspect_type`, `locals` and `set_source_path` tools cover MASM values, exact/nearest/
+  wildcard symbol lookup, PDB layouts and typed instance bytes, explicit-frame arguments and
+  locals, and source search paths. `current_location` now carries source attribution, and
+  `backtrace` and `disassemble` can opt into bounded source-line lookup. Scoped calls report the
+  context they used and whether restoration was confirmed; missing private symbols are
+  unavailable rather than empty, while native stacks, numeric disassembly and module+RVA
+  coordinates remain usable. The implementation pins dbgscope's matching bounded symbol APIs at
+  `f401ced97b7ac330bbb2b45e7351f20931cf3519`.
 - **The server serves its own skills over MCP** (the skills extension, SEP-2640,
   `io.modelcontextprotocol/skills`). `skills/list`, `skills/get` and `resources/read` carry the
   playbooks the Claude Code plugin installs, so a client with no plugin — a listener's remote
