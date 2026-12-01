@@ -30,11 +30,11 @@
     {
       "annotations": 68,
       "description": 634,
-      "inputSchema": 1825,
-      "modelVisible": 2509,
+      "inputSchema": 2158,
+      "modelVisible": 2842,
       "name": "backtrace",
-      "outputSchema": 3249,
-      "wire": 5857
+      "outputSchema": 3817,
+      "wire": 6758
     },
     {
       "annotations": 114,
@@ -78,17 +78,17 @@
       "inputSchema": 1296,
       "modelVisible": 2924,
       "name": "crash_triage",
-      "outputSchema": 2660,
-      "wire": 5732
+      "outputSchema": 3228,
+      "wire": 6300
     },
     {
       "annotations": 69,
       "description": 89,
-      "inputSchema": 343,
-      "modelVisible": 489,
+      "inputSchema": 240,
+      "modelVisible": 386,
       "name": "current_location",
-      "outputSchema": 3625,
-      "wire": 4214
+      "outputSchema": 4174,
+      "wire": 4660
     },
     {
       "annotations": 134,
@@ -138,11 +138,11 @@
     {
       "annotations": 64,
       "description": 790,
-      "inputSchema": 658,
-      "modelVisible": 1500,
+      "inputSchema": 872,
+      "modelVisible": 1714,
       "name": "disassemble",
-      "outputSchema": 1627,
-      "wire": 3222
+      "outputSchema": 2195,
+      "wire": 4004
     },
     {
       "annotations": 113,
@@ -190,13 +190,22 @@
       "wire": 3342
     },
     {
+      "annotations": 77,
+      "description": 259,
+      "inputSchema": 1534,
+      "modelVisible": 1842,
+      "name": "evaluate",
+      "outputSchema": 3287,
+      "wire": 5237
+    },
+    {
       "annotations": 123,
       "description": 1808,
       "inputSchema": 1373,
       "modelVisible": 3238,
       "name": "exception_triage",
-      "outputSchema": 4201,
-      "wire": 7593
+      "outputSchema": 4769,
+      "wire": 8161
     },
     {
       "annotations": 124,
@@ -298,6 +307,15 @@
       "wire": 1388
     },
     {
+      "annotations": 65,
+      "description": 215,
+      "inputSchema": 1936,
+      "modelVisible": 2204,
+      "name": "inspect_type",
+      "outputSchema": 6255,
+      "wire": 8555
+    },
+    {
       "annotations": 132,
       "description": 2732,
       "inputSchema": 343,
@@ -343,6 +361,15 @@
       "wire": 5517
     },
     {
+      "annotations": 78,
+      "description": 245,
+      "inputSchema": 1556,
+      "modelVisible": 1848,
+      "name": "locals",
+      "outputSchema": 3849,
+      "wire": 5806
+    },
+    {
       "annotations": 65,
       "description": 1092,
       "inputSchema": 2183,
@@ -362,12 +389,12 @@
     },
     {
       "annotations": 129,
-      "description": 1458,
-      "inputSchema": 2433,
-      "modelVisible": 3947,
+      "description": 1441,
+      "inputSchema": 2463,
+      "modelVisible": 3960,
       "name": "open_sk_capture",
       "outputSchema": 9844,
-      "wire": 13951
+      "wire": 13964
     },
     {
       "annotations": 127,
@@ -550,6 +577,15 @@
       "wire": 7083
     },
     {
+      "annotations": 116,
+      "description": 190,
+      "inputSchema": 471,
+      "modelVisible": 717,
+      "name": "set_source_path",
+      "outputSchema": 1205,
+      "wire": 2069
+    },
+    {
       "annotations": 123,
       "description": 602,
       "inputSchema": 1588,
@@ -704,12 +740,12 @@
     },
     {
       "annotations": 129,
-      "description": 899,
+      "description": 917,
       "inputSchema": 546,
-      "modelVisible": 1495,
+      "modelVisible": 1513,
       "name": "sk_symbol",
       "outputSchema": 1418,
-      "wire": 3073
+      "wire": 3091
     },
     {
       "annotations": 116,
@@ -746,6 +782,15 @@
       "name": "step_over_back",
       "outputSchema": 1842,
       "wire": 2464
+    },
+    {
+      "annotations": 66,
+      "description": 272,
+      "inputSchema": 2283,
+      "modelVisible": 2603,
+      "name": "symbols",
+      "outputSchema": 4463,
+      "wire": 7163
     },
     {
       "annotations": 111,
@@ -812,15 +857,15 @@
     }
   ],
   "totals": {
-    "annotations": 10195,
-    "description": 52253,
-    "inputSchema": 86434,
+    "annotations": 10597,
+    "description": 53435,
+    "inputSchema": 94688,
     "instructions": 2022,
-    "modelVisible": 143550,
-    "outputSchema": 273511,
-    "payload": 429923,
-    "tools": 90,
-    "wire": 429822,
+    "modelVisible": 153239,
+    "outputSchema": 295391,
+    "payload": 462054,
+    "tools": 95,
+    "wire": 461948,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
