@@ -1148,8 +1148,8 @@ pub struct SkCaptureArgs {
     /// reachable symbol store; the decode is the same either way.
     #[serde(default)]
     pub symbols: bool,
-    /// A symbol path for that engine, replacing the default rather than adding to it. Only with
-    /// `symbols`.
+    /// A symbol path for that engine, replacing the default rather than adding to it. Only when
+    /// PDB loading is enabled for this capture.
     #[serde(default)]
     pub symbol_path: Option<String>,
 }
@@ -4517,9 +4517,8 @@ impl WindbgServer {
     /// including failed reads. A capture is a fixed snapshot, so nothing it says changes while the
     /// session is held, and one opened on a guest with VBS switched off reports that it carries no
     /// VTL1 — which is the answer to asking, not a failure.
-    /// `symbols` (opt-in) also opens that image in the debugger and loads its PDB, which is what
-    /// lets addresses here have names; it needs a reachable symbol store, and the decode is the
-    /// same either way.
+    /// Optional PDB loading also opens that image in the debugger, which is what lets addresses
+    /// here have names; it needs a reachable symbol store, and the decode is the same either way.
     /// Opens a new session in its own engine process — sessions already open are left alone — and
     /// returns a `session_id` that routes later calls to it. End it with `end_session`.
     /// A capture holds no debuggee: nothing executes, and the debugger tools are refused on this
