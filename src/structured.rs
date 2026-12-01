@@ -188,6 +188,34 @@ pub enum LocationState {
     ContextUnavailable,
 }
 
+/// What a source-line lookup established for one instruction address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceState {
+    Resolved,
+    Unavailable,
+    Stopped,
+}
+
+/// Source attribution recorded in a PDB.
+///
+/// A file name is not evidence that the source text exists on this machine; `set_source_path`
+/// configures where DbgEng looks for that separate artifact.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SourceAttribution {
+    pub state: SourceState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displacement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CurrentLocation {
     pub location_state: LocationState,
@@ -195,8 +223,183 @@ pub struct CurrentLocation {
     pub thread: Option<u32>,
     pub processor: Option<u32>,
     pub coordinate: Option<ImageCoordinate>,
+    pub source: SourceAttribution,
     /// The full debugger selection this location was read from.
     pub context: ContextIdentity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LookupState {
+    Resolved,
+    Unavailable,
+    Stopped,
+}
+
+/// A numeric MASM expression evaluated in an identified debugger context.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Evaluation {
+    pub expression: String,
+    pub state: LookupState,
+    pub width_bits: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsigned: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SymbolQueryKind {
+    Exact,
+    Nearest,
+    Pattern,
+}
+
+/// One resolved symbol and its image-stable coordinate.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolRecord {
+    pub name: String,
+    pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub displacement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinate: Option<ImageCoordinate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribution_error: Option<String>,
+}
+
+/// Exact, nearest, or wildcard symbol lookup through DbgEng's typed symbol interfaces.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SymbolQueryResult {
+    pub query: SymbolQueryKind,
+    pub requested: String,
+    pub state: LookupState,
+    pub symbols: Vec<SymbolRecord>,
+    /// Whether the matcher had another row beyond the request's limit.
+    pub truncated: bool,
+    /// Whether the engine reached the end of this query rather than a limit or interruption.
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TypeFieldInfo {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TypeLayoutInfo {
+    pub type_id: u32,
+    pub name: String,
+    pub size: u32,
+    pub fields: Vec<TypeFieldInfo>,
+}
+
+/// Raw bytes read through a resolved type and address.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TypeInstance {
+    pub state: LookupState,
+    pub address: String,
+    pub type_size: u32,
+    pub read_size: u32,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+}
+
+/// PDB layout and an optional typed instance read.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TypeInspection {
+    pub requested_type: String,
+    pub module: ModuleInfo,
+    pub state: LookupState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<TypeLayoutInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance: Option<TypeInstance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableState {
+    Available,
+    OptimizedAway,
+    Unavailable,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ScopeVariable {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub state: VariableState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub is_argument: bool,
+    pub is_local: bool,
+}
+
+/// Arguments and locals read from one explicitly selected frame.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Locals {
+    pub state: LookupState,
+    pub variables: Vec<ScopeVariable>,
+    pub total: usize,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SourcePath {
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1185,6 +1388,9 @@ pub struct ContextSelector {
     pub process: Option<ContextIdSelector>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ContextIdSelector>,
+    /// Zero-based frame in the selected thread's stack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
 }
 
 /// The process, thread, processor and frame selection an operation actually used.
@@ -2719,6 +2925,10 @@ pub struct FrameInfo {
     /// Absent from the JSON when false, which is every frame of an ordinary walk.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attribution_failed: bool,
+    /// Source attribution when this stack request asked for it. Absent when source lookup was not
+    /// requested; a failed lookup is a present [`SourceAttribution`] with its own state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceAttribution>,
 }
 
 /// The call stack of the context the session has selected, as values and as the listing rendered
@@ -2805,6 +3015,10 @@ pub struct InstructionInfo {
     /// Absent from the JSON when false, which is every instruction of an ordinary disassembly.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub attribution_failed: bool,
+    /// PDB source attribution when the caller requested it. A resolved file name does not imply
+    /// that source text is present on this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceAttribution>,
     /// The encoding, **as the engine prints it** — `48895c2408` on x64, `d503237f` on ARM64,
     /// where that is the instruction word rather than the four bytes in memory order. It is a
     /// spelling to compare against another disassembly of the same architecture, not a byte string

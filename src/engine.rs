@@ -6579,7 +6579,7 @@ mod tests {
         // Every op a caller can reach that is not one of the three above, including the ones this
         // test would never think to list: refused, with the reason a caller can act on.
         for op in [
-            EngineOp::CurrentLocation,
+            EngineOp::CurrentLocation { patience_ms: 0 },
             EngineOp::ReadMemory {
                 address: "0x0".into(),
                 coordinate: None,
@@ -6682,7 +6682,10 @@ mod tests {
             assert!(refused.contains("live-control session"), "{refused}");
         }
 
-        for op in [EngineOp::CurrentLocation, EngineOp::Breakpoints] {
+        for op in [
+            EngineOp::CurrentLocation { patience_ms: 0 },
+            EngineOp::Breakpoints,
+        ] {
             let refused = refuse_op_on_kind(SessionKind::SecureKernelLive, &op)
                 .unwrap_or_else(|| panic!("a live-control session accepted {op:?}"));
             assert!(refused.contains("`vmwp`"), "{refused}");
@@ -6890,7 +6893,10 @@ mod tests {
     #[test]
     fn a_secure_kernel_kd_session_gives_execution_exclusively_to_windbg() {
         assert!(refuse_op_on_kind(SessionKind::SecureKernelKd, &EngineOp::SkKdServe).is_none());
-        for op in [EngineOp::CurrentLocation, EngineOp::SkLiveRegisters] {
+        for op in [
+            EngineOp::CurrentLocation { patience_ms: 0 },
+            EngineOp::SkLiveRegisters,
+        ] {
             let refused = refuse_op_on_kind(SessionKind::SecureKernelKd, &op)
                 .unwrap_or_else(|| panic!("a KD session accepted {op:?}"));
             assert!(refused.contains("WinDbg owns"), "{refused}");

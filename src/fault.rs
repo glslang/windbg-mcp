@@ -2733,6 +2733,7 @@ mod tests {
             symbol: None,
             displacement: None,
             attribution_failed: false,
+            source: None,
         };
         let built = |frames: Vec<crate::structured::FrameInfo>, stored_crash_context: bool| {
             report(

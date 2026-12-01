@@ -34,6 +34,13 @@ use crate::kdconn::Connection;
 use crate::target::Opening;
 use crate::walk::WalkOp;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SymbolQuery {
+    Exact { name: String },
+    Nearest { expression: String },
+    Pattern { pattern: String, limit: u32 },
+}
+
 /// One unit of debugger work, as it crosses the process boundary.
 ///
 /// The variants are deliberately **tool-shaped, not DbgEng-shaped**. Several tools are more than
@@ -248,7 +255,40 @@ pub enum EngineOp {
         timeout_ms: u32,
     },
     /// The selected instruction pointer, context, and containing image coordinate.
-    CurrentLocation,
+    CurrentLocation {
+        patience_ms: u32,
+    },
+    Evaluate {
+        expression: String,
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
+        patience_ms: u32,
+    },
+    Symbols {
+        query: SymbolQuery,
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
+        patience_ms: u32,
+    },
+    InspectType {
+        module: String,
+        name: String,
+        #[serde(default)]
+        address: Option<String>,
+        max_bytes: u32,
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
+        patience_ms: u32,
+    },
+    Locals {
+        context: crate::structured::ContextSelector,
+        limit: u32,
+        patience_ms: u32,
+    },
+    SetSourcePath {
+        path: String,
+        append: bool,
+    },
     /// The user-mode processes this session holds, as typed engine/system id pairs.
     ///
     /// DbgEng uses its own small integer to select a process and the operating system uses a PID.
@@ -319,12 +359,10 @@ pub enum EngineOp {
     /// walk [`Self::CrashTriage`] does, through the same helper, so the frames of the two tools
     /// are the same records rather than two renderings that agree by inspection.
     ///
-    /// **Unbounded, and not by the choice [`Self::UnboundedCommand`] records.** A watchdog
-    /// Ctrl+Breaks a *command*; these are direct engine calls, so nothing can cut one short, and
-    /// resolving a frame's symbol can block on a symbol server exactly as the raw `k` this
-    /// replaced could. Carrying a `patience_ms` would imply a bound that does not exist. The same
-    /// holds for [`Self::Disassemble`] and [`Self::Registers`] beside it — which is why "bound
-    /// everything except `index_trace`" is a rule about commands and not about tools.
+    /// **The stack walk remains unbounded; the optional source lookups do not.** Walking frames
+    /// and resolving their ordinary names are direct engine calls for which this repository has
+    /// no measured interruption contract. When `source` is true, however, each additional
+    /// file/line lookup runs through dbgscope's bounded symbol API and shares `patience_ms`.
     ///
     /// Which cuts the other way too, and is the half that was missed: a typed op that *does* run a
     /// command carries one. [`Self::SetBreakpoint`] is that case, and
@@ -348,6 +386,9 @@ pub enum EngineOp {
         /// A temporary process/thread selection, restored before the operation returns.
         #[serde(default)]
         context: Option<crate::structured::ContextSelector>,
+        #[serde(default)]
+        source: bool,
+        patience_ms: u32,
     },
     /// A run of instructions, as values and as the listing rendered from them.
     ///
@@ -356,14 +397,21 @@ pub enum EngineOp {
     /// make. `address` is still an *expression* — a symbol, `module+0x1c`, a register — because
     /// that is what a caller has, and only the worker can ask the debugger to evaluate it.
     ///
-    /// Unbounded, as the `u` it replaces was: direct engine calls rather than a command, so there
-    /// is no watchdog to carry a patience for.
+    /// The disassembly itself remains unbounded, as the `u` it replaces was: it is a direct
+    /// engine walk. Optional per-instruction source lookups are separately bounded by the
+    /// caller's remaining patience and report their own stopped state.
     Disassemble {
         /// The expression to start at, or `None` for the current instruction pointer.
         #[serde(default)]
         address: Option<String>,
         /// How many instructions to render. Bounded by the supervisor before it gets here.
         count: u32,
+        /// Resolve a PDB source line for every returned instruction.
+        #[serde(default)]
+        source: bool,
+        /// Bounds only the optional source work; the underlying disassembly remains a direct
+        /// engine walk.
+        patience_ms: u32,
     },
     /// Set a breakpoint and report it, plus what the session now holds.
     ///
@@ -797,6 +845,13 @@ impl EngineOp {
     pub fn patience_slot(&mut self) -> Option<&mut u32> {
         match self {
             Self::BoundedCommand { patience_ms, .. }
+            | Self::CurrentLocation { patience_ms }
+            | Self::Evaluate { patience_ms, .. }
+            | Self::Symbols { patience_ms, .. }
+            | Self::InspectType { patience_ms, .. }
+            | Self::Locals { patience_ms, .. }
+            | Self::Backtrace { patience_ms, .. }
+            | Self::Disassemble { patience_ms, .. }
             | Self::SetBreakpoint { patience_ms, .. }
             | Self::ReadMemory { patience_ms, .. }
             | Self::Modules { patience_ms, .. }
@@ -1241,6 +1296,52 @@ mod tests {
                 patience_ms: 0,
             },
             EngineOp::Registers { all: false },
+            EngineOp::CurrentLocation { patience_ms: 0 },
+            EngineOp::Evaluate {
+                expression: "@rip".into(),
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::Symbols {
+                query: SymbolQuery::Exact {
+                    name: "nt!KeBugCheckEx".into(),
+                },
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::InspectType {
+                module: "nt".into(),
+                name: "_EPROCESS".into(),
+                address: None,
+                max_bytes: 4096,
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::Locals {
+                context: crate::structured::ContextSelector {
+                    process: None,
+                    thread: None,
+                    frame: Some(0),
+                },
+                limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::SetSourcePath {
+                path: "C:\\src".into(),
+                append: false,
+            },
+            EngineOp::Backtrace {
+                frames: 32,
+                context: None,
+                source: true,
+                patience_ms: 0,
+            },
+            EngineOp::Disassemble {
+                address: None,
+                count: 16,
+                source: true,
+                patience_ms: 0,
+            },
             EngineOp::SetBreakpoint {
                 coordinate: None,
                 expression: "nt!KeBugCheckEx".into(),
