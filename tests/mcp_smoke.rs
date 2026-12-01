@@ -2865,7 +2865,13 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// restoration and the context used moves the model-visible surface 140,679 -> 143,550 B. No new
 /// tool name is added; the 2,871 B are the two input contracts and the descriptions that explain
 /// their id namespaces and restoration semantics. The new ceiling leaves 2,450 B (1.7%).
-const MODEL_VISIBLE_CEILING: usize = 146_000;
+///
+/// **146,000 -> 158,000 for W2 symbolic inspection** (2026-12-01). Five typed tools plus optional
+/// source switches on stacks and disassembly move the model-visible surface 143,550 -> 153,239 B
+/// across 90 -> 95 tools. The 9,689 B buy bounded expression, exact/nearest/pattern symbol,
+/// PDB-layout/value, explicit-frame locals and source-path contracts; the new ceiling leaves
+/// 4,761 B (3.1%).
+const MODEL_VISIBLE_CEILING: usize = 158_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3076,7 +3082,12 @@ const MODEL_VISIBLE_CEILING: usize = 146_000;
 /// threads in `exception_triage`. That repetition is intentional because each tool must validate
 /// its answer independently; it is not one shared result accidentally embedded in the session-wide
 /// opener family. The new ceiling leaves 10,077 B (2.3%).
-const WIRE_CEILING: usize = 440_000;
+///
+/// **440,000 -> 475,000 for W2 symbolic inspection** (2026-12-01). The payload moves 429,923 ->
+/// 462,054 B. The five new result closures own most of the 32,131 B; source attribution is also
+/// inlined into `current_location`, `backtrace` and `disassemble` so each answer carries its own
+/// resolved/unavailable/stopped state. The new ceiling leaves 12,946 B (2.8%).
+const WIRE_CEILING: usize = 475_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
