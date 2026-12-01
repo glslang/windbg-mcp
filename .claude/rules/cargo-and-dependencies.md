@@ -54,7 +54,7 @@ PR still needs `gh pr merge --admin`. In this harness that call is refused by th
 classifier — so **the human merges**, and an agent's job ends at "green and waiting". Plan the two
 PRs around that: dbgscope first, then repoint and re-verify.
 
-## A dependency a grep cannot see, and an "outdated" that is not one
+## A dependency a grep cannot see, and versions that move together
 
 **`dbgscope`'s `windows-core` is required by a macro expansion, not by any source path.** Nothing in
 that crate writes `windows_core::` — every use is `windows::core::`, the re-export — so searching for
@@ -85,12 +85,12 @@ dependency behind an optional feature needs that feature turned on as well, sinc
 default set reaches it. `--all-targets` is what compiles the examples and `tests/`; it is the
 minimum, and it is what the `windows-core` experiment above was run with.
 
-**And its version is pinned to `windows`, not stale.** `windows 0.62.2` requires
-`windows-core ^0.62.2`, while crates.io's latest `windows-core` is **0.100.0** (2026-09-15) — the
-sub-crate is versioned independently and has raced far ahead of the umbrella. A dependency check will
-flag 0.62.2 as outdated. Taking 0.100 is not an upgrade but a **second copy in the graph**: the macro
-then emits paths into 0.100 while the interfaces still come from `windows`'s 0.62.2, and the build
-fails with `the trait bound IDebugOutputCallbacks: windows_core::Interface is not satisfied`. It also
-wants Rust 1.95 against that crate's 1.88 floor. Move it only when `windows` moves, and keep the two
-in step. The reasoning is written beside the dependency in `dbgscope`'s own `Cargo.toml`, which is
-where someone about to bump it is looking.
+**The two versions move together.** A newer `windows-core` beside an older umbrella `windows`
+crate creates two copies in the graph: the implementation macro emits traits from one while the
+interfaces implement the other, and nominally identical COM types then do not match. As of
+2026-12-01 both direct dependencies are 0.101.0 and support Rust 1.85, below dbgscope's 1.88 floor.
+Keep them on the same release. The 0.101 implementation macro also requires its callback objects
+to be `Send + Sync`; satisfy that by synchronizing callback-owned state and keeping DbgEng
+interfaces borrowed under their existing engine-thread lifetime contracts, never by declaring a
+`DebugEngine` or its interfaces `Send`. The reasoning is written beside the dependency in
+dbgscope's own `Cargo.toml`, where the next bump is made.
