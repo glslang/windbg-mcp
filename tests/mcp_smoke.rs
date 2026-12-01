@@ -7793,6 +7793,411 @@ fn scoped_thread_stacks_restore_the_live_and_dumped_context() {
     let _ = std::fs::remove_file(dump);
 }
 
+const W2_NATIVE_FIXTURE: &str = r#"
+#include <windows.h>
+
+typedef struct W2_PAIR {
+    unsigned __int64 left;
+    unsigned int right;
+    char label[8];
+} W2_PAIR;
+
+W2_PAIR g_pair = { 0x1122334455667788ui64, 0xaabbccdd, "w2" };
+
+__declspec(noinline) unsigned __int64 inspect_here(W2_PAIR *pair, unsigned __int64 bias)
+{
+    volatile unsigned __int64 local_value = pair->left + bias;
+    DebugBreak();
+    Sleep(300000);
+    return local_value + pair->right;
+}
+
+__declspec(noinline) unsigned __int64 outer_frame(W2_PAIR *pair)
+{
+    volatile unsigned __int64 outer_local = pair->right;
+    return inspect_here(pair, outer_local & 0xff);
+}
+
+int main(void)
+{
+    return (int)outer_frame(&g_pair);
+}
+"#;
+
+fn vcvars_native() -> Option<std::path::PathBuf> {
+    let vswhere = std::path::PathBuf::from(std::env::var_os("ProgramFiles(x86)")?)
+        .join("Microsoft Visual Studio")
+        .join("Installer")
+        .join("vswhere.exe");
+    let found = Command::new(vswhere)
+        .args(["-latest", "-products", "*", "-property", "installationPath"])
+        .output()
+        .ok()?;
+    let installation = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    if installation.is_empty() {
+        return None;
+    }
+    let script = std::path::PathBuf::from(installation)
+        .join("VC")
+        .join("Auxiliary")
+        .join("Build")
+        .join(if cfg!(target_arch = "aarch64") {
+            "vcvarsarm64.bat"
+        } else {
+            "vcvars64.bat"
+        });
+    script.is_file().then_some(script)
+}
+
+struct W2Fixtures {
+    root: std::path::PathBuf,
+    with_pdb: std::path::PathBuf,
+    without_pdb: std::path::PathBuf,
+    source_dir: std::path::PathBuf,
+}
+
+impl Drop for W2Fixtures {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn w2_fixtures() -> Option<W2Fixtures> {
+    let vcvars = vcvars_native()?;
+    let root = std::env::temp_dir().join(format!("windbg-mcp-w2-{}", std::process::id()));
+    let source_dir = root.join("source");
+    let with_dir = root.join("with-pdb");
+    let without_dir = root.join("without-pdb");
+    for dir in [&source_dir, &with_dir, &without_dir] {
+        std::fs::create_dir_all(dir).expect("create a W2 fixture directory");
+    }
+    let source = source_dir.join("w2fixture.c");
+    std::fs::write(&source, W2_NATIVE_FIXTURE).expect("write the W2 fixture source");
+    let script = root.join("build-w2.cmd");
+    std::fs::write(
+        &script,
+        format!(
+            "@echo off\r\ncall \"{}\" >nul\r\n\
+             cl /nologo /Z7 /Od /MT /W4 /Fo:\"{}\" /Fe:\"{}\" \"{}\" \
+             /link /DEBUG:FULL /PDB:\"{}\" /INCREMENTAL:NO\r\n\
+             if errorlevel 1 exit /b %errorlevel%\r\n\
+             cl /nologo /Od /MT /W4 /Fo:\"{}\" /Fe:\"{}\" \"{}\" \
+             /link /INCREMENTAL:NO\r\n",
+            vcvars.display(),
+            with_dir.join("w2fixture.obj").display(),
+            with_dir.join("w2fixture.exe").display(),
+            source.display(),
+            with_dir.join("w2fixture.pdb").display(),
+            without_dir.join("w2fixture.obj").display(),
+            without_dir.join("w2fixture.exe").display(),
+            source.display(),
+        ),
+    )
+    .expect("write the W2 fixture build script");
+    let built = Command::new("cmd")
+        .arg("/c")
+        .arg(&script)
+        .output()
+        .expect("run the native C compiler");
+    let with_pdb = with_dir.join("w2fixture.exe");
+    let without_pdb = without_dir.join("w2fixture.exe");
+    assert!(
+        built.status.success()
+            && with_pdb.is_file()
+            && with_dir.join("w2fixture.pdb").is_file()
+            && without_pdb.is_file()
+            && !without_dir.join("w2fixture.pdb").exists(),
+        "the W2 fixtures did not compile:\n{}\n{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr),
+    );
+    Some(W2Fixtures {
+        root,
+        with_pdb,
+        without_pdb,
+        source_dir,
+    })
+}
+
+fn w2_fixture_frame(server: &mut Server, session: &str, source: bool) -> (Value, u64) {
+    for _ in 0..4 {
+        server.tool_data("go", json!({ "session_id": session }), TARGET_STEP);
+        let trace = server.tool_data(
+            "backtrace",
+            json!({ "session_id": session, "frames": 32, "source": source }),
+            TARGET_STEP,
+        );
+        if let Some(frame) = trace["frames"].as_array().and_then(|frames| {
+            frames.iter().find(|frame| {
+                frame["module"]
+                    .as_str()
+                    .is_some_and(|module| module.eq_ignore_ascii_case("w2fixture"))
+            })
+        }) {
+            let index = frame["index"]
+                .as_u64()
+                .expect("a fixture frame has an index");
+            return (trace, index);
+        }
+    }
+    panic!("the fixture did not stop with its own frame on the stack");
+}
+
+/// W2's exit gate against a private PDB and the same native program built without one.
+#[test]
+fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
+    if !launch_tier() {
+        return;
+    }
+    let Some(fixtures) = w2_fixtures() else {
+        skip("native MSVC build tools are not installed");
+        return;
+    };
+
+    let mut server = Server::started();
+    let matching = server.open_session(
+        "launch",
+        json!({ "command_line": format!("\"{}\"", fixtures.with_pdb.display()) }),
+        TARGET_STEP,
+    );
+    let (trace, frame) = w2_fixture_frame(&mut server, &matching, true);
+    let fixture_frame = trace["frames"]
+        .as_array()
+        .and_then(|frames| frames.iter().find(|row| row["index"] == frame))
+        .expect("the selected fixture frame remains in the trace");
+    assert!(fixture_frame["rva"].is_string(), "{trace}");
+    assert_eq!(fixture_frame["source"]["state"], "resolved", "{trace}");
+
+    let original = server.tool_data(
+        "current_location",
+        json!({ "session_id": &matching }),
+        TARGET_STEP,
+    );
+    assert!(original["source"]["state"].is_string(), "{original}");
+    let source_path = server.tool_data(
+        "set_source_path",
+        json!({
+            "session_id": &matching,
+            "path": fixtures.source_dir.to_string_lossy()
+        }),
+        TARGET_STEP,
+    );
+    assert!(
+        source_path["path"]
+            .as_str()
+            .is_some_and(|path| path.contains("windbg-mcp-w2-")),
+        "{source_path}"
+    );
+
+    for expression in ["@rip", "w2fixture!inspect_here"] {
+        let evaluated = server.tool_data(
+            "evaluate",
+            json!({
+                "session_id": &matching,
+                "expression": expression,
+                "context": { "frame": frame }
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(evaluated["state"], "resolved", "{evaluated}");
+        assert!(evaluated["value"].is_string(), "{evaluated}");
+        assert_eq!(
+            evaluated["restoration"]["status"], "confirmed",
+            "{evaluated}"
+        );
+    }
+
+    let exact = server.tool_data(
+        "symbols",
+        json!({
+            "session_id": &matching,
+            "query": { "kind": "exact", "name": "w2fixture!inspect_here" }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(exact["state"], "resolved", "{exact}");
+    assert_eq!(
+        exact["symbols"].as_array().map(Vec::len),
+        Some(1),
+        "{exact}"
+    );
+    assert!(
+        exact["symbols"][0]["coordinate"]["rva"].is_string(),
+        "{exact}"
+    );
+    let wildcard = server.tool_data(
+        "symbols",
+        json!({
+            "session_id": &matching,
+            "query": { "kind": "pattern", "pattern": "w2fixture!*frame*", "limit": 16 }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(wildcard["state"], "resolved", "{wildcard}");
+    assert!(
+        wildcard["symbols"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "{wildcard}"
+    );
+
+    let typed = server.tool_data(
+        "inspect_type",
+        json!({
+            "session_id": &matching,
+            "module": "w2fixture",
+            "name": "W2_PAIR",
+            "address": "w2fixture!g_pair"
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(typed["state"], "resolved", "{typed}");
+    assert!(
+        typed["layout"]["size"]
+            .as_u64()
+            .is_some_and(|size| size >= 20),
+        "{typed}"
+    );
+    assert!(
+        typed["layout"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field["name"] == "right")),
+        "{typed}"
+    );
+    assert_eq!(typed["instance"]["state"], "resolved", "{typed}");
+    assert!(
+        typed["instance"]["data"]
+            .as_str()
+            .is_some_and(|data| data.starts_with("8877665544332211ddccbbaa")),
+        "{typed}"
+    );
+
+    let locals = server.tool_data(
+        "locals",
+        json!({
+            "session_id": &matching,
+            "context": { "frame": frame },
+            "limit": 64
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(locals["state"], "resolved", "{locals}");
+    assert_eq!(locals["restoration"]["status"], "confirmed", "{locals}");
+    assert!(
+        locals["variables"].as_array().is_some_and(|variables| {
+            variables.iter().any(|variable| {
+                variable["name"] == "local_value" && variable["state"] == "available"
+            })
+        }),
+        "{locals}"
+    );
+
+    let disassembly = server.tool_data(
+        "disassemble",
+        json!({
+            "session_id": &matching,
+            "address": "w2fixture!inspect_here",
+            "count": 32,
+            "source": true
+        }),
+        TARGET_STEP,
+    );
+    assert!(
+        disassembly["instructions"]
+            .as_array()
+            .is_some_and(|instructions| {
+                instructions.iter().any(|instruction| {
+                    instruction["source"]["state"] == "resolved" && instruction["rva"].is_string()
+                })
+            }),
+        "{disassembly}"
+    );
+    let after = server.tool_data(
+        "current_location",
+        json!({ "session_id": &matching }),
+        TARGET_STEP,
+    );
+    assert_eq!(after["context"], original["context"], "{after}");
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &matching }),
+        TARGET_STEP,
+    );
+
+    let bare = server.open_session(
+        "launch",
+        json!({ "command_line": format!("\"{}\"", fixtures.without_pdb.display()) }),
+        TARGET_STEP,
+    );
+    let (bare_trace, bare_frame) = w2_fixture_frame(&mut server, &bare, true);
+    let bare_row = bare_trace["frames"]
+        .as_array()
+        .and_then(|frames| frames.iter().find(|row| row["index"] == bare_frame))
+        .expect("the unsymbolised native frame remains visible");
+    assert!(bare_row["rva"].is_string(), "{bare_trace}");
+    assert!(bare_row["symbol"].is_null(), "{bare_trace}");
+    assert_eq!(bare_row["source"]["state"], "unavailable", "{bare_trace}");
+
+    let missing_symbol = server.tool_data(
+        "symbols",
+        json!({
+            "session_id": &bare,
+            "query": { "kind": "exact", "name": "w2fixture!inspect_here" }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(missing_symbol["state"], "unavailable", "{missing_symbol}");
+    let missing_type = server.tool_data(
+        "inspect_type",
+        json!({
+            "session_id": &bare,
+            "module": "w2fixture",
+            "name": "W2_PAIR"
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(missing_type["state"], "unavailable", "{missing_type}");
+    assert!(missing_type["layout"].is_null(), "{missing_type}");
+    let missing_locals = server.tool_data(
+        "locals",
+        json!({
+            "session_id": &bare,
+            "context": { "frame": bare_frame },
+            "limit": 64
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(missing_locals["state"], "unavailable", "{missing_locals}");
+    assert!(
+        missing_locals["variables"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
+    let bare_disassembly = server.tool_data(
+        "disassemble",
+        json!({
+            "session_id": &bare,
+            "address": bare_row["address"],
+            "count": 8,
+            "source": true
+        }),
+        TARGET_STEP,
+    );
+    assert!(
+        bare_disassembly["instructions"]
+            .as_array()
+            .is_some_and(|instructions| {
+                !instructions.is_empty()
+                    && instructions.iter().all(|instruction| {
+                        instruction["rva"].is_string()
+                            && instruction["source"]["state"] == "unavailable"
+                    })
+            }),
+        "{bare_disassembly}"
+    );
+    server.call_tool("end_session", json!({ "session_id": &bare }), TARGET_STEP);
+}
+
 /// FOLLOWUPS item 59: a live exception event and the ambient thread selection use the same typed
 /// engine-id namespace, so a later `~Ns` is visible instead of joining one thread's exception to
 /// another thread's stack silently.
