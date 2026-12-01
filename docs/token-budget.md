@@ -343,27 +343,27 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-11-30**; they move with any edit to a description. The `securekernel` row is an extra
+   on **2026-12-01**; they move with any edit to a description. The `securekernel` row is an extra
    group: the absent spec omits it, while `all` includes it.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 13.8% |
-   | `ioctl` | 11 | 16,088 | 11.2% |
-   | `securekernel` | 23 | 35,941 | 25.0% |
-   | `exec` | 10 | 15,087 | 10.5% |
-   | `session` | 10 | 14,380 | 10.0% |
-   | `inspect` | 11 | 17,388 | 12.1% |
-   | `batch` | 1 | 10,296 | 7.2% |
-   | `crash` | 3 | 7,473 | 5.2% |
-   | `ttd` | 9 | 7,090 | 4.9% |
+   | `allocator` | 12 | 19,807 | 12.9% |
+   | `ioctl` | 11 | 16,088 | 10.5% |
+   | `securekernel` | 23 | 35,972 | 23.5% |
+   | `exec` | 10 | 15,087 | 9.8% |
+   | `session` | 10 | 14,380 | 9.4% |
+   | `inspect` | 16 | 27,046 | 17.6% |
+   | `batch` | 1 | 10,296 | 6.7% |
+   | `crash` | 3 | 7,473 | 4.9% |
+   | `ttd` | 9 | 7,090 | 4.6% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 67 | 107,609 |
-   | `all` | 90 | 143,550 |
-   | `session,inspect,exec,crash` | 34 | 53,407 |
-   | `session,inspect,crash` | 24 | 38,167 |
+   | *(absent)* | 72 | 117,267 |
+   | `all` | 95 | 153,239 |
+   | `session,inspect,exec,crash` | 39 | 63,065 |
+   | `session,inspect,crash` | 29 | 47,825 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -450,6 +450,13 @@ None of these is a bug. They are recorded because they were invisible, and
    same process/thread/context contract independently inlined into four output closures, plus 280 B
    for `exception_triage`'s selected/event-thread comparison. Neither is a model-visible cost or an
    opener-family multiplication.
+
+   W2 adds five typed inspection tools and optional source attribution on stacks and disassembly.
+   The model-visible surface moves **143,550 -> 153,239 B** across **90 -> 95 tools**; the wire
+   payload moves **429,923 -> 462,054 B**. The ceilings deliberately move to **158,000 B** and
+   **475,000 B**, leaving 4,761 B (3.1%) and 12,946 B (2.8%). Source attribution is independently
+   inlined into `current_location`, `backtrace` and `disassemble`, because each address must say
+   resolved, unavailable or stopped without depending on another tool's answer.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

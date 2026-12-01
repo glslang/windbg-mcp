@@ -6,8 +6,8 @@ the machine DbgEng needs — a Mac driving a Windows VM, say.
 
 **`--tools` works here exactly as it does on stdio**, and matters more: the client at the far end
 may be a local model whose window is bought in RAM. `--listen 127.0.0.1:8765 --tools
-session,inspect,crash` serves 24 tools and 38,167 B of model context instead of the default 67 and
-107,609 B — the
+session,inspect,crash` serves 29 tools and 47,825 B of model context instead of the default 72 and
+117,267 B — the
 README has the table, and [`local-model.md`](./local-model.md) is the runbook it was measured for.
 It is this listener's **default**: a client may be given a surface of its own, which is what lets
 one server hold a local model and a hosted client at once — see [A tool surface per
@@ -296,7 +296,7 @@ setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"   # the client named
 setx WINDBG_MCP_TOOLS_BENCH        "session,inspect,crash"    # …and what it is served
 ```
 
-This is what lets one listener serve a local model that can hold twenty-four tools beside a hosted
+This is what lets one listener serve a local model that can hold twenty-nine tools beside a hosted
 client that can hold ninety-five, against the same debug sessions on the same box. A client with no spec of
 its own is served whatever the run serves — `--tools` on the listener's command line, or the
 ordinary groups if it has none — so **the run's flag is the default rather than a ceiling**: a client's own spec
