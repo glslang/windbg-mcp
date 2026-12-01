@@ -8106,7 +8106,12 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
     assert!(
         locals["variables"].as_array().is_some_and(|variables| {
             variables.iter().any(|variable| {
-                variable["name"] == "local_value" && variable["state"] == "available"
+                variable["name"] == "local_value"
+                    && variable["state"] == "available"
+                    && variable["is_local"] == true
+            }) && variables.iter().any(|variable| {
+                matches!(variable["name"].as_str(), Some("pair" | "bias"))
+                    && variable["is_argument"] == true
             })
         }),
         "{locals}"

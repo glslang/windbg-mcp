@@ -8405,16 +8405,20 @@ fn locals(
                     ),
                     Some(scope) => {
                         let variables = scope.symbols.into_iter().map(scope_variable).collect();
-                        let empty_scope_error = (stopped.is_none() && scope.total == 0)
-                            .then(|| empty_scope_error(e))
-                            .flatten();
+                        // DbgEng gives both a genuinely empty private scope and a frame whose PDB
+                        // omits locals the same zero-symbol group. A PDB provider is not proof of
+                        // private scope data (a stripped PDB is still `Pdb`), so there is no sound
+                        // positive fact to report in this case.
+                        let empty_scope_error = (stopped.is_none() && scope.total == 0).then(|| {
+                            "DbgEng returned no arguments or locals; an empty private scope cannot \
+                             be distinguished from unavailable private scope metadata"
+                                .to_string()
+                        });
                         (
                             if stopped.is_some() {
                                 structured::LookupState::Stopped
-                            } else if empty_scope_error.is_some() {
-                                structured::LookupState::Unavailable
                             } else {
-                                structured::LookupState::Resolved
+                                completed_scope_state(scope.total)
                             },
                             variables,
                             scope.total,
@@ -8456,43 +8460,11 @@ fn locals(
     Ok(Output::typed(text, report))
 }
 
-/// An empty symbol group means either "this scope has no variables" or "this frame has no
-/// private symbols". DbgEng gives both cases the same zero count, so retain `resolved` only when
-/// the selected instruction belongs to a module whose symbol provider can carry private types.
-fn empty_scope_error(e: &DebugEngine) -> Option<String> {
-    let instruction = match e.instruction_pointer() {
-        Ok(instruction) => instruction,
-        Err(error) => {
-            return Some(format!(
-                "the frame returned no variables and its symbol provenance could not be checked: \
-                 {error}"
-            ));
-        }
-    };
-    match e.module_at(instruction) {
-        Ok(module) => empty_scope_module_error(instruction, module.as_ref()),
-        Err(error) => Some(format!(
-            "the frame returned no variables and the module at {instruction:#x} could not be \
-             inspected: {error}"
-        )),
-    }
-}
-
-fn empty_scope_module_error(
-    instruction: u64,
-    module: Option<&dbgscope::dbgeng::Module>,
-) -> Option<String> {
-    match module {
-        Some(module) if module.symbols.has_type_info() => None,
-        Some(module) => Some(format!(
-            "the frame returned no variables and module {} has {:?} symbols rather than private \
-             PDB/DIA scope metadata",
-            module.name, module.symbols
-        )),
-        None => Some(format!(
-            "the frame returned no variables and {instruction:#x} is not in a loaded module, so \
-             private scope metadata is unavailable"
-        )),
+fn completed_scope_state(total: usize) -> structured::LookupState {
+    if total == 0 {
+        structured::LookupState::Unavailable
+    } else {
+        structured::LookupState::Resolved
     }
 }
 
@@ -23726,32 +23698,12 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_scope_requires_private_symbol_provenance() {
-        let module = |symbols| dbgscope::dbgeng::Module {
-            base: 0x1000,
-            size: 0x1000,
-            name: "fixture".to_string(),
-            image_name: "fixture.exe".to_string(),
-            loaded_image_name: String::new(),
-            timestamp: 1,
-            checksum: 0,
-            symbols,
-            user_mode: true,
-            unloaded: false,
-        };
-
-        let pdb = module(dbgscope::dbgeng::SymbolKind::Pdb);
-        assert_eq!(empty_scope_module_error(0x1234, Some(&pdb)), None);
-
-        let exports = module(dbgscope::dbgeng::SymbolKind::Export);
-        let missing = empty_scope_module_error(0x1234, Some(&exports))
-            .expect("an export-only image cannot prove that a scope is genuinely empty");
-        assert!(missing.contains("Export") && missing.contains("private PDB/DIA"));
-
-        assert!(
-            empty_scope_module_error(0x1234, None)
-                .is_some_and(|missing| missing.contains("not in a loaded module"))
+    fn an_empty_scope_does_not_claim_private_metadata_was_available() {
+        assert_eq!(
+            completed_scope_state(0),
+            structured::LookupState::Unavailable
         );
+        assert_eq!(completed_scope_state(1), structured::LookupState::Resolved);
     }
 
     // ---- rendering a disassembly -------------------------------------------
