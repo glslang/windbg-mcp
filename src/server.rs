@@ -4696,9 +4696,9 @@ impl WindbgServer {
     /// loaded at either base.
     /// A lookup by address answers with the nearest preceding name and how far past it the address
     /// is — a displacement of zero is the only answer that says the address *is* the symbol.
-    /// Needs a session opened with `symbols`. There are no **types**: the public
-    /// `securekernel.pdb` carries no type records, so there is no structure formatting over VTL1,
-    /// and the open's report says what the engine answered when asked.
+    /// Needs a capture session opened with PDB loading enabled. There are no **types**: the
+    /// public `securekernel.pdb` carries no type records, so there is no structure formatting over
+    /// VTL1, and the open's report says what the engine answered when asked.
     #[rmcp::tool(
         annotations(
             title = "Resolve a Secure Kernel symbol",
