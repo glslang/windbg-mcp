@@ -49,8 +49,8 @@ use std::time::{Duration, Instant};
 
 use dbgscope::dbgeng::{
     BreakpointAt, BreakpointSpec, CommandRun, DataAccess, DataWatch, DbgEngError, DebugEngine,
-    DebuggeeType, Disassembly, FunctionExtent, Instruction, InterruptHandle, Interruption,
-    ReplayLanding, RunToOutcome, WaitOutcome,
+    DebuggeeType, DebuggerContextGuard, Disassembly, FunctionExtent, Instruction, InterruptHandle,
+    Interruption, ReplayLanding, RunToOutcome, WaitOutcome,
 };
 use dbgscope::heap::{self as heap_query, HeapAllocation, HeapBackend, HeapState, HeapWalk};
 use dbgscope::pool::query::{self, PoolPageFilter, PoolWalk};
@@ -71,7 +71,8 @@ use crate::hazards;
 use crate::ioctl;
 use crate::proto::{
     EngineOp, Failed, HeapBackendFilter, HeapOp, HeapStateFilter, Interrupted, MAX_MODULE_ROWS,
-    Output, PoolOp, ReachabilityOp, SymbolPathSetting, TargetOrigin, WorkerMessage, WorkerRequest,
+    Output, PoolOp, ReachabilityOp, SymbolPathSetting, SymbolQuery, TargetOrigin, WorkerMessage,
+    WorkerRequest,
 };
 use crate::sd;
 use crate::server::{
@@ -3997,7 +3998,73 @@ fn execute(
             command,
             timeout_ms,
         } => resume(e, id, &command, timeout_ms),
-        EngineOp::CurrentLocation => current_location(e),
+        EngineOp::CurrentLocation { patience_ms } => current_location(
+            e,
+            symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()),
+        ),
+        EngineOp::Evaluate {
+            expression,
+            context,
+            patience_ms,
+        } => evaluate(
+            e,
+            expression,
+            context,
+            require_symbol_deadline(
+                Duration::from_millis(u64::from(patience_ms)),
+                spent(),
+                "the expression was evaluated",
+            )?,
+        ),
+        EngineOp::Symbols {
+            query,
+            context,
+            patience_ms,
+        } => symbols(
+            e,
+            query,
+            context,
+            require_symbol_deadline(
+                Duration::from_millis(u64::from(patience_ms)),
+                spent(),
+                "the symbol query was started",
+            )?,
+        ),
+        EngineOp::InspectType {
+            module,
+            name,
+            address,
+            max_bytes,
+            context,
+            patience_ms,
+        } => inspect_type(
+            e,
+            module,
+            name,
+            address,
+            max_bytes,
+            context,
+            require_symbol_deadline(
+                Duration::from_millis(u64::from(patience_ms)),
+                spent(),
+                "the PDB type was inspected",
+            )?,
+        ),
+        EngineOp::Locals {
+            context,
+            limit,
+            patience_ms,
+        } => locals(
+            e,
+            context,
+            limit as usize,
+            require_symbol_deadline(
+                Duration::from_millis(u64::from(patience_ms)),
+                spent(),
+                "the frame's arguments and locals were read",
+            )?,
+        ),
+        EngineOp::SetSourcePath { path, append } => set_source_path(e, path, append),
         EngineOp::Processes { limit } => processes(e, limit as usize),
         EngineOp::Threads { process, limit } => threads(e, process, limit as usize),
         EngineOp::Registers { all } => registers(e, all),
@@ -4035,10 +4102,34 @@ fn execute(
                 )),
             }
         }
-        EngineOp::Backtrace { frames, context } => backtrace(e, frames as usize, context),
-        EngineOp::Disassemble { address, count } => {
-            disassemble(e, address.as_deref(), count as usize)
-        }
+        EngineOp::Backtrace {
+            frames,
+            context,
+            source,
+            patience_ms,
+        } => backtrace(
+            e,
+            frames as usize,
+            context,
+            source,
+            source
+                .then(|| symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()))
+                .flatten(),
+        ),
+        EngineOp::Disassemble {
+            address,
+            count,
+            source,
+            patience_ms,
+        } => disassemble(
+            e,
+            address.as_deref(),
+            count as usize,
+            source,
+            source
+                .then(|| symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()))
+                .flatten(),
+        ),
         EngineOp::SetBreakpoint {
             coordinate,
             expression,
@@ -6765,6 +6856,8 @@ fn backtrace(
     e: &DebugEngine,
     frames: usize,
     selector: Option<structured::ContextSelector>,
+    source: bool,
+    source_deadline: Option<Instant>,
 ) -> Result<Output, Failed> {
     let kernel = e.is_kernel_target().map_err(failed)?;
     let guard = match selector {
@@ -6788,13 +6881,27 @@ fn backtrace(
             };
         }
     };
+    let frame_infos = attributed
+        .iter()
+        .map(|attributed| {
+            let mut frame = triage::frame_info(attributed);
+            if source {
+                frame.source = Some(source_at(
+                    e,
+                    attributed.frame.instruction_offset,
+                    source_deadline,
+                ));
+            }
+            frame
+        })
+        .collect();
     let restoration = guard
         .as_ref()
         .map(|guard| restore_context(e, guard, kernel))
         .unwrap_or_else(no_restoration);
     let trace = structured::StackTrace {
         context,
-        frames: attributed.iter().map(triage::frame_info).collect(),
+        frames: frame_infos,
         frames_truncated,
         restoration,
     };
@@ -6825,8 +6932,15 @@ fn render_backtrace(trace: &structured::StackTrace, asked: usize) -> String {
         // so a form of the coordinate added later cannot escape by being added in the wrong place.
         //
         // [#126]: https://github.com/glslang/windbg-mcp/issues/126
+        let source = frame
+            .source
+            .as_ref()
+            .filter(|source| source.state == structured::SourceState::Resolved)
+            .and_then(|source| source.file.as_deref().zip(source.line))
+            .map(|(file, line)| format!(" [{}:{line}]", structured::renderable(file)))
+            .unwrap_or_default();
         listing.push_str(&format!(
-            "{:02} {}\n",
+            "{:02} {}{source}\n",
             frame.index,
             structured::renderable(&triage::describe(frame))
         ));
@@ -6892,7 +7006,13 @@ fn plain_addresses(text: &str) -> String {
 /// `address` is an expression rather than a number because that is what a caller has — a symbol,
 /// `module+0x1c`, a register — and only the debugger can evaluate one. `None` disassembles at the
 /// current instruction pointer, which is what a bare `u` does.
-fn disassemble(e: &DebugEngine, address: Option<&str>, count: usize) -> Result<Output, Failed> {
+fn disassemble(
+    e: &DebugEngine,
+    address: Option<&str>,
+    count: usize,
+    source: bool,
+    source_deadline: Option<Instant>,
+) -> Result<Output, Failed> {
     let start = match address {
         Some(expr) => {
             resolve(e, expr).ok_or_else(|| format!("could not resolve address `{expr}`"))?
@@ -6949,6 +7069,7 @@ fn disassemble(e: &DebugEngine, address: Option<&str>, count: usize) -> Result<O
             rva: named
                 .map(|module| triage::offset(instruction.address.saturating_sub(module.base))),
             attribution_failed,
+            source: source.then(|| source_at(e, instruction.address, source_deadline)),
             bytes: instruction.bytes.clone(),
             text: plain_addresses(&instruction.text),
         });
@@ -6993,8 +7114,15 @@ fn render_disassembly(disassembly: &structured::Disassembly) -> String {
             }
             _ => instruction.address.clone(),
         };
+        let source = instruction
+            .source
+            .as_ref()
+            .filter(|source| source.state == structured::SourceState::Resolved)
+            .and_then(|source| source.file.as_deref().zip(source.line))
+            .map(|(file, line)| format!(" [{}:{line}]", structured::renderable(file)))
+            .unwrap_or_default();
         listing.push_str(&format!(
-            "{:<18} {:<20} {}\n",
+            "{:<18} {:<20} {}{source}\n",
             structured::renderable(&coordinate),
             structured::renderable(&instruction.bytes),
             structured::renderable(&instruction.text),
@@ -7726,7 +7854,7 @@ fn guarded_address(
         .ok_or("coordinate address overflows".into())
 }
 
-fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
+fn current_location(e: &DebugEngine, source_deadline: Option<Instant>) -> Result<Output, Failed> {
     if e.is_running().map_err(es)? {
         return Err(Failed::categorised(
             structured::ErrorCategory::TargetRunning,
@@ -7748,12 +7876,24 @@ fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
         None => Ok(None),
     };
     let (location_state, coordinate) = location_coordinate(address, module)?;
+    let source = address.map_or_else(
+        || structured::SourceAttribution {
+            state: structured::SourceState::Unavailable,
+            file: None,
+            line: None,
+            displacement: None,
+            error: Some("the selected context has no instruction address".to_string()),
+            stopped: None,
+        },
+        |address| source_at(e, address, source_deadline),
+    );
     let location = structured::CurrentLocation {
         location_state,
         address: address.map(structured::addr),
         thread,
         processor,
         coordinate,
+        source,
         context,
     };
     Ok(Output::typed(
@@ -7763,6 +7903,589 @@ fn current_location(e: &DebugEngine) -> Result<Output, Failed> {
             location.address.as_deref().unwrap_or("unavailable")
         ),
         location,
+    ))
+}
+
+fn evaluate(
+    e: &DebugEngine,
+    expression: String,
+    selector: Option<structured::ContextSelector>,
+    deadline: Instant,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, selector, kernel)?;
+    let context = current_context_identity(e, kernel);
+    let (state, value, error, stopped) = match symbol_budget(deadline) {
+        None => (
+            structured::LookupState::Stopped,
+            None,
+            None,
+            Some(structured::WalkHalt::Deadline),
+        ),
+        Some(budget) => match e.evaluate_masm_bounded(&expression, budget) {
+            Ok(read) => {
+                let stopped = read.cut_short.map(halt_of);
+                let state = if stopped.is_some() {
+                    structured::LookupState::Stopped
+                } else {
+                    structured::LookupState::Resolved
+                };
+                (state, read.value.map(|value| value.value), None, stopped)
+            }
+            Err(error) => (
+                structured::LookupState::Unavailable,
+                None,
+                Some(error.to_string()),
+                None,
+            ),
+        },
+    };
+    let restoration = guard
+        .as_ref()
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
+    let report = structured::Evaluation {
+        expression,
+        state,
+        width_bits: 64,
+        value: value.map(structured::addr),
+        unsigned: value.map(|value| value.to_string()),
+        signed: value.map(|value| (value as i64).to_string()),
+        error,
+        stopped,
+        context,
+        restoration,
+    };
+    let mut text = match value {
+        Some(value) => format!(
+            "{} = {} (unsigned {}, signed {}, 64-bit)\n",
+            structured::renderable(&report.expression),
+            structured::addr(value),
+            value,
+            value as i64,
+        ),
+        None => format!(
+            "{}: {:?}{}\n",
+            structured::renderable(&report.expression),
+            report.state,
+            report
+                .error
+                .as_deref()
+                .map(|error| format!(": {}", structured::renderable(error)))
+                .unwrap_or_default(),
+        ),
+    };
+    render_restoration(&mut text, &report.restoration);
+    Ok(Output::typed(text, report))
+}
+
+fn symbol_record(
+    e: &DebugEngine,
+    name: String,
+    address: u64,
+    displacement: Option<u64>,
+) -> structured::SymbolRecord {
+    let (coordinate, attribution_error) = match coordinate_at(e, address) {
+        Ok(coordinate) => (coordinate, None),
+        Err(error) => (None, Some(error)),
+    };
+    structured::SymbolRecord {
+        name,
+        address: structured::addr(address),
+        displacement: displacement.map(triage::offset),
+        coordinate,
+        attribution_error,
+    }
+}
+
+fn symbols(
+    e: &DebugEngine,
+    query: SymbolQuery,
+    selector: Option<structured::ContextSelector>,
+    deadline: Instant,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, selector, kernel)?;
+    let context = current_context_identity(e, kernel);
+    let mut result = structured::SymbolQueryResult {
+        query: structured::SymbolQueryKind::Exact,
+        requested: String::new(),
+        state: structured::LookupState::Resolved,
+        symbols: Vec::new(),
+        truncated: false,
+        complete: true,
+        error: None,
+        stopped: None,
+        context,
+        restoration: no_restoration(),
+    };
+    match query {
+        SymbolQuery::Exact { name } => {
+            result.requested = name.clone();
+            let Some(budget) = symbol_budget(deadline) else {
+                result.state = structured::LookupState::Stopped;
+                result.complete = false;
+                result.stopped = Some(structured::WalkHalt::Deadline);
+                return finish_symbol_query(e, kernel, guard.as_ref(), result);
+            };
+            match e.symbol_offset_bounded(&name, budget) {
+                Ok(read) => {
+                    result.stopped = read.cut_short.map(halt_of);
+                    if let Some(address) = read.value {
+                        result.symbols.push(symbol_record(e, name, address, None));
+                    }
+                    if result.stopped.is_some() || result.symbols.is_empty() {
+                        result.state = structured::LookupState::Stopped;
+                        result.complete = false;
+                    }
+                }
+                Err(error) => {
+                    result.state = structured::LookupState::Unavailable;
+                    result.error = Some(error.to_string());
+                }
+            }
+        }
+        SymbolQuery::Nearest { expression } => {
+            result.query = structured::SymbolQueryKind::Nearest;
+            result.requested = expression.clone();
+            let address = match symbol_budget(deadline) {
+                None => None,
+                Some(budget) => match e.evaluate_masm_bounded(&expression, budget) {
+                    Ok(read) if read.cut_short.is_none() => read.value.map(|value| value.value),
+                    Ok(read) => {
+                        result.state = structured::LookupState::Stopped;
+                        result.complete = false;
+                        result.stopped = read.cut_short.map(halt_of);
+                        None
+                    }
+                    Err(error) => {
+                        result.state = structured::LookupState::Unavailable;
+                        result.error = Some(error.to_string());
+                        None
+                    }
+                },
+            };
+            if let Some(address) = address {
+                match symbol_budget(deadline) {
+                    None => {
+                        result.state = structured::LookupState::Stopped;
+                        result.complete = false;
+                        result.stopped = Some(structured::WalkHalt::Deadline);
+                    }
+                    Some(budget) => match e.symbol_at_bounded(address, budget) {
+                        Ok(read) => {
+                            result.stopped = read.cut_short.map(halt_of);
+                            if let Some(symbol) = read.value {
+                                result.symbols.push(symbol_record(
+                                    e,
+                                    symbol.name,
+                                    address,
+                                    Some(symbol.displacement),
+                                ));
+                            }
+                            if result.stopped.is_some() || result.symbols.is_empty() {
+                                result.state = structured::LookupState::Stopped;
+                                result.complete = false;
+                            }
+                        }
+                        Err(error) => {
+                            result.state = structured::LookupState::Unavailable;
+                            result.error = Some(error.to_string());
+                        }
+                    },
+                }
+            } else if result.state == structured::LookupState::Resolved {
+                result.state = structured::LookupState::Stopped;
+                result.complete = false;
+                result.stopped = Some(structured::WalkHalt::Deadline);
+            }
+        }
+        SymbolQuery::Pattern { pattern, limit } => {
+            result.query = structured::SymbolQueryKind::Pattern;
+            result.requested = pattern.clone();
+            let Some(budget) = symbol_budget(deadline) else {
+                result.state = structured::LookupState::Stopped;
+                result.complete = false;
+                result.stopped = Some(structured::WalkHalt::Deadline);
+                return finish_symbol_query(e, kernel, guard.as_ref(), result);
+            };
+            match e.symbol_matches_bounded(&pattern, limit as usize, budget) {
+                Ok(read) => {
+                    result.stopped = read.cut_short.map(halt_of);
+                    if let Some(matches) = read.value {
+                        result.truncated = matches.truncated;
+                        result.symbols = matches
+                            .matches
+                            .into_iter()
+                            .map(|symbol| symbol_record(e, symbol.name, symbol.offset, None))
+                            .collect();
+                    }
+                    result.complete = result.stopped.is_none() && !result.truncated;
+                    if result.stopped.is_some() {
+                        result.state = structured::LookupState::Stopped;
+                    }
+                }
+                Err(error) => {
+                    result.state = structured::LookupState::Unavailable;
+                    result.error = Some(error.to_string());
+                }
+            }
+        }
+    }
+    finish_symbol_query(e, kernel, guard.as_ref(), result)
+}
+
+fn finish_symbol_query(
+    e: &DebugEngine,
+    kernel: bool,
+    guard: Option<&DebuggerContextGuard<'_>>,
+    mut result: structured::SymbolQueryResult,
+) -> Result<Output, Failed> {
+    result.restoration = guard
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
+    let mut text = format!(
+        "{:?} symbol query for {}: {:?}, {} row(s){}\n",
+        result.query,
+        structured::renderable(&result.requested),
+        result.state,
+        result.symbols.len(),
+        if result.truncated { " (truncated)" } else { "" },
+    );
+    if let Some(error) = &result.error {
+        text.push_str(&format!("{}\n", structured::renderable(error)));
+    }
+    render_restoration(&mut text, &result.restoration);
+    Ok(Output::typed(text, result))
+}
+
+fn inspect_type(
+    e: &DebugEngine,
+    module_name: String,
+    type_name: String,
+    address: Option<String>,
+    max_bytes: u32,
+    selector: Option<structured::ContextSelector>,
+    deadline: Instant,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, selector, kernel)?;
+    let context = current_context_identity(e, kernel);
+    let module = e.module(&module_name).map_err(|error| {
+        Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!("module `{module_name}` could not be resolved: {error}"),
+        )
+    })?;
+    let mut state = structured::LookupState::Resolved;
+    let mut error = None;
+    let mut stopped = None;
+    let mut layout = None;
+    let mut instance = None;
+    match symbol_budget(deadline) {
+        None => {
+            state = structured::LookupState::Stopped;
+            stopped = Some(structured::WalkHalt::Deadline);
+        }
+        Some(budget) => match e.type_layout_bounded(module.base, &type_name, budget) {
+            Err(why) => {
+                state = structured::LookupState::Unavailable;
+                error = Some(why.to_string());
+            }
+            Ok(read) => {
+                stopped = read.cut_short.map(halt_of);
+                if stopped.is_some() {
+                    state = structured::LookupState::Stopped;
+                }
+                if let Some(found) = read.value {
+                    let type_size = found.size;
+                    let type_id = found.type_id;
+                    layout = Some(structured::TypeLayoutInfo {
+                        type_id,
+                        name: found.name,
+                        size: found.size,
+                        fields: found
+                            .fields
+                            .into_iter()
+                            .map(|field| structured::TypeFieldInfo {
+                                name: field.name,
+                                type_id: field.type_id,
+                                type_name: field.type_name,
+                                offset: field.offset,
+                                size: field.size,
+                                inspection_error: field.inspection_error,
+                            })
+                            .collect(),
+                    });
+                    if let Some(expression) = address {
+                        instance = Some(type_instance(
+                            e,
+                            &expression,
+                            module.base,
+                            type_id,
+                            type_size,
+                            max_bytes,
+                            deadline,
+                        ));
+                    }
+                }
+            }
+        },
+    }
+    let module = with_pdb_identity(e, &module, structured::ModuleInfo::from(&module));
+    let restoration = guard
+        .as_ref()
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
+    let report = structured::TypeInspection {
+        requested_type: type_name,
+        module,
+        state,
+        layout,
+        instance,
+        error,
+        stopped,
+        context,
+        restoration,
+    };
+    let mut text = format!(
+        "Type {} in {}: {:?}{}\n",
+        structured::renderable(&report.requested_type),
+        structured::renderable(&module_name),
+        report.state,
+        report
+            .layout
+            .as_ref()
+            .map(|layout| format!(", {} bytes, {} field(s)", layout.size, layout.fields.len()))
+            .unwrap_or_default(),
+    );
+    if let Some(error) = &report.error {
+        text.push_str(&format!("{}\n", structured::renderable(error)));
+    }
+    render_restoration(&mut text, &report.restoration);
+    Ok(Output::typed(text, report))
+}
+
+fn type_instance(
+    e: &DebugEngine,
+    expression: &str,
+    module: u64,
+    type_id: u32,
+    type_size: u32,
+    max_bytes: u32,
+    deadline: Instant,
+) -> structured::TypeInstance {
+    let unavailable = |state, error, stopped| structured::TypeInstance {
+        state,
+        address: expression.to_string(),
+        type_size,
+        read_size: 0,
+        truncated: type_size > max_bytes,
+        data: None,
+        error,
+        stopped,
+    };
+    let Some(budget) = symbol_budget(deadline) else {
+        return unavailable(
+            structured::LookupState::Stopped,
+            None,
+            Some(structured::WalkHalt::Deadline),
+        );
+    };
+    let address = match e.evaluate_masm_bounded(expression, budget) {
+        Ok(read) if read.cut_short.is_none() => match read.value {
+            Some(value) => value.value,
+            None => {
+                return unavailable(
+                    structured::LookupState::Stopped,
+                    None,
+                    Some(structured::WalkHalt::Deadline),
+                );
+            }
+        },
+        Ok(read) => {
+            return unavailable(
+                structured::LookupState::Stopped,
+                None,
+                read.cut_short.map(halt_of),
+            );
+        }
+        Err(error) => {
+            return unavailable(
+                structured::LookupState::Unavailable,
+                Some(error.to_string()),
+                None,
+            );
+        }
+    };
+    let read_size = type_size.min(max_bytes);
+    let Some(budget) = symbol_budget(deadline) else {
+        return structured::TypeInstance {
+            address: structured::addr(address),
+            ..unavailable(
+                structured::LookupState::Stopped,
+                None,
+                Some(structured::WalkHalt::Deadline),
+            )
+        };
+    };
+    match e.read_typed_data_bounded(address, module, type_id, read_size, budget) {
+        Ok(read) => {
+            let stopped = read.cut_short.map(halt_of);
+            let read_size = read
+                .value
+                .as_ref()
+                .map(|bytes| bytes.len() as u32)
+                .unwrap_or_default();
+            structured::TypeInstance {
+                state: if stopped.is_some() {
+                    structured::LookupState::Stopped
+                } else {
+                    structured::LookupState::Resolved
+                },
+                address: structured::addr(address),
+                type_size,
+                read_size,
+                truncated: type_size > max_bytes,
+                data: read
+                    .value
+                    .map(|bytes| bytes.iter().map(|byte| format!("{byte:02x}")).collect()),
+                error: None,
+                stopped,
+            }
+        }
+        Err(error) => structured::TypeInstance {
+            address: structured::addr(address),
+            ..unavailable(
+                structured::LookupState::Unavailable,
+                Some(error.to_string()),
+                None,
+            )
+        },
+    }
+}
+
+fn locals(
+    e: &DebugEngine,
+    selector: structured::ContextSelector,
+    limit: usize,
+    deadline: Instant,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, Some(selector), kernel)?;
+    let context = current_context_identity(e, kernel);
+    let (state, variables, total, truncated, error, stopped) = match symbol_budget(deadline) {
+        None => (
+            structured::LookupState::Stopped,
+            Vec::new(),
+            0,
+            false,
+            None,
+            Some(structured::WalkHalt::Deadline),
+        ),
+        Some(budget) => match e.scope_symbols_bounded(limit, budget) {
+            Err(why) => (
+                structured::LookupState::Unavailable,
+                Vec::new(),
+                0,
+                false,
+                Some(why.to_string()),
+                None,
+            ),
+            Ok(read) => {
+                let stopped = read.cut_short.map(halt_of);
+                match read.value {
+                    None => (
+                        structured::LookupState::Stopped,
+                        Vec::new(),
+                        0,
+                        false,
+                        None,
+                        stopped,
+                    ),
+                    Some(scope) => {
+                        let variables = scope.symbols.into_iter().map(scope_variable).collect();
+                        (
+                            if stopped.is_some() {
+                                structured::LookupState::Stopped
+                            } else {
+                                structured::LookupState::Resolved
+                            },
+                            variables,
+                            scope.total,
+                            scope.truncated,
+                            None,
+                            stopped,
+                        )
+                    }
+                }
+            }
+        },
+    };
+    let restoration = guard
+        .as_ref()
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
+    let report = structured::Locals {
+        state,
+        variables,
+        total,
+        truncated,
+        error,
+        stopped,
+        context,
+        restoration,
+    };
+    let mut text = format!(
+        "Arguments and locals in frame {}: {:?}, {} of {} row(s){}\n",
+        report.context.frame.unwrap_or(0),
+        report.state,
+        report.variables.len(),
+        report.total,
+        if report.truncated { " (truncated)" } else { "" },
+    );
+    if let Some(error) = &report.error {
+        text.push_str(&format!("{}\n", structured::renderable(error)));
+    }
+    render_restoration(&mut text, &report.restoration);
+    Ok(Output::typed(text, report))
+}
+
+fn scope_variable(symbol: dbgscope::dbgeng::ScopeSymbol) -> structured::ScopeVariable {
+    let lower = symbol.value.as_deref().unwrap_or("").to_ascii_lowercase();
+    let state = if lower.contains("optimized") {
+        structured::VariableState::OptimizedAway
+    } else if lower.contains("unavailable") || lower.contains("not available") {
+        structured::VariableState::Unavailable
+    } else if symbol.value.is_some() {
+        structured::VariableState::Available
+    } else {
+        structured::VariableState::Unreadable
+    };
+    structured::ScopeVariable {
+        name: symbol.name,
+        type_name: symbol.type_name,
+        size: symbol.size,
+        address: symbol.offset.map(structured::addr),
+        register: symbol.register,
+        value: symbol.value,
+        state,
+        error: symbol.value_error,
+        is_argument: symbol.is_argument,
+        is_local: symbol.is_local,
+    }
+}
+
+fn set_source_path(e: &DebugEngine, path: String, append: bool) -> Result<Output, Failed> {
+    if append {
+        e.append_source_path(&path).map_err(failed)?;
+    } else {
+        e.set_source_path(&path).map_err(failed)?;
+    }
+    let path = e.source_path().map_err(failed)?;
+    Ok(Output::typed(
+        format!("Source path: {}", structured::renderable(&path)),
+        structured::SourcePath { path },
     ))
 }
 
@@ -8349,10 +9072,10 @@ fn select_context(
     selector: structured::ContextSelector,
     kernel: bool,
 ) -> Result<(), Failed> {
-    if selector.process.is_none() && selector.thread.is_none() {
+    if selector.process.is_none() && selector.thread.is_none() && selector.frame.is_none() {
         return Err(Failed::categorised(
             structured::ErrorCategory::InvalidArgument,
-            "`context` must contain `process`, `thread`, or both",
+            "`context` must contain `process`, `thread`, `frame`, or a combination",
         ));
     }
     if kernel && selector.process.is_some() {
@@ -8368,7 +9091,39 @@ fn select_context(
     if let Some(thread) = selector.thread {
         select_thread(e, thread, kernel)?;
     }
+    if let Some(frame) = selector.frame {
+        e.set_scope_frame(frame).map_err(|why| {
+            Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                format!("frame {frame} could not be selected: {why}"),
+            )
+        })?;
+        let selected = e.scope().map_err(failed)?.frame().FrameNumber;
+        if selected != frame {
+            return Err(Failed::categorised(
+                structured::ErrorCategory::Debugger,
+                format!(
+                    "frame selection did not verify: requested {frame}, engine reports {selected}"
+                ),
+            ));
+        }
+    }
     Ok(())
+}
+
+fn scoped_context<'a>(
+    e: &'a DebugEngine,
+    selector: Option<structured::ContextSelector>,
+    kernel: bool,
+) -> Result<Option<DebuggerContextGuard<'a>>, Failed> {
+    let Some(selector) = selector else {
+        return Ok(None);
+    };
+    let guard = e.debugger_context_guard().map_err(failed)?;
+    if let Err(error) = select_context(e, selector, kernel) {
+        return Err(restore_failed_operation(e, &guard, kernel, error));
+    }
+    Ok(Some(guard))
 }
 
 fn render_restoration(out: &mut String, restoration: &structured::ContextRestoration) {
@@ -8418,6 +9173,97 @@ fn location_coordinate(
             }
         },
     })
+}
+
+/// The part of a caller's clock symbol work may spend, reserving reply headroom once.
+fn symbol_deadline(patience: Duration, spent: Duration) -> Option<Instant> {
+    walk_budget(patience, spent).and_then(|budget| Instant::now().checked_add(budget))
+}
+
+fn require_symbol_deadline(
+    patience: Duration,
+    spent: Duration,
+    what: &str,
+) -> Result<Instant, Failed> {
+    symbol_deadline(patience, spent).ok_or_else(|| {
+        Failed::categorised(
+            structured::ErrorCategory::NotRun,
+            format!(
+                "This operation was not run: it reached the engine without enough of its caller's \
+                 clock left before {what}. Issue it when the session is idle, or raise the \
+                 server's call timeout (WINDBG_MCP_CALL_TIMEOUT_SECS)."
+            ),
+        )
+    })
+}
+
+fn symbol_budget(deadline: Instant) -> Option<u32> {
+    walk_budget_ms(deadline, Instant::now())
+}
+
+fn coordinate_at(
+    e: &DebugEngine,
+    address: u64,
+) -> Result<Option<structured::ImageCoordinate>, String> {
+    let module = e
+        .module_at(address)
+        .map_err(es)?
+        .map(|module| with_pdb_identity(e, &module, structured::ModuleInfo::from(&module)));
+    location_coordinate(Some(address), Ok(module))
+        .map(|(_, coordinate)| coordinate)
+        .map_err(|error| error.message)
+}
+
+fn source_at(
+    e: &DebugEngine,
+    address: u64,
+    deadline: Option<Instant>,
+) -> structured::SourceAttribution {
+    let Some(budget) = deadline.and_then(symbol_budget) else {
+        return structured::SourceAttribution {
+            state: structured::SourceState::Stopped,
+            file: None,
+            line: None,
+            displacement: None,
+            error: None,
+            stopped: Some(structured::WalkHalt::Deadline),
+        };
+    };
+    match e.source_line_bounded(address, budget) {
+        Ok(read) => {
+            let stopped = read.cut_short.map(halt_of);
+            match read.value {
+                Some(source) => structured::SourceAttribution {
+                    state: if stopped.is_some() {
+                        structured::SourceState::Stopped
+                    } else {
+                        structured::SourceState::Resolved
+                    },
+                    file: Some(source.file),
+                    line: Some(source.line),
+                    displacement: Some(triage::offset(source.displacement)),
+                    error: None,
+                    stopped,
+                },
+                None => structured::SourceAttribution {
+                    state: structured::SourceState::Stopped,
+                    file: None,
+                    line: None,
+                    displacement: None,
+                    error: None,
+                    stopped,
+                },
+            }
+        }
+        Err(error) => structured::SourceAttribution {
+            state: structured::SourceState::Unavailable,
+            file: None,
+            line: None,
+            displacement: None,
+            error: Some(error.to_string()),
+            stopped: None,
+        },
+    }
 }
 
 /// Why a bounded dbgscope call stopped, as the typed answers report it: the call's clock or the
@@ -22588,6 +23434,7 @@ mod tests {
             symbol: symbol.map(str::to_string),
             displacement: symbol.map(|_| "0x1c".to_string()),
             attribution_failed: false,
+            source: None,
         }
     }
 
@@ -22799,6 +23646,40 @@ mod tests {
         );
     }
 
+    // ---- W2 symbolic inspection --------------------------------------------
+
+    fn scope_symbol(value: Option<&str>, error: Option<&str>) -> dbgscope::dbgeng::ScopeSymbol {
+        dbgscope::dbgeng::ScopeSymbol {
+            name: "value".to_string(),
+            type_name: Some("unsigned __int64".to_string()),
+            size: Some(8),
+            offset: Some(0x1234),
+            register: None,
+            value: value.map(str::to_string),
+            value_error: error.map(str::to_string),
+            is_argument: false,
+            is_local: true,
+        }
+    }
+
+    #[test]
+    fn scope_values_keep_unavailable_states_apart() {
+        use structured::VariableState;
+
+        let optimized = scope_variable(scope_symbol(Some("<value optimized away>"), None));
+        let unavailable = scope_variable(scope_symbol(Some("<value not available>"), None));
+        let unreadable = scope_variable(scope_symbol(None, Some("memory read failed")));
+        let available = scope_variable(scope_symbol(Some("0n42"), None));
+
+        assert_eq!(optimized.state, VariableState::OptimizedAway);
+        assert_eq!(unavailable.state, VariableState::Unavailable);
+        assert_eq!(unreadable.state, VariableState::Unreadable);
+        assert_eq!(unreadable.error.as_deref(), Some("memory read failed"));
+        assert_eq!(available.state, VariableState::Available);
+        assert_eq!(available.address.as_deref(), Some("0x0000000000001234"));
+        assert!(available.is_local);
+    }
+
     // ---- rendering a disassembly -------------------------------------------
 
     fn instruction(address: &str, rva: Option<&str>, text: &str) -> structured::InstructionInfo {
@@ -22807,6 +23688,7 @@ mod tests {
             module: rva.map(|_| "nt".to_string()),
             rva: rva.map(str::to_string),
             attribution_failed: false,
+            source: None,
             bytes: "48895c2408".to_string(),
             text: text.to_string(),
         }
@@ -22869,6 +23751,21 @@ mod tests {
             text.contains("in `nt`"),
             "the range names its image once: {text}"
         );
+    }
+
+    #[test]
+    fn requested_source_is_rendered_beside_its_instruction() {
+        let mut row = instruction("0xfffff8013c65bca8", Some("0x25bca8"), "nop");
+        row.source = Some(structured::SourceAttribution {
+            state: structured::SourceState::Resolved,
+            file: Some("C:\\src\\driver.c".to_string()),
+            line: Some(42),
+            displacement: Some("0x0".to_string()),
+            error: None,
+            stopped: None,
+        });
+        let text = render_disassembly(&disassembly(vec![row], false));
+        assert!(text.contains("[C:\\src\\driver.c:42]"), "{text}");
     }
 
     /// Running out of code and running out of budget are different answers, and only one of them

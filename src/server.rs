@@ -23,7 +23,7 @@ use crate::engine::{
 use crate::kdconn;
 use crate::proto::{
     EngineOp, HeapBackendFilter, HeapOp, HeapStateFilter, Output, PoolOp, ReachabilityOp,
-    SymbolPathSetting,
+    SymbolPathSetting, SymbolQuery,
 };
 use crate::schema::constraints_of;
 use crate::structured::{self, ErrorCategory, Outcome, TargetCreated};
@@ -1525,6 +1525,10 @@ pub struct DisassembleArgs {
     /// How many instructions to disassemble (default 16, maximum 128).
     #[serde(default)]
     pub count: Option<u32>,
+    /// Resolve PDB source lines for returned instructions. Off by default because it may fetch
+    /// symbols and performs one bounded lookup per instruction.
+    #[serde(default)]
+    pub source: Option<bool>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
     #[serde(default)]
@@ -1981,8 +1985,108 @@ pub struct BacktraceArgs {
     /// before the call returns, and the result reports whether that restoration was confirmed.
     #[serde(default)]
     pub context: Option<structured::ContextSelector>,
+    /// Resolve PDB source lines for returned frames. Off by default because it may fetch symbols
+    /// and performs one bounded lookup per frame.
+    #[serde(default)]
+    pub source: Option<bool>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentLocationArgs {
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluateArgs {
+    /// MASM expression to evaluate as an unsigned 64-bit value.
+    pub expression: String,
+    /// Temporary process/thread/frame selection, restored after evaluation.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SymbolQueryArgs {
+    /// Resolve exactly one qualified or unqualified symbol name.
+    Exact { name: String },
+    /// Resolve the nearest symbol to a MASM address expression.
+    Nearest { address: String },
+    /// Enumerate DbgEng wildcard matches, capped by `limit`.
+    Pattern {
+        pattern: String,
+        #[serde(default)]
+        limit: Option<u32>,
+    },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SymbolsArgs {
+    pub query: SymbolQueryArgs,
+    /// Temporary process/thread/frame selection for a nearest-address expression.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectTypeArgs {
+    /// Loaded module name that owns the PDB type.
+    pub module: String,
+    /// PDB type name.
+    pub name: String,
+    /// Optional MASM address expression for an instance of this type.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// Maximum instance bytes to return (default 4096, 1 to 65536). The full type size is still
+    /// reported when this truncates the read.
+    #[serde(default)]
+    pub max_bytes: Option<u32>,
+    /// Temporary process/thread/frame selection, restored after inspection.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalsArgs {
+    /// Explicit process/thread/frame selection. `frame` is required; zero is the innermost frame.
+    pub context: structured::ContextSelector,
+    /// Maximum argument/local rows (default 128, 1 to 512).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePathArgs {
+    /// Source search path or path element.
+    pub path: String,
+    /// Append this element instead of replacing the current source path.
+    #[serde(default)]
+    pub append: Option<bool>,
+    /// Which session to act on. Omit for the current one.
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -5976,13 +6080,205 @@ impl WindbgServer {
         output_schema = constraints_of::<Outcome<structured::CurrentLocation>>())]
     async fn current_location(
         &self,
-        Parameters(args): Parameters<SessionArgs>,
+        Parameters(args): Parameters<CurrentLocationArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         engine_result_for(
             args.session_id.as_deref(),
-            self.run(args.session_id.as_deref(), EngineOp::CurrentLocation)
-                .await,
+            self.run(
+                args.session_id.as_deref(),
+                EngineOp::CurrentLocation { patience_ms: 0 },
+            )
+            .await,
         )
+    }
+
+    /// Evaluate a numeric MASM expression in a scoped debugger context. The result is always
+    /// 64-bit and carries hexadecimal, unsigned-decimal, and signed-decimal renderings; a symbol
+    /// that cannot resolve is an explicit unavailable state rather than command prose.
+    #[rmcp::tool(
+        annotations(title = "Evaluate MASM expression", read_only_hint = true,
+            open_world_hint = true),
+        output_schema = constraints_of::<Outcome<structured::Evaluation>>()
+    )]
+    async fn evaluate(
+        &self,
+        Parameters(args): Parameters<EvaluateArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.expression.trim().is_empty() || args.expression.contains('\0') {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`expression` must be non-empty and contain no NUL".to_string(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::Evaluate {
+                    expression: args.expression,
+                    context: args.context,
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Resolve one exact symbol, find the nearest symbol to an address, or enumerate a bounded
+    /// wildcard match. Every resolved row carries its loaded-module identity and RVA when it lies
+    /// in an image; lookup failure, interruption, and a genuine empty match are separate states.
+    #[rmcp::tool(
+        annotations(title = "Query symbols", read_only_hint = true, open_world_hint = true),
+        output_schema = constraints_of::<Outcome<structured::SymbolQueryResult>>()
+    )]
+    async fn symbols(
+        &self,
+        Parameters(args): Parameters<SymbolsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let query = match args.query {
+            SymbolQueryArgs::Exact { name } if !name.trim().is_empty() && !name.contains('\0') => {
+                SymbolQuery::Exact { name }
+            }
+            SymbolQueryArgs::Nearest { address }
+                if !address.trim().is_empty() && !address.contains('\0') =>
+            {
+                SymbolQuery::Nearest {
+                    expression: address,
+                }
+            }
+            SymbolQueryArgs::Pattern { pattern, limit }
+                if !pattern.trim().is_empty() && !pattern.contains('\0') =>
+            {
+                SymbolQuery::Pattern {
+                    pattern,
+                    limit: limit.unwrap_or(64).clamp(1, 512),
+                }
+            }
+            _ => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "the symbol name, address, or pattern must be non-empty and contain no NUL"
+                        .to_string(),
+                    args.session_id,
+                );
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::Symbols {
+                    query,
+                    context: args.context,
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Inspect a PDB type layout and optionally read one typed instance. A missing/private-PDB
+    /// failure is distinct from a resolved type with zero fields, and an unreadable instance is
+    /// distinct from a zero-length value.
+    #[rmcp::tool(
+        annotations(title = "Inspect type", read_only_hint = true, open_world_hint = true),
+        output_schema = constraints_of::<Outcome<structured::TypeInspection>>()
+    )]
+    async fn inspect_type(
+        &self,
+        Parameters(args): Parameters<InspectTypeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if [&args.module, &args.name]
+            .into_iter()
+            .any(|value| value.trim().is_empty() || value.contains('\0'))
+            || args
+                .address
+                .as_ref()
+                .is_some_and(|value| value.trim().is_empty() || value.contains('\0'))
+        {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`module`, `name`, and any `address` must be non-empty and contain no NUL"
+                    .to_string(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::InspectType {
+                    module: args.module,
+                    name: args.name,
+                    address: args.address,
+                    max_bytes: args.max_bytes.unwrap_or(4096).clamp(1, 65_536),
+                    context: args.context,
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Read arguments and locals from one explicitly selected stack frame, restoring the original
+    /// process, thread, and frame afterwards. Optimized-away, unavailable, and unreadable values
+    /// remain different states when DbgEng exposes the distinction.
+    #[rmcp::tool(
+        annotations(title = "Read arguments and locals", read_only_hint = true,
+            open_world_hint = true),
+        output_schema = constraints_of::<Outcome<structured::Locals>>()
+    )]
+    async fn locals(
+        &self,
+        Parameters(args): Parameters<LocalsArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.context.frame.is_none() {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`context.frame` is required".to_string(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::Locals {
+                    context: args.context,
+                    limit: args.limit.unwrap_or(128).clamp(1, 512),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Replace or append to the current session's source search path, then read it back. This
+    /// configures where source text may be found; a PDB source-file name alone does not provide
+    /// that text.
+    #[rmcp::tool(
+        annotations(title = "Set source path", read_only_hint = false, destructive_hint = false,
+            idempotent_hint = false, open_world_hint = true),
+        output_schema = constraints_of::<Outcome<structured::SourcePath>>()
+    )]
+    async fn set_source_path(
+        &self,
+        Parameters(args): Parameters<SourcePathArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.path.trim().is_empty() || args.path.contains('\0') {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`path` must be non-empty and contain no NUL".to_string(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::SetSourcePath {
+                    path: args.path,
+                    append: args.append.unwrap_or(false),
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// Read process/kernel virtual memory and return a hex dump.
@@ -6103,6 +6399,8 @@ impl WindbgServer {
                         .unwrap_or(DEFAULT_BACKTRACE_FRAMES)
                         .clamp(1, MAX_BACKTRACE_FRAMES),
                     context: args.context,
+                    source: args.source.unwrap_or(false),
+                    patience_ms: 0,
                 },
             )
             .await;
@@ -6264,6 +6562,8 @@ impl WindbgServer {
                         .count
                         .unwrap_or(DEFAULT_DISASSEMBLE_COUNT)
                         .clamp(1, MAX_DISASSEMBLE_COUNT),
+                    source: args.source.unwrap_or(false),
+                    patience_ms: 0,
                 },
             )
             .await;
@@ -8915,7 +9215,13 @@ mod tests {
         for name in [
             "read_memory",
             "walk_memory",
+            "current_location",
+            "evaluate",
+            "symbols",
+            "inspect_type",
+            "locals",
             "backtrace",
+            "disassemble",
             "modules",
             "decode_ioctl",
         ] {
@@ -8925,6 +9231,9 @@ mod tests {
                 "`{name}` only inspects and should be marked read-only"
             );
         }
+
+        assert_eq!(ann("set_source_path").read_only_hint, Some(false));
+        assert_eq!(ann("set_source_path").destructive_hint, Some(false));
     }
 
     /// Only a tool that structurally cannot reach the network may say so. Everything that
@@ -8980,6 +9289,12 @@ mod tests {
             "end_session",
             "modules",
             "debug_batch",
+            "current_location",
+            "evaluate",
+            "symbols",
+            "inspect_type",
+            "locals",
+            "set_source_path",
             // These two take one to ask *about*, not to be checked against.
             "session_status",
             "server_log",

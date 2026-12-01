@@ -313,6 +313,7 @@ pub fn frame_info(attributed: &AttributedFrame) -> structured::FrameInfo {
         // The third state, which is the one an absent `module` would otherwise swallow. See
         // [`Attribution`] for why it is not the same answer as `NoModule`.
         attribution_failed: matches!(attributed.module, Attribution::Unknown),
+        source: None,
     }
 }
 
