@@ -11181,7 +11181,7 @@ fn hazards_at(
 pub(crate) struct PoolTrace {
     module: String,
     /// Shared with the breakpoint callback, which the engine calls on this thread.
-    recorder: std::rc::Rc<std::cell::RefCell<crate::pooltrace::Recorder>>,
+    recorder: Arc<Mutex<crate::pooltrace::Recorder>>,
     /// Each site's call, located once when armed and reused by every read.
     locations: Vec<structured::CodeLocation>,
 }
@@ -11561,7 +11561,7 @@ fn arm_pool_trace(
         }
     }
 
-    let recorder = std::rc::Rc::new(std::cell::RefCell::new(recorder));
+    let recorder = Arc::new(Mutex::new(recorder));
     if !set.is_empty() {
         if let Some(halt) = arm_halted(e, deadline) {
             return Err(arm_refusal(
@@ -11571,7 +11571,7 @@ fn arm_pool_trace(
                 &undo(&set),
             ));
         }
-        let shared = std::rc::Rc::clone(&recorder);
+        let shared = Arc::clone(&recorder);
         let callback: dbgscope::dbgeng::BreakpointCallback =
             Box::new(move |hit: &dbgscope::dbgeng::BreakpointHit<'_>| {
                 use crate::pooltrace::Phase;
@@ -11590,7 +11590,7 @@ fn arm_pool_trace(
                     .and_then(|breakpoint| breakpoint.command);
                 // Never contended -- reads run on this thread, not inside a wait -- but a trace
                 // that cannot be borrowed has no opinion, rather than a panic in a callback.
-                let Ok(mut recorder) = shared.try_borrow_mut() else {
+                let Ok(mut recorder) = shared.try_lock() else {
                     return BreakpointAction::Default;
                 };
                 let Some(phase) = recorder.phase_of(id, command.as_deref()) else {
@@ -11632,11 +11632,11 @@ fn arm_pool_trace(
         }
     }
 
+    let recorder_state = recorder.lock().unwrap_or_else(|e| e.into_inner());
     let report = structured::PoolTraceArmed {
         module: module.to_string(),
         base: structured::addr(base),
-        sites: recorder
-            .borrow()
+        sites: recorder_state
             .sites()
             .iter()
             .zip(&locations)
@@ -11646,12 +11646,13 @@ fn arm_pool_trace(
                 returns: site.returns_to.is_some(),
             })
             .collect(),
-        limit: recorder.borrow().limit(),
+        limit: recorder_state.limit(),
         replaced,
         unread_bytes,
         unarmed_call_sites,
         imports_named_from: scan.imports_named_from.clone(),
     };
+    drop(recorder_state);
     if !set.is_empty() {
         *slot = Some(PoolTrace {
             module: module.to_string(),
@@ -11672,7 +11673,12 @@ fn arm_pool_trace(
 /// breakpoint would stop the next run as nobody's.
 fn disarm_pool_trace(e: &DebugEngine, trace: &PoolTrace) -> Result<(), Failed> {
     let module = &trace.module;
-    let marker = trace.recorder.borrow().marker().to_string();
+    let marker = trace
+        .recorder
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .marker()
+        .to_string();
     let held = e.breakpoints().map_err(|why| {
         Failed::from(format!(
             "the session's breakpoints could not be listed ({why}), so the pool trace on \
@@ -11714,7 +11720,7 @@ fn read_pool_trace(
     };
     let held = e.breakpoints().map_err(failed)?;
     let report = {
-        let recorder = trace.recorder.borrow();
+        let recorder = trace.recorder.lock().unwrap_or_else(|e| e.into_inner());
         // Set by the trace and no longer held with its marker: removed, or replaced by somebody
         // else's breakpoint that the engine gave the same id.
         let missing_breakpoints = recorder
@@ -11919,7 +11925,7 @@ pub(crate) struct SkCallTrace {
     nt_base: u64,
     nt_end: u64,
     /// Shared only with the engine's breakpoint callback, which runs on this same thread.
-    recorder: std::rc::Rc<std::cell::RefCell<crate::skcall::Recorder>>,
+    recorder: Arc<Mutex<crate::skcall::Recorder>>,
 }
 
 #[derive(Clone, Copy)]
@@ -12156,9 +12162,9 @@ fn arm_sk_call_trace(
 
     let mut recorder = crate::skcall::Recorder::new(limit, marker);
     recorder.arm(id);
-    let recorder = std::rc::Rc::new(std::cell::RefCell::new(recorder));
+    let recorder = Arc::new(Mutex::new(recorder));
     let started = Instant::now();
-    let shared = std::rc::Rc::clone(&recorder);
+    let shared = Arc::clone(&recorder);
     let callback: dbgscope::dbgeng::BreakpointCallback = Box::new(move |hit| {
         use dbgscope::dbgeng::BreakpointAction;
 
@@ -12171,7 +12177,7 @@ fn arm_sk_call_trace(
             .ok()
             .and_then(|held| held.into_iter().find(|breakpoint| breakpoint.id == id))
             .and_then(|breakpoint| breakpoint.command);
-        let Ok(mut recorder) = shared.try_borrow_mut() else {
+        let Ok(mut recorder) = shared.try_lock() else {
             return BreakpointAction::Default;
         };
         if !recorder.owns(id, command.as_deref()) {
@@ -12331,7 +12337,12 @@ fn sk_call_process_layout(e: &DebugEngine, nt_base: u64) -> Result<SkCallProcess
 }
 
 fn disarm_sk_call_trace(e: &DebugEngine, trace: &SkCallTrace) -> Result<(), Failed> {
-    let marker = trace.recorder.borrow().marker().to_string();
+    let marker = trace
+        .recorder
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .marker()
+        .to_string();
     let held = e.breakpoints().map_err(|why| {
         Failed::from(format!(
             "the session's breakpoints could not be listed ({why}), so Secure Kernel call trace \
@@ -12373,7 +12384,11 @@ fn sk_call_armed_report(trace: &SkCallTrace, replaced: bool) -> structured::SkCa
         machine: trace.machine.clone(),
         source_vtl: trace.source_vtl,
         argument_block_bytes: crate::skcall::ARGUMENT_BLOCK_BYTES,
-        limit: trace.recorder.borrow().limit(),
+        limit: trace
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .limit(),
         replaced,
         identity_gaps: sk_call_identity_gaps(),
     }
@@ -12392,7 +12407,7 @@ fn read_sk_call_trace(
     };
     let held = e.breakpoints().map_err(failed)?;
     let report = {
-        let recorder = trace.recorder.borrow();
+        let recorder = trace.recorder.lock().unwrap_or_else(|e| e.into_inner());
         let missing_breakpoint = recorder.breakpoint().is_none_or(|id| {
             !held.iter().any(|breakpoint| {
                 breakpoint.id == id && breakpoint.command.as_deref() == Some(recorder.marker())
@@ -12613,7 +12628,7 @@ pub(crate) struct HvTransitionTrace {
     call_guard: String,
     return_guard: String,
     machine: String,
-    recorder: std::rc::Rc<std::cell::RefCell<crate::hvtransition::Recorder>>,
+    recorder: Arc<Mutex<crate::hvtransition::Recorder>>,
 }
 
 static HV_TRANSITION_TRACE_GENERATION: std::sync::atomic::AtomicU64 =
@@ -12907,8 +12922,8 @@ fn arm_hv_transition_trace(
 
     let mut recorder = crate::hvtransition::Recorder::new(limit, marker);
     recorder.arm(call_id, return_id);
-    let recorder = std::rc::Rc::new(std::cell::RefCell::new(recorder));
-    let shared = std::rc::Rc::clone(&recorder);
+    let recorder = Arc::new(Mutex::new(recorder));
+    let shared = Arc::clone(&recorder);
     let started = Instant::now();
     let callback: dbgscope::dbgeng::BreakpointCallback = Box::new(move |hit| {
         use dbgscope::dbgeng::BreakpointAction;
@@ -12922,7 +12937,7 @@ fn arm_hv_transition_trace(
             .ok()
             .and_then(|held| held.into_iter().find(|breakpoint| breakpoint.id == id))
             .and_then(|breakpoint| breakpoint.command);
-        let Ok(mut recorder) = shared.try_borrow_mut() else {
+        let Ok(mut recorder) = shared.try_lock() else {
             return BreakpointAction::Default;
         };
         let Some(kind) = recorder.owns(id, command.as_deref()) else {
@@ -13174,7 +13189,12 @@ fn hv_vmcs_for_vtl(
 }
 
 fn disarm_hv_transition_trace(e: &DebugEngine, trace: &HvTransitionTrace) -> Result<(), Failed> {
-    let marker = trace.recorder.borrow().marker().to_string();
+    let marker = trace
+        .recorder
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .marker()
+        .to_string();
     let held = e.breakpoints().map_err(|why| {
         Failed::from(format!(
             "the session's breakpoints could not be listed ({why}), so hypervisor transition \
@@ -13221,7 +13241,11 @@ fn hv_transition_armed_report(
         return_guard: trace.return_guard.clone(),
         machine: trace.machine.clone(),
         software_breakpoints: 2,
-        limit: trace.recorder.borrow().limit(),
+        limit: trace
+            .recorder
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .limit(),
         replaced,
         guest_rip_field: format!("{:#x}", crate::hvtransition::GUEST_RIP_FIELD),
         guest_cr3_field: format!("{:#x}", crate::hvtransition::GUEST_CR3_FIELD),
@@ -13242,7 +13266,7 @@ fn read_hv_transition_trace(
     };
     let held = e.breakpoints().map_err(failed)?;
     let report = {
-        let recorder = trace.recorder.borrow();
+        let recorder = trace.recorder.lock().unwrap_or_else(|e| e.into_inner());
         let missing_breakpoints = recorder
             .breakpoints()
             .into_iter()

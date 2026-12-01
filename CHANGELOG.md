@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The dbgscope pin follows the dependency update that contains the scoped process/thread APIs,**
+  rather than the pre-rebase commit from its merged feature branch. That update also moves
+  dbgscope's coordinated `windows` / `windows-core` pair to 0.101.0. The newer COM implementation
+  contract requires breakpoint callback state to be `Send + Sync`, so the pool, Secure Kernel call
+  and hypervisor transition recorders now use `Arc<Mutex<_>>`; they remain read and mutated only on
+  the worker's engine thread.
 - **A TTD replay that is broken in is put back where its run started, and the stop says so**
   (`FOLLOWUPS.md` item 125). TTD does not leave an interrupted replay where it had got to: it
   prints "the current position is approximately how far we had gone" and then, measured on ARM64
