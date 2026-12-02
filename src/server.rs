@@ -676,13 +676,17 @@ fn decode_pattern_hex(encoded: &str) -> Result<Vec<u8>, String> {
             "a byte pattern must contain a non-empty even number of hexadecimal digits".into(),
         );
     }
+    if !encoded.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("a byte pattern must contain only ASCII hexadecimal digits".into());
+    }
     encoded
         .as_bytes()
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| {
-            let text = std::str::from_utf8(pair).expect("hexadecimal input is ASCII");
+            let text = std::str::from_utf8(pair)
+                .map_err(|_| "a byte pattern must contain only ASCII hexadecimal digits")?;
             u8::from_str_radix(text, 16)
                 .map_err(|_| format!("invalid hexadecimal byte `{text}` in pattern"))
         })
@@ -11580,6 +11584,7 @@ mod tests {
         ));
 
         assert!(memory_pattern(MemorySearchPatternArg::Bytes { hex: "0".into() }).is_err());
+        assert!(memory_pattern(MemorySearchPatternArg::Bytes { hex: "a€".into() }).is_err());
         assert!(
             memory_pattern(MemorySearchPatternArg::Ascii {
                 text: "café".into()
