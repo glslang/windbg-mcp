@@ -1467,6 +1467,188 @@ pub struct ThreadList {
     pub restoration: ContextRestoration,
 }
 
+// ---- hang and deadlock triage --------------------------------------------
+
+/// How completely one independent part of [`HangTriage`] answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HangSectionStatus {
+    Ok,
+    Partial,
+    Unavailable,
+    Error,
+    /// A prerequisite section failed, so this one was deliberately not attempted.
+    NotStarted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangProcessSection {
+    pub status: HangSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub processes: Vec<ProcessIdentity>,
+    pub total: usize,
+    pub truncated: bool,
+    /// The user-mode process whose threads the other sections describe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected: Option<ProcessIdentity>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangThreadSection {
+    pub status: HangSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub threads: Vec<ThreadIdentity>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+/// One bounded stack in a hang survey. An error costs this thread, not the other stacks.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangThreadStack {
+    pub engine_id: u32,
+    pub system_id: u32,
+    pub frames: Vec<FrameInfo>,
+    pub frames_truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangStackSection {
+    pub status: HangSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub stacks: Vec<HangThreadStack>,
+}
+
+/// Target-recorded CPU accounting for one thread.
+///
+/// These are cumulative durations, not a utilization sample. Comparing rows favors older threads
+/// as well as busier ones; a caller needs two surveys and an interval before calling one "hot".
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangThreadCpu {
+    pub engine_id: u32,
+    pub system_id: u32,
+    pub create_time_100ns: u64,
+    pub exit_time_100ns: u64,
+    pub kernel_time_100ns: u64,
+    pub user_time_100ns: u64,
+    pub total_time_100ns: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangCpuSection {
+    pub status: HangSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Always `cumulative_thread_time_100ns` in v1. Named on the wire so it cannot be mistaken for
+    /// a sampled percentage or rate.
+    pub signal: String,
+    pub threads: Vec<HangThreadCpu>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<HangThreadIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangThreadIssue {
+    pub engine_id: u32,
+    pub system_id: u32,
+    pub error: String,
+}
+
+/// One node returned by Windows Wait Chain Traversal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WaitChainNode {
+    Thread {
+        process_id: u32,
+        thread_id: u32,
+        status: String,
+        status_code: i32,
+        wait_time_ms: u32,
+        context_switches: u32,
+    },
+    Object {
+        object_type: String,
+        object_type_code: i32,
+        status: String,
+        status_code: i32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        alertable: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadWaitChain {
+    pub thread_id: u32,
+    /// The queried thread node's WCT status (`running`, `blocked`, ...), when one was returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// The first wait object's type, when the thread is waiting on a supported object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
+    pub nodes: Vec<WaitChainNode>,
+    /// WCT's own cycle signal. [`HangWaitSection::deadlock_detected`] is stricter: the returned
+    /// nodes must also close into concrete owner edges.
+    pub cycle_reported: bool,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// One concrete wait-for edge: `waiter_thread_id` is blocked on `object`, owned by
+/// `owner_thread_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WaitEdge {
+    pub waiter_process_id: u32,
+    pub waiter_thread_id: u32,
+    pub owner_process_id: u32,
+    pub owner_thread_id: u32,
+    pub object_type: String,
+    pub object_type_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WaitCycle {
+    /// The closed order, so the first thread is repeated at the end.
+    pub thread_ids: Vec<u32>,
+    pub edges: Vec<WaitEdge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangWaitSection {
+    pub status: HangSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// `windows_wct_in_process` when queried. Empty when this target cannot safely be joined to
+    /// the host OS (a dump, trace, remote process, or kernel target).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub chains: Vec<ThreadWaitChain>,
+    pub edges: Vec<WaitEdge>,
+    pub cycles: Vec<WaitCycle>,
+    /// True only for a WCT-reported chain whose returned thread/object nodes close into a concrete
+    /// wait-for cycle. A blocked chain or an incomplete owner is never promoted to a deadlock.
+    pub deadlock_detected: bool,
+}
+
+/// A bounded, sectioned hang survey. No overall status is derived: stacks, CPU accounting and
+/// wait ownership come from independent sources and each preserves its own coverage.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HangTriage {
+    pub processes: HangProcessSection,
+    pub threads: HangThreadSection,
+    pub stacks: HangStackSection,
+    pub cpu: HangCpuSection,
+    pub waits: HangWaitSection,
+    pub restoration: ContextRestoration,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSet {
     pub registers: Vec<RegisterInfo>,
