@@ -5,11 +5,38 @@ ordered delivery gates. It is a roadmap, not a claim that every proposed public
 tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
-Implementation status, 2026-12-02: **W3 v1 is complete.** dbgscope revision
-`e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` adds typed thread-basic timing
-information with validity bits preserved as optional fields; this repository pins
-that exact revision. `hang_triage` takes one bounded process/thread snapshot with
-per-thread stacks, target-recorded cumulative CPU time, and Windows Wait Chain
+Implementation status, 2026-12-02: **W4 v1 is complete.** dbgscope revision
+`182a26ef4db133f6d6fd6f048b60bb36fb12b1c9` adds typed virtual-region and
+handle-data primitives; this repository pins that exact revision. `virtual_memory`
+queries one address or lists bounded regions with continuation, raw and decoded
+state/protection/type, allocation identity and available image attribution.
+`search_memory` accepts exact bytes, integers, target-width pointers, ASCII, UTF-8
+and UTF-16, scans a bounded range page by page, and preserves free, reserved and
+unreadable holes without matching across them. `handles` joins a host handle
+snapshot only to the exact stopped live-local PID, then asks DbgEng for each row's
+type/name/basic data; recorded targets may inspect only an explicit handle.
+
+The W4 native acceptance builds both ARM64 and x64 MSVC fixtures on the Parallels
+Windows ARM64 guest. Each exposes one three-page private allocation with
+read/write, no-access and read/write pages. The typed listing and single-address
+query agree with an independent Win32 `VirtualQuery` snapshot on raw state,
+protection and type, while the raw `!address` comparison runs when WinDbg's
+extension pack is installed (the inbox engine on this guest has no `ext.dll`). An
+ASCII sentinel on both readable sides produces exactly two matches and one
+page-sized unreadable hole. The handle fixture resolves a named event, keeps an
+unnamed event distinct, reports host-verified rows whose DbgEng basic read fails as
+names `unreadable`, and keeps those separate from an explicit invalid handle.
+All 1,688 native unit tests pass; the protocol/debugger smoke run passes 192 tests
+with 29 explicitly gated tests ignored. The focused W4 test passes for both fixture
+architectures. dbgscope passes 476 native tests with 13 live-only tests ignored and
+all four doctests. The full surface is 99 tools, 163,511 model-visible bytes and a
+494,886-byte payload.
+
+**W3 v1 remains complete in the current pin.** Its original dbgscope revision
+`e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` added typed thread-basic timing
+information with validity bits preserved as optional fields. `hang_triage` takes
+one bounded process/thread snapshot with per-thread stacks, target-recorded
+cumulative CPU time, and Windows Wait Chain
 Traversal evidence for a live local user process. Every source has an independent
 status. Dumps, traces, remote processes and kernels decline the host wait join;
 kernel v1 still returns bounded processor stacks. A deadlock verdict requires both
@@ -46,11 +73,11 @@ exact and wildcard symbols, structure layout and known instance bytes, a non-top
 frame's local, and source on its frame and instructions while preserving the
 original context. The same source built without a PDB retained its native stack,
 module+RVA coordinates and numeric disassembly, while symbols, types, locals and
-source each reported unavailable. All 1,675 native unit tests pass; the focused
-native acceptance, output-schema coverage, per-client surface, golden wire surface,
-documented surface and token-budget checks pass. W3 moves the full surface to 96
-tools, 155,755 model-visible bytes and 474,003 payload bytes without raising W2's
-158,000/475,000 ceilings. W4 is the next delivery gate.
+source each reported unavailable. At that gate all 1,675 native unit tests passed;
+the focused native acceptance, output-schema coverage, per-client surface, golden
+wire surface, documented surface and token-budget checks pass. W3 moved the full
+surface to 96 tools, 155,755 model-visible bytes and 474,003 payload bytes without raising W2's
+158,000/475,000 ceilings. The W4 figures above supersede those historical counts.
 
 W1 completed on 2026-11-30. The dependency audit first
 found process inventory but no typed thread pairing or current engine-thread ID;
@@ -394,6 +421,14 @@ Fill the gap between raw byte reads and allocator-specific tools.
 reading on x64 and ARM64; find known data on both sides of an unreadable hole;
 resolve a known file/event handle; and distinguish an unnamed object, an unreadable
 name and an invalid handle.
+
+**Completed 2026-12-02:** `virtual_memory_search_and_handles_keep_holes_and_name_states`
+passes against native ARM64 and emulated x64 fixtures on the Parallels ARM64 guest.
+The guest has inbox DbgEng but no WinDbg extension pack, so raw `!address` is tried
+and its missing `ext.dll` is recorded; the authoritative independent comparison is
+the fixture's Win32 `VirtualQuery` snapshot. All three raw region words agree, the
+search crosses the no-access page without matching through it, and the handle rows
+separate present, absent, unreadable and invalid evidence as required.
 
 ### W5 — Verified writes, breakpoint state and event filters
 

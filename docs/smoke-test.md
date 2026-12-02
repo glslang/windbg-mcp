@@ -42,7 +42,7 @@ clock says *some* tier had work to do; which one is a `RAN:`/`SKIPPED` line, not
 | Tier | Gate | Needs | Catches |
 | --- | --- | --- | --- |
 | **Protocol** | always | no debugger, no target, and no network off this machine — it does bind a loopback port for the listener | transport, revision negotiation, tool-surface drift, and the listener's lease up to the point a session is opened |
-| **Debugger** | `WINDBG_MCP_SMOKE_DUMP=1` | `dbgeng.dll`, the checked-in sample dumps, and live user-mode fixtures — stock commands plus native C programs the harness compiles with the host MSVC toolchains; an architecture-specific fixture stands down when its compiler is absent | `dbgscope` / DbgEng regressions, typed context and symbolic inspection, live hang/deadlock evidence, a lease expiry releasing a real engine worker, execution synchronously and asynchronously, teardown behavior, and — over a seeded randomised sequence — that a session is always in one of its three states and never half-answering |
+| **Debugger** | `WINDBG_MCP_SMOKE_DUMP=1` | `dbgeng.dll`, the checked-in sample dumps, and live user-mode fixtures — stock commands plus native C programs the harness compiles with the host MSVC toolchains; an architecture-specific fixture stands down when its compiler is absent | `dbgscope` / DbgEng regressions, typed context and symbolic inspection, generic virtual memory/search/handle inspection, live hang/deadlock evidence, a lease expiry releasing a real engine worker, execution synchronously and asynchronously, teardown behavior, and — over a seeded randomised sequence — that a session is always in one of its three states and never half-answering |
 | **Bounded command** | `--ignored` | `dbgeng.dll`, the sample dump, ~1 minute | the watchdog wiring, which now spans two processes |
 | **Live kernel** | `--ignored` + `WINDBG_MCP_SMOKE_KERNEL` | a live kernel target you can freeze — KDNET, or serial | that a kernel attach *lands*, coexists, and is let go — by `end_session` and by a disconnect; and that a `debug_batch` which patches a byte of the running kernel puts it back |
 | **Live hypervisor** | `--ignored` + `WINDBG_MCP_SMOKE_HYPERVISOR_PROFILE`; two more variables below | a disposable Microsoft hypervisor target, reached by its own configured profile | separate detach-only tests for default and experimental announcement attach; broader identity, inspection, step, and breakpoint-management test; [runbook, independent health checks, and limits](hypervisor-debugging.md#validation) |
@@ -72,6 +72,18 @@ claim. The deadlocked process is also dumped and reopened: stacks remain useful 
 section is explicitly unavailable because recorded TIDs are never joined to this host.
 `kernel_hang_triage_keeps_stacks_and_declines_host_wait_chains` repeats the independent-section
 contract against the checked-in kernel dump. Both are in the ordinary debugger tier.
+
+W4's `virtual_memory_search_and_handles_keep_holes_and_name_states` fixture builds ARM64 and x64
+programs on an ARM64 host (native and emulated respectively). Each publishes one three-page
+read/write–no-access–read/write allocation and the raw `VirtualQuery` facts for every page. The
+typed listing and single-address query must agree with that independent snapshot; when WinDbg's
+extension pack is present, raw `!address` must agree too. The guest used for local acceptance has
+only inbox `dbgeng.dll`, so the test records the expected `ext.dll` absence rather than pretending
+the raw check ran. The search must find the same sentinel on both readable sides and retain the
+middle page as an unreadable hole. Known file/event/pipe handles exercise type resolution, a named
+event and an unnamed event; host-verified handles that DbgEng refuses exercise `unreadable`, while
+an explicit closed value exercises invalid-handle evidence. The same test passes for both fixture
+architectures in one debugger-tier run.
 
 **The ARM64 entry names an image, not the moving label**, and that is what `FOLLOWUPS.md` item 32
 was about. `windows-11-arm` names whatever ARM64 image GitHub currently ships, and between
