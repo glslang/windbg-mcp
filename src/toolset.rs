@@ -1,4 +1,4 @@
-//! Which of this server's ninety-nine tools a run advertises.
+//! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
 //! 163,500 bytes — roughly 41k tokens (measured 2026-12-02; every figure here moves with any edit
@@ -23,11 +23,11 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         20   37,307  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         21   37,307  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         10   14,380  opening a target, ending it, and watching this server
-//!   exec            10   15,087  breakpoints and execution control
+//!   exec            14   15,087  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
 //!   ttd              9    7,090  recording, indexing and querying a Time Travel trace
@@ -39,7 +39,7 @@
 //! ```
 //!
 //! Those bytes are a measurement of **2026-12-02** and move with any edit to a description — the
-//! whole surface they are shares of is 99 tools, which is what the rows above sum to.
+//! whole surface they are shares of is 104 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
@@ -64,7 +64,7 @@
 //!
 //! A listener names its clients already ([`crate::client`]), and they do not have one budget
 //! between them: the arrangement this exists for is a local model that can hold thirty tools
-//! and a hosted client that can hold ninety-nine, pointed at the same Windows box and the same debug
+//! and a hosted client that can hold the full surface, pointed at the same Windows box and the same debug
 //! sessions and told apart by their bearer tokens. So a client may be configured with a spec of
 //! its own — `WINDBG_MCP_TOOLS_<NAME>`, or a `tools` field in the credential file — and is served
 //! that instead of the run's. The run's `--tools` is the **default**, not a ceiling: a client's
@@ -135,6 +135,7 @@ const GROUPS: &[Group] = &[
             "backtrace",
             "disassemble",
             "read_memory",
+            "event_filters",
             "modules",
             "processes",
             "threads",
@@ -157,8 +158,12 @@ const GROUPS: &[Group] = &[
             "step_into",
             "run_to_address",
             "set_breakpoint",
+            "set_breakpoint_enabled",
             "breakpoints",
             "clear_breakpoints",
+            "write_register",
+            "write_memory",
+            "set_event_filter",
             "continue_async",
             "wait_for_stop",
             "break_in",
@@ -651,7 +656,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "13 of 99 tools (session, crash)");
+        assert_eq!(set.summary(), "13 of 104 tools (session, crash)");
     }
 
     #[test]
@@ -662,7 +667,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "12 of 99 tools (session, backtrace, registers)"
+            "12 of 104 tools (session, backtrace, registers)"
         );
     }
 
@@ -774,7 +779,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("13 of 99 tools (session, crash)"), "{said}");
+            assert!(said.contains("13 of 104 tools (session, crash)"), "{said}");
         }
     }
 

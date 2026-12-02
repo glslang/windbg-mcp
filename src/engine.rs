@@ -829,6 +829,20 @@ struct Settled {
 /// refuses the latter explicitly because WinDbg owns its stop/run lifecycle. `PreserveKernel` is
 /// reader-side control and never reaches a capture.
 fn refuse_op_on_kind(kind: SessionKind, op: &EngineOp) -> Option<String> {
+    if matches!(
+        op,
+        EngineOp::WriteMemory { .. } | EngineOp::WriteRegister { .. }
+    ) && matches!(
+        kind,
+        SessionKind::Dump | SessionKind::Trace | SessionKind::KernelLocal
+    ) {
+        return Some(format!(
+            "{} is not a live target with persistent writable execution state. This tool does \
+             not patch dump/trace files or pretend a replay/local-kernel view is a durable target \
+             mutation; use a live launched, attached, or remote-kernel session.",
+            kind.label()
+        ));
+    }
     if kind == SessionKind::SecureKernelKd && matches!(op, EngineOp::Interrupt { .. }) {
         return Some(
             "WinDbg owns this session's stop/run lifecycle. An MCP interrupt could turn its \
@@ -6609,6 +6623,53 @@ mod tests {
                 assert!(
                     refuse_op_on_kind(kind, &op).is_none(),
                     "{op:?} must reach every kind of session"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_writes_are_refused_where_no_live_state_can_be_persisted() {
+        let writes = [
+            EngineOp::WriteMemory {
+                coordinate: None,
+                address: "0x1000".into(),
+                data: vec![0x90],
+                expected: Some(vec![0xcc]),
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::WriteRegister {
+                name: "rax".into(),
+                value: 1,
+                expected: Some(0),
+                context: None,
+            },
+        ];
+        for kind in [
+            SessionKind::Dump,
+            SessionKind::Trace,
+            SessionKind::KernelLocal,
+        ] {
+            for op in &writes {
+                let refused = refuse_op_on_kind(kind, op)
+                    .unwrap_or_else(|| panic!("{kind:?} accepted {op:?}"));
+                assert!(refused.contains("not a live target"), "{refused}");
+                assert!(
+                    refused.contains("does not patch dump/trace files"),
+                    "{refused}"
+                );
+            }
+        }
+        for kind in [
+            SessionKind::Process,
+            SessionKind::Launch,
+            SessionKind::Kernel,
+        ] {
+            for op in &writes {
+                assert!(
+                    refuse_op_on_kind(kind, op).is_none(),
+                    "{kind:?} refused {op:?}"
                 );
             }
         }

@@ -421,6 +421,141 @@ pub struct MemoryRead {
     pub data: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteVerification {
+    Confirmed,
+    Mismatch,
+    Unavailable,
+}
+
+/// One virtual-memory mutation, including the evidence read on both sides of it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryWrite {
+    pub address: String,
+    pub previous: String,
+    pub requested: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
+    /// The count DbgEng reported writing. It may be shorter than `requested` even when the engine
+    /// call itself succeeded.
+    pub reported_written: u32,
+    pub verification: WriteVerification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_stopped: Option<WalkHalt>,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+/// One full integer-register mutation and its immediate readback.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RegisterWrite {
+    pub name: String,
+    pub previous: String,
+    pub requested: String,
+    pub observed: String,
+    pub verified: bool,
+    pub context: ContextIdentity,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EventFilterKind {
+    SpecificEvent,
+    SpecificException,
+    ArbitraryException,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EventFilterExecution {
+    Break,
+    SecondChanceBreak,
+    Output,
+    Ignore,
+    Remove,
+    Other { code: u32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum EventFilterContinuation {
+    Handled,
+    NotHandled,
+    Other { code: u32 },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EventFilterInfo {
+    pub index: u32,
+    #[serde(flatten)]
+    pub kind: EventFilterKind,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception_code: Option<String>,
+    pub execution: EventFilterExecution,
+    pub continuation: EventFilterContinuation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second_command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub argument: Option<String>,
+}
+
+impl From<&dbgscope::dbgeng::EventFilter> for EventFilterInfo {
+    fn from(filter: &dbgscope::dbgeng::EventFilter) -> Self {
+        use dbgscope::dbgeng::{
+            EventFilterContinuation as Continuation, EventFilterExecution as Execution,
+            EventFilterKind as Kind,
+        };
+        Self {
+            index: filter.index,
+            kind: match filter.kind {
+                Kind::SpecificEvent => EventFilterKind::SpecificEvent,
+                Kind::SpecificException => EventFilterKind::SpecificException,
+                Kind::ArbitraryException => EventFilterKind::ArbitraryException,
+            },
+            name: filter.name.clone(),
+            exception_code: filter.exception_code.map(|code| format!("{code:#010x}")),
+            execution: match filter.execution {
+                Execution::Break => EventFilterExecution::Break,
+                Execution::SecondChanceBreak => EventFilterExecution::SecondChanceBreak,
+                Execution::Output => EventFilterExecution::Output,
+                Execution::Ignore => EventFilterExecution::Ignore,
+                Execution::Remove => EventFilterExecution::Remove,
+                Execution::Unknown(code) => EventFilterExecution::Other { code },
+            },
+            continuation: match filter.continuation {
+                Continuation::Handled => EventFilterContinuation::Handled,
+                Continuation::NotHandled => EventFilterContinuation::NotHandled,
+                Continuation::Unknown(code) => EventFilterContinuation::Other { code },
+            },
+            command: filter.command.clone(),
+            second_command: filter.second_command.clone(),
+            argument: filter.argument.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EventFilterList {
+    pub filters: Vec<EventFilterInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EventFilterChange {
+    /// The filter after mutation. Absent only when an arbitrary exception filter was removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<EventFilterInfo>,
+    pub removed: bool,
+}
+
 /// A tool's typed answer: the payload, or why there is none.
 ///
 /// Internally tagged on `status`, so both branches are objects of the same schema and a client
@@ -2327,6 +2462,20 @@ pub enum BreakpointKind {
 pub struct BreakpointList {
     /// The session's breakpoints, in the engine's own order.
     pub breakpoints: Vec<BreakpointInfo>,
+}
+
+/// What enabling or disabling one breakpoint left in the engine.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct BreakpointStateChange {
+    pub id: u32,
+    pub requested_enabled: bool,
+    /// The requested breakpoint as read back, or absent if the post-mutation inventory failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub breakpoint: Option<BreakpointInfo>,
+    /// The whole post-mutation inventory, or absent if it could not be read.
+    pub breakpoints: Option<Vec<BreakpointInfo>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
 }
 
 /// What a `clear_breakpoints` removed, and what the session is left holding.

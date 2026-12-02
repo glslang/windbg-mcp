@@ -234,6 +234,10 @@ fn load_completed(outcome: WaitOutcome, target: &str) -> Result<(), String> {
 /// which renders as some 65,000 lines of hex — while leaving no plausible caller short.
 const MAX_READ_BYTES: usize = 1024 * 1024;
 
+/// Kept in step with the supervisor's typed-write bound as defence in depth across the worker
+/// protocol. One page is one uninterruptible `WriteVirtual` at most.
+const MAX_WRITE_BYTES: usize = 4096;
+
 /// How much of the caller's remaining patience the watchdog keeps for itself: it Ctrl+Breaks the
 /// engine this long before the caller's wait expires, so the interrupt has time to land, `Execute`
 /// has time to unwind, and this worker is free again before the tool call reports its timeout.
@@ -4132,6 +4136,12 @@ fn execute(
             limit as usize,
         ),
         EngineOp::Registers { all } => registers(e, all),
+        EngineOp::WriteRegister {
+            name,
+            value,
+            expected,
+            context,
+        } => write_register(e, &name, value, expected, context),
         EngineOp::Modules {
             filter,
             limit,
@@ -4222,7 +4232,14 @@ fn execute(
             )
         }
         EngineOp::Breakpoints => breakpoints(e),
+        EngineOp::SetBreakpointEnabled { id, enabled } => set_breakpoint_enabled(e, id, enabled),
         EngineOp::ClearBreakpoints { ids } => clear_breakpoints(e, ids),
+        EngineOp::EventFilters => event_filters(e),
+        EngineOp::SetEventFilter {
+            selector,
+            execution,
+            continuation,
+        } => set_event_filter(e, selector, execution, continuation),
         EngineOp::IrpStack { irp, patience_ms } => {
             // The caller's own expression wins outright: they may have an IRP from a queue, a
             // completion routine or a crash dump, none of which is the one in a register.
@@ -4264,6 +4281,22 @@ fn execute(
                 .map(|(output, _)| output)
                 .map_err(Failed::from)
         }
+        EngineOp::WriteMemory {
+            address,
+            data,
+            expected,
+            coordinate,
+            context,
+            patience_ms,
+        } => write_memory(
+            e,
+            coordinate.as_deref(),
+            &address,
+            &data,
+            expected.as_deref(),
+            context,
+            watchdog_budget_ms(Duration::from_millis(u64::from(patience_ms)), spent()),
+        ),
         // The caller's own deadline, on the same arithmetic as a pool walk's and for the same
         // reason — with one difference that makes it matter more here. A pool walk is bounded by
         // dbgscope *as well*; this one has no command behind it, so between-node checking is the
@@ -5529,6 +5562,151 @@ fn registers(e: &DebugEngine, all: bool) -> Result<Output, Failed> {
             all_registers: all,
         },
     ))
+}
+
+fn canonical_writable_register(
+    instruction_set: dbgscope::dbgeng::InstructionSet,
+    name: &str,
+) -> bool {
+    use dbgscope::dbgeng::InstructionSet;
+    match instruction_set {
+        InstructionSet::Amd64 => matches!(
+            name,
+            "rax"
+                | "rbx"
+                | "rcx"
+                | "rdx"
+                | "rsi"
+                | "rdi"
+                | "rbp"
+                | "rsp"
+                | "r8"
+                | "r9"
+                | "r10"
+                | "r11"
+                | "r12"
+                | "r13"
+                | "r14"
+                | "r15"
+                | "rip"
+                | "efl"
+        ),
+        InstructionSet::X86 => matches!(
+            name,
+            "eax" | "ebx" | "ecx" | "edx" | "esi" | "edi" | "ebp" | "esp" | "eip" | "efl"
+        ),
+        InstructionSet::Arm64 => {
+            matches!(name, "sp" | "pc" | "cpsr")
+                || name
+                    .strip_prefix('x')
+                    .and_then(|digits| {
+                        digits
+                            .parse::<u8>()
+                            .ok()
+                            .filter(|number| *number <= 30 && number.to_string() == digits)
+                    })
+                    .is_some()
+        }
+        InstructionSet::Other(_) => false,
+    }
+}
+
+fn write_register(
+    e: &DebugEngine,
+    name: &str,
+    requested: u64,
+    expected: Option<u64>,
+    selector: Option<structured::ContextSelector>,
+) -> Result<Output, Failed> {
+    if e.is_running().map_err(failed)? {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::TargetRunning,
+            "target is running; stop it before changing a register",
+        ));
+    }
+    let instruction_set = e.instruction_set();
+    if !canonical_writable_register(instruction_set, name) {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!(
+                "`{name}` is not a full writable register in the {instruction_set:?} namespace; \
+                 subregisters and aliases are refused"
+            ),
+        ));
+    }
+    if selector
+        .as_ref()
+        .is_some_and(|context| context.frame.is_some())
+    {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "a stack frame is an unwind view, not writable target register state",
+        ));
+    }
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, selector, kernel)?;
+    let context = current_context_identity(e, kernel);
+    let previous = match e.integer_register(name) {
+        Ok(previous) => previous,
+        Err(error) => {
+            let error = failed(error);
+            return Err(match guard.as_ref() {
+                Some(guard) => restore_failed_operation(e, guard, kernel, error),
+                None => error,
+            });
+        }
+    };
+    if let Some(expected) = expected
+        && previous != expected
+    {
+        let error = Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!(
+                "register `{name}` is {previous:#x}, not the expected {expected:#x}; nothing was \
+                 changed"
+            ),
+        );
+        return Err(match guard.as_ref() {
+            Some(guard) => restore_failed_operation(e, guard, kernel, error),
+            None => error,
+        });
+    }
+    let written = match e.write_integer_register(name, requested) {
+        Ok(written) => written,
+        Err(error) => {
+            let error = failed(error);
+            return Err(match guard.as_ref() {
+                Some(guard) => restore_failed_operation(e, guard, kernel, error),
+                None => error,
+            });
+        }
+    };
+    let restoration = guard
+        .as_ref()
+        .map(|guard| restore_context(e, guard, kernel))
+        .unwrap_or_else(no_restoration);
+    let result = structured::RegisterWrite {
+        name: name.to_string(),
+        previous: structured::addr(written.previous),
+        requested: structured::addr(written.requested),
+        observed: structured::addr(written.observed),
+        verified: written.observed == written.requested,
+        context,
+        restoration,
+    };
+    let mut text = format!(
+        "Register {name}: {:#x} -> requested {:#x}, observed {:#x} ({}).\n",
+        written.previous,
+        written.requested,
+        written.observed,
+        if result.verified {
+            "verified"
+        } else {
+            "readback mismatch"
+        }
+    );
+    render_restoration(&mut text, &result.restoration);
+    Ok(Output::typed(text, result))
 }
 
 /// A compact `r`-shaped view of the integer bank. The structured result remains the authoritative
@@ -7685,6 +7863,148 @@ fn breakpoints(e: &DebugEngine) -> Result<Output, Failed> {
     Ok(Output::typed(
         text,
         structured::BreakpointList { breakpoints },
+    ))
+}
+
+fn set_breakpoint_enabled(e: &DebugEngine, id: u32, enabled: bool) -> Result<Output, Failed> {
+    e.enable_breakpoint(id, enabled).map_err(failed)?;
+    let (breakpoints, readback_error) = match held_breakpoints(e) {
+        Ok(breakpoints) => (Some(breakpoints), None),
+        Err(error) => (None, Some(error.message)),
+    };
+    let breakpoint = breakpoints
+        .as_ref()
+        .and_then(|held| held.iter().find(|breakpoint| breakpoint.id == id))
+        .cloned();
+    let verified = breakpoint
+        .as_ref()
+        .is_some_and(|breakpoint| breakpoint.enabled == enabled);
+    let mut text = format!(
+        "Breakpoint {id} was {}.\n",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    match (&breakpoint, &readback_error) {
+        (Some(_), _) if verified => {
+            text.push_str("Engine readback confirmed the requested state.\n")
+        }
+        (Some(breakpoint), _) => text.push_str(&format!(
+            "WARNING: engine readback reports it {}.\n",
+            if breakpoint.enabled {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        )),
+        (None, Some(error)) => text.push_str(&format!(
+            "The mutation succeeded, but the post-mutation inventory could not be read: {}.\n",
+            structured::renderable(error),
+        )),
+        (None, None) => text.push_str(
+            "WARNING: the post-mutation inventory no longer contains this breakpoint id.\n",
+        ),
+    }
+    Ok(Output::typed(
+        text,
+        structured::BreakpointStateChange {
+            id,
+            requested_enabled: enabled,
+            breakpoint,
+            breakpoints,
+            readback_error,
+        },
+    ))
+}
+
+fn event_filters(e: &DebugEngine) -> Result<Output, Failed> {
+    let filters: Vec<structured::EventFilterInfo> = e
+        .event_filters()
+        .map_err(failed)?
+        .iter()
+        .map(structured::EventFilterInfo::from)
+        .collect();
+    let mut text =
+        String::from(" index  kind                 execution             continuation  event\n");
+    for filter in &filters {
+        let kind = match filter.kind {
+            structured::EventFilterKind::SpecificEvent => "event",
+            structured::EventFilterKind::SpecificException => "built-in exception",
+            structured::EventFilterKind::ArbitraryException => "added exception",
+        };
+        let name = if filter.name.is_empty() {
+            filter.exception_code.as_deref().unwrap_or("(unnamed)")
+        } else {
+            &filter.name
+        };
+        text.push_str(&format!(
+            " {:>5}  {:<20} {:<21?} {:<13?} {}\n",
+            filter.index, kind, filter.execution, filter.continuation, name,
+        ));
+    }
+    text = fenced(&text);
+    text.push_str(&format!("\n{} event filter(s).\n", filters.len()));
+    Ok(Output::typed(text, structured::EventFilterList { filters }))
+}
+
+fn set_event_filter(
+    e: &DebugEngine,
+    selector: crate::proto::EventFilterSelector,
+    execution: crate::proto::EventFilterExecution,
+    continuation: crate::proto::EventFilterContinuation,
+) -> Result<Output, Failed> {
+    use dbgscope::dbgeng::{
+        EventFilterContinuation as DbgContinuation, EventFilterExecution as DbgExecution,
+    };
+    let execution = match execution {
+        crate::proto::EventFilterExecution::Break => DbgExecution::Break,
+        crate::proto::EventFilterExecution::SecondChanceBreak => DbgExecution::SecondChanceBreak,
+        crate::proto::EventFilterExecution::Output => DbgExecution::Output,
+        crate::proto::EventFilterExecution::Ignore => DbgExecution::Ignore,
+        crate::proto::EventFilterExecution::Remove => DbgExecution::Remove,
+    };
+    let continuation = match continuation {
+        crate::proto::EventFilterContinuation::Handled => DbgContinuation::Handled,
+        crate::proto::EventFilterContinuation::NotHandled => DbgContinuation::NotHandled,
+    };
+    let (filter, removed, what) = match selector {
+        crate::proto::EventFilterSelector::SpecificEvent { index } => {
+            if execution == DbgExecution::Remove {
+                return Err(Failed::categorised(
+                    structured::ErrorCategory::InvalidArgument,
+                    "a specific-event filter cannot be removed",
+                ));
+            }
+            let filter = e
+                .set_specific_event_filter(index, execution, continuation)
+                .map_err(failed)?;
+            (
+                Some(structured::EventFilterInfo::from(&filter)),
+                false,
+                format!("event filter {index}"),
+            )
+        }
+        crate::proto::EventFilterSelector::Exception { code } => {
+            let removed = execution == DbgExecution::Remove;
+            let filter = e
+                .set_exception_filter(code, execution, continuation)
+                .map_err(failed)?
+                .as_ref()
+                .map(structured::EventFilterInfo::from);
+            (filter, removed, format!("exception filter {code:#010x}"))
+        }
+    };
+    let text = if removed {
+        format!("{what} is absent after the removal request.\n")
+    } else if let Some(filter) = &filter {
+        format!(
+            "{what} now has execution {:?} and continuation {:?}; engine readback confirmed it.\n",
+            filter.execution, filter.continuation,
+        )
+    } else {
+        format!("{what} mutation returned no readback.\n")
+    };
+    Ok(Output::typed(
+        text,
+        structured::EventFilterChange { filter, removed },
     ))
 }
 
@@ -11515,6 +11835,160 @@ fn halt_of(cut_short: Interruption) -> structured::WalkHalt {
     match cut_short {
         Interruption::Deadline { .. } => structured::WalkHalt::Deadline,
         Interruption::OnRequest => structured::WalkHalt::Interrupted,
+    }
+}
+
+fn lower_hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn write_memory(
+    e: &DebugEngine,
+    coordinate: Option<&structured::ImageCoordinate>,
+    address: &str,
+    requested: &[u8],
+    expected: Option<&[u8]>,
+    selector: Option<structured::ContextSelector>,
+    readback_budget_ms: u32,
+) -> Result<Output, Failed> {
+    if requested.is_empty() || requested.len() > MAX_WRITE_BYTES {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!(
+                "a typed write must contain 1..={MAX_WRITE_BYTES} bytes; this one contains {}",
+                requested.len()
+            ),
+        ));
+    }
+    if expected.is_some_and(|expected| expected.len() != requested.len()) {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "the expected and requested memory ranges must have equal lengths",
+        ));
+    }
+    if selector
+        .as_ref()
+        .is_some_and(|context| context.frame.is_some())
+    {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "a stack frame is not a writable memory context; select only a process and/or thread",
+        ));
+    }
+    if e.is_running().map_err(failed)? {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::TargetRunning,
+            "target is running; stop it before changing virtual memory",
+        ));
+    }
+
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    let guard = scoped_context(e, selector, kernel)?;
+    let perform = || -> Result<(String, structured::MemoryWrite), Failed> {
+        let address =
+            resolve_coordinate(e, coordinate, address.to_string(), requested.len() as u64)?;
+        let address = parse_u64(&address).map_err(|error| {
+            Failed::categorised(structured::ErrorCategory::InvalidArgument, error)
+        })?;
+        address.checked_add(requested.len() as u64).ok_or_else(|| {
+            Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                "memory write range overflows the address space",
+            )
+        })?;
+        let context = current_context_identity(e, kernel);
+        let previous = e.read_memory(address, requested.len()).map_err(failed)?;
+        if let Some(expected) = expected
+            && previous != expected
+        {
+            return Err(Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                format!(
+                    "memory at {address:#x} is {}, not the expected {}; nothing was changed",
+                    lower_hex_bytes(&previous),
+                    lower_hex_bytes(expected),
+                ),
+            ));
+        }
+
+        let (reported_written, write_error) = match e.write_memory(address, requested) {
+            Ok(write) => (write.written as u32, None),
+            Err(error @ DbgEngError::MemoryWriteFailed { written, .. }) => {
+                (written as u32, Some(error.to_string()))
+            }
+            Err(error) => return Err(failed(error)),
+        };
+
+        let (observed, readback_stopped, readback_error) =
+            match e.read_memory_bounded(address, requested.len(), readback_budget_ms) {
+                Ok(readback) => (Some(readback.bytes), readback.cut_short.map(halt_of), None),
+                Err(error) => (None, None, Some(error.to_string())),
+            };
+        let verification = match observed.as_deref() {
+            Some(observed) if observed.len() == requested.len() && observed == requested => {
+                structured::WriteVerification::Confirmed
+            }
+            Some(observed) if observed.len() == requested.len() => {
+                structured::WriteVerification::Mismatch
+            }
+            _ => structured::WriteVerification::Unavailable,
+        };
+        let observed_hex = observed.as_deref().map(lower_hex_bytes);
+        let mut text = format!(
+            "Memory at {address:#x}: requested {} byte(s), DbgEng reported {} written; readback {}.\n",
+            requested.len(),
+            reported_written,
+            match verification {
+                structured::WriteVerification::Confirmed => "confirmed the requested bytes",
+                structured::WriteVerification::Mismatch => "did not match the requested bytes",
+                structured::WriteVerification::Unavailable => "was incomplete or unavailable",
+            }
+        );
+        if let Some(error) = &write_error {
+            text.push_str(&format!(
+                "WARNING: the engine write returned an error after it may have changed the target: {}.\n",
+                structured::renderable(error),
+            ));
+        }
+        if let Some(error) = &readback_error {
+            text.push_str(&format!(
+                "Readback failed: {}. Do not retry without inspecting the range.\n",
+                structured::renderable(error),
+            ));
+        }
+        Ok((
+            text,
+            structured::MemoryWrite {
+                address: structured::addr(address),
+                previous: lower_hex_bytes(&previous),
+                requested: lower_hex_bytes(requested),
+                observed: observed_hex,
+                reported_written,
+                verification,
+                write_error,
+                readback_error,
+                readback_stopped,
+                context,
+                // Filled after this closure returns, whether its readback verified or not.
+                restoration: no_restoration(),
+            },
+        ))
+    };
+
+    match perform() {
+        Err(error) => Err(match guard.as_ref() {
+            Some(guard) => restore_failed_operation(e, guard, kernel, error),
+            None => error,
+        }),
+        Ok((mut text, mut result)) => {
+            let restoration = guard
+                .as_ref()
+                .map(|guard| restore_context(e, guard, kernel))
+                .unwrap_or_else(no_restoration);
+            result.restoration = restoration;
+            render_restoration(&mut text, &result.restoration);
+            Ok(Output::typed(text, result))
+        }
     }
 }
 
@@ -24149,6 +24623,36 @@ mod tests {
         assert!(!running.release(7), "no interrupt was ever raised for it");
         running.claim(8);
         assert_eq!(running.sealed(8), None, "the next job starts interruptible");
+    }
+
+    #[test]
+    fn writable_registers_are_full_canonical_integer_views() {
+        use dbgscope::dbgeng::InstructionSet;
+
+        for name in ["rax", "rip", "efl", "r8", "r15"] {
+            assert!(canonical_writable_register(InstructionSet::Amd64, name));
+        }
+        for name in ["eax", "ax", "al", "r8d", "x0", "fp"] {
+            assert!(!canonical_writable_register(InstructionSet::Amd64, name));
+        }
+
+        for name in ["eax", "eip", "efl", "esp"] {
+            assert!(canonical_writable_register(InstructionSet::X86, name));
+        }
+        for name in ["rax", "ax", "al", "rip"] {
+            assert!(!canonical_writable_register(InstructionSet::X86, name));
+        }
+
+        for name in ["x0", "x29", "x30", "sp", "pc", "cpsr"] {
+            assert!(canonical_writable_register(InstructionSet::Arm64, name));
+        }
+        for name in ["x31", "w0", "fp", "lr", "x-1", "x00"] {
+            assert!(!canonical_writable_register(InstructionSet::Arm64, name));
+        }
+        assert!(!canonical_writable_register(
+            InstructionSet::Other(0xffff),
+            "pc"
+        ));
     }
 
     /// **What is sealed at the door, and the two different reasons for it.**
