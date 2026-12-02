@@ -1649,6 +1649,175 @@ pub struct HangTriage {
     pub restoration: ContextRestoration,
 }
 
+// ---- virtual memory and handles -----------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualMemoryState {
+    Free,
+    Reserved,
+    Committed,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualMemoryKind {
+    None,
+    Private,
+    Mapped,
+    Image,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VirtualProtection {
+    pub raw: u32,
+    pub flags: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct VirtualMemoryRegion {
+    pub base: String,
+    pub end: String,
+    pub size: u64,
+    pub allocation_base: String,
+    pub state: VirtualMemoryState,
+    pub state_raw: u32,
+    pub allocation_protection: VirtualProtection,
+    pub protection: VirtualProtection,
+    pub kind: VirtualMemoryKind,
+    pub kind_raw: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct VirtualMemoryMap {
+    pub process: ProcessIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_address: Option<String>,
+    pub range_start: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_end: Option<String>,
+    pub regions: Vec<VirtualMemoryRegion>,
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryHoleKind {
+    Free,
+    Reserved,
+    Unreadable,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchHole {
+    pub start: String,
+    pub end: String,
+    pub size: u64,
+    pub kind: MemoryHoleKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchMatch {
+    pub address: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearchPattern {
+    pub kind: String,
+    pub bytes: String,
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MemorySearch {
+    pub process: ProcessIdentity,
+    pub pattern: MemorySearchPattern,
+    pub range_start: String,
+    pub range_end: String,
+    pub matches: Vec<MemorySearchMatch>,
+    pub matches_found: usize,
+    pub matches_omitted: usize,
+    pub holes: Vec<MemorySearchHole>,
+    pub holes_omitted: usize,
+    pub bytes_read: u64,
+    pub bytes_uncommitted: u64,
+    pub bytes_unreadable: u64,
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+    pub restoration: ContextRestoration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandleNameState {
+    Present,
+    Absent,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandleName {
+    pub state: HandleNameState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HandleInfo {
+    pub handle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_type_index: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted_access: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handle_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pointer_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<HandleName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_name: Option<HandleName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inspection_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HandleList {
+    pub process: ProcessIdentity,
+    pub source: String,
+    pub handles: Vec<HandleInfo>,
+    pub total: usize,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub restoration: ContextRestoration,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSet {
     pub registers: Vec<RegisterInfo>,

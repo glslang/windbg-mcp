@@ -69,10 +69,11 @@ use crate::driver::{
 use crate::fault;
 use crate::hazards;
 use crate::ioctl;
+use crate::memmap;
 use crate::proto::{
     EngineOp, Failed, HeapBackendFilter, HeapOp, HeapStateFilter, Interrupted, MAX_MODULE_ROWS,
-    Output, PoolOp, ReachabilityOp, SymbolPathSetting, SymbolQuery, TargetOrigin, WorkerMessage,
-    WorkerRequest,
+    MemoryPattern, Output, PoolOp, ReachabilityOp, SymbolPathSetting, SymbolQuery, TargetOrigin,
+    WorkerMessage, WorkerRequest,
 };
 use crate::sd;
 use crate::server::{
@@ -4083,6 +4084,52 @@ fn execute(
             process_limit as usize,
             thread_limit as usize,
             frames as usize,
+        ),
+        EngineOp::VirtualMemory {
+            process,
+            address,
+            start,
+            end,
+            limit,
+            patience_ms,
+        } => virtual_memory(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()),
+            process,
+            address,
+            start,
+            end,
+            limit as usize,
+        ),
+        EngineOp::SearchMemory {
+            process,
+            start,
+            size,
+            pattern,
+            limit,
+            patience_ms,
+        } => search_memory(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()),
+            process,
+            start,
+            size,
+            pattern,
+            limit as usize,
+        ),
+        EngineOp::Handles {
+            process,
+            handle,
+            after,
+            limit,
+            patience_ms,
+        } => handles(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()),
+            process,
+            handle,
+            after,
+            limit as usize,
         ),
         EngineOp::Registers { all } => registers(e, all),
         EngineOp::Modules {
@@ -9133,6 +9180,31 @@ impl HangClock {
     }
 }
 
+#[derive(Clone, Copy)]
+struct WorkClock {
+    job: u64,
+    deadline: Instant,
+}
+
+impl WorkClock {
+    fn new(job: u64, patience: Duration, spent: Duration) -> Self {
+        let deadline = walk_budget(patience, spent)
+            .and_then(|budget| Instant::now().checked_add(budget))
+            .unwrap_or_else(Instant::now);
+        Self { job, deadline }
+    }
+
+    fn halt(self) -> Option<structured::WalkHalt> {
+        if interrupt_pending(self.job) {
+            Some(structured::WalkHalt::Interrupted)
+        } else if Instant::now() >= self.deadline {
+            Some(structured::WalkHalt::Deadline)
+        } else {
+            None
+        }
+    }
+}
+
 // `DEBUG_CLASS_USER_WINDOWS` / `DEBUG_USER_WINDOWS_PROCESS`. Spelled locally for the same reason
 // as [`IMAGE_FILE_CLASS`]: the typed dbgscope value is this crate's DbgEng seam, while importing
 // the constants would add the Extensions feature to the shipped `windows-sys` surface.
@@ -9976,6 +10048,804 @@ fn render_hang_triage(report: &structured::HangTriage) -> String {
                 structured::renderable(note)
             ));
         }
+    }
+    render_restoration(&mut out, &report.restoration);
+    out
+}
+
+fn select_user_process<'a>(
+    e: &'a DebugEngine,
+    process: Option<structured::ContextIdSelector>,
+) -> Result<
+    (
+        Option<DebuggerContextGuard<'a>>,
+        structured::ProcessIdentity,
+    ),
+    Failed,
+> {
+    if e.is_running().map_err(failed)? {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::TargetRunning,
+            "target is running",
+        ));
+    }
+    let kind = e.debuggee_type().map_err(failed)?;
+    if kind.is_kernel() {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "virtual-memory and handle inspection require a user-mode target",
+        ));
+    }
+    let selector = process.map(|process| structured::ContextSelector {
+        process: Some(process),
+        thread: None,
+        frame: None,
+    });
+    let guard = scoped_context(e, selector, false)?;
+    match current_process_identity(e) {
+        Ok(identity) => Ok((guard, identity)),
+        Err(error) => {
+            let failure = Failed::categorised(structured::ErrorCategory::Debugger, error);
+            Err(match guard.as_ref() {
+                Some(guard) => restore_failed_operation(e, guard, false, failure),
+                None => failure,
+            })
+        }
+    }
+}
+
+fn finish_user_process(
+    e: &DebugEngine,
+    guard: Option<&DebuggerContextGuard<'_>>,
+) -> structured::ContextRestoration {
+    guard
+        .map(|guard| restore_context(e, guard, false))
+        .unwrap_or_else(no_restoration)
+}
+
+fn fail_user_process(
+    e: &DebugEngine,
+    guard: Option<&DebuggerContextGuard<'_>>,
+    error: Failed,
+) -> Failed {
+    match guard {
+        Some(guard) => restore_failed_operation(e, guard, false, error),
+        None => error,
+    }
+}
+
+fn virtual_state(state: dbgscope::dbgeng::VirtualState) -> (structured::VirtualMemoryState, u32) {
+    use dbgscope::dbgeng::VirtualState;
+    match state {
+        VirtualState::Free => (structured::VirtualMemoryState::Free, 0x1_0000),
+        VirtualState::Reserved => (structured::VirtualMemoryState::Reserved, 0x2000),
+        VirtualState::Committed => (structured::VirtualMemoryState::Committed, 0x1000),
+        VirtualState::Unknown(raw) => (structured::VirtualMemoryState::Unknown, raw),
+    }
+}
+
+fn virtual_kind(kind: dbgscope::dbgeng::VirtualKind) -> (structured::VirtualMemoryKind, u32) {
+    use dbgscope::dbgeng::VirtualKind;
+    match kind {
+        VirtualKind::None => (structured::VirtualMemoryKind::None, 0),
+        VirtualKind::Private => (structured::VirtualMemoryKind::Private, 0x2_0000),
+        VirtualKind::Mapped => (structured::VirtualMemoryKind::Mapped, 0x4_0000),
+        VirtualKind::Image => (structured::VirtualMemoryKind::Image, 0x100_0000),
+        VirtualKind::Unknown(raw) => (structured::VirtualMemoryKind::Unknown, raw),
+    }
+}
+
+fn virtual_protection(raw: u32) -> structured::VirtualProtection {
+    structured::VirtualProtection {
+        raw,
+        flags: memmap::protection_flags(raw),
+    }
+}
+
+fn virtual_memory_row(
+    e: &DebugEngine,
+    region: dbgscope::dbgeng::VirtualRegion,
+    modules: &mut HashMap<u64, Option<(String, String)>>,
+) -> Result<structured::VirtualMemoryRegion, Failed> {
+    let end = region.end().ok_or_else(|| {
+        Failed::categorised(
+            structured::ErrorCategory::Debugger,
+            format!(
+                "DbgEng returned a zero-sized virtual-memory region at {:#x}",
+                region.base
+            ),
+        )
+    })?;
+    let (state, state_raw) = virtual_state(region.state);
+    let (kind, kind_raw) = virtual_kind(region.kind);
+    let backing = if matches!(region.kind, dbgscope::dbgeng::VirtualKind::Image)
+        && region.allocation_base != 0
+    {
+        modules
+            .entry(region.allocation_base)
+            .or_insert_with(|| match e.module_at(region.allocation_base) {
+                Ok(Some(module)) => Some((module.name, module.image_name)),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::debug!(
+                        "worker: module attribution for virtual allocation {:#x} failed: {error}",
+                        region.allocation_base
+                    );
+                    None
+                }
+            })
+            .clone()
+    } else {
+        None
+    };
+    Ok(structured::VirtualMemoryRegion {
+        base: structured::addr(region.base),
+        end: structured::addr(end),
+        size: region.size,
+        allocation_base: structured::addr(region.allocation_base),
+        state,
+        state_raw,
+        allocation_protection: virtual_protection(region.allocation_protect),
+        protection: virtual_protection(region.protect),
+        kind,
+        kind_raw,
+        module: backing.as_ref().map(|(module, _)| module.clone()),
+        image: backing.map(|(_, image)| image),
+    })
+}
+
+fn is_address_space_end(error: &DbgEngError) -> bool {
+    matches!(
+        error,
+        DbgEngError::Context { source, .. } if source.code().0 as u32 == 0x8007_0057
+    )
+}
+
+fn virtual_memory(
+    e: &DebugEngine,
+    clock: WorkClock,
+    process: Option<structured::ContextIdSelector>,
+    address: Option<u64>,
+    start: u64,
+    end: Option<u64>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let (guard, process) = select_user_process(e, process)?;
+    let result = (|| {
+        let mut modules = HashMap::new();
+        if let Some(address) = address {
+            let raw = e.virtual_region(address).map_err(failed)?;
+            if !raw.contains(address) {
+                return Err(Failed::categorised(
+                    structured::ErrorCategory::Debugger,
+                    format!(
+                        "DbgEng's region {:#x}+{:#x} does not contain the queried address {address:#x}",
+                        raw.base, raw.size
+                    ),
+                ));
+            }
+            let row = virtual_memory_row(e, raw, &mut modules)?;
+            return Ok(structured::VirtualMemoryMap {
+                process,
+                query_address: Some(structured::addr(address)),
+                range_start: row.base.clone(),
+                range_end: Some(row.end.clone()),
+                regions: vec![row],
+                complete: true,
+                continuation: None,
+                note: None,
+                restoration: no_restoration(),
+            });
+        }
+
+        let mut rows = Vec::new();
+        let mut cursor = start;
+        let mut complete = false;
+        let mut note = None;
+        let mut stopped = None;
+        while end.is_none_or(|end| cursor < end) && rows.len() < limit {
+            if let Some(halt) = clock.halt() {
+                stopped = Some(halt);
+                note = Some(format!(
+                    "The virtual-memory walk {}; work not already collected was not started.",
+                    halt.phrase()
+                ));
+                break;
+            }
+            let raw = match e.virtual_region(cursor) {
+                Ok(region) => region,
+                Err(error) if end.is_none() && !rows.is_empty() && is_address_space_end(&error) => {
+                    complete = true;
+                    note = Some(format!(
+                        "DbgEng reported the target address-space boundary at {}.",
+                        structured::addr(cursor)
+                    ));
+                    break;
+                }
+                Err(error) if !rows.is_empty() => {
+                    note = Some(format!(
+                        "The virtual-memory walk stopped at {} because QueryVirtual failed: {error}",
+                        structured::addr(cursor)
+                    ));
+                    break;
+                }
+                Err(error) => return Err(failed(error)),
+            };
+            if !raw.contains(cursor) {
+                note = Some(format!(
+                    "The virtual-memory walk stopped because DbgEng's region {:#x}+{:#x} does not contain {}.",
+                    raw.base,
+                    raw.size,
+                    structured::addr(cursor)
+                ));
+                break;
+            }
+            let next = raw.end().filter(|next| *next > cursor).ok_or_else(|| {
+                Failed::categorised(
+                    structured::ErrorCategory::Debugger,
+                    format!("DbgEng returned a non-advancing region at {cursor:#x}"),
+                )
+            })?;
+            rows.push(virtual_memory_row(e, raw, &mut modules)?);
+            cursor = next;
+        }
+        if end.is_some_and(|end| cursor >= end) {
+            complete = true;
+        }
+        if !complete && note.is_none() && rows.len() == limit {
+            note = Some(format!(
+                "The listing reached its {limit}-region row limit; continue at {}.",
+                structured::addr(cursor)
+            ));
+        }
+        let continuation = (!complete).then(|| structured::addr(cursor));
+        let range_end = end
+            .or_else(|| complete.then_some(cursor))
+            .map(structured::addr);
+        Ok(structured::VirtualMemoryMap {
+            process,
+            query_address: None,
+            range_start: structured::addr(start),
+            range_end,
+            regions: rows,
+            complete,
+            continuation,
+            note: note.or_else(|| {
+                stopped.map(|halt| format!("The virtual-memory walk {}.", halt.phrase()))
+            }),
+            restoration: no_restoration(),
+        })
+    })();
+    match result {
+        Err(error) => Err(fail_user_process(e, guard.as_ref(), error)),
+        Ok(mut report) => {
+            report.restoration = finish_user_process(e, guard.as_ref());
+            Ok(Output::typed(render_virtual_memory(&report), report))
+        }
+    }
+}
+
+const MAX_MEMORY_SEARCH_HOLES: usize = 256;
+
+fn push_memory_hole(
+    holes: &mut Vec<structured::MemorySearchHole>,
+    holes_omitted: &mut usize,
+    start: u64,
+    end: u64,
+    kind: structured::MemoryHoleKind,
+    error: Option<String>,
+) {
+    if start >= end {
+        return;
+    }
+    if let Some(last) = holes.last_mut()
+        && last.end == structured::addr(start)
+        && last.kind == kind
+        && last.error == error
+    {
+        last.end = structured::addr(end);
+        last.size = last.size.saturating_add(end - start);
+        return;
+    }
+    if holes.len() == MAX_MEMORY_SEARCH_HOLES {
+        *holes_omitted += 1;
+        return;
+    }
+    holes.push(structured::MemorySearchHole {
+        start: structured::addr(start),
+        end: structured::addr(end),
+        size: end - start,
+        kind,
+        error,
+    });
+}
+
+fn encoded_memory_pattern(
+    e: &DebugEngine,
+    pattern: MemoryPattern,
+) -> Result<(String, Vec<u8>), Failed> {
+    match pattern {
+        MemoryPattern::Bytes { kind, bytes } => Ok((kind, bytes)),
+        MemoryPattern::Pointer { value } => match target_bitness(e) {
+            fault::Bitness::Bits32 => {
+                let value = u32::try_from(value).map_err(|_| {
+                    Failed::categorised(
+                        structured::ErrorCategory::InvalidArgument,
+                        format!("pointer value {value:#x} does not fit this 32-bit target"),
+                    )
+                })?;
+                Ok(("pointer32".into(), value.to_le_bytes().to_vec()))
+            }
+            fault::Bitness::Bits64 => Ok(("pointer64".into(), value.to_le_bytes().to_vec())),
+        },
+    }
+}
+
+fn search_memory(
+    e: &DebugEngine,
+    clock: WorkClock,
+    process: Option<structured::ContextIdSelector>,
+    start: u64,
+    size: u64,
+    pattern: MemoryPattern,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let (guard, process) = select_user_process(e, process)?;
+    let result = (|| {
+        let end = start.checked_add(size).ok_or_else(|| {
+            Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                "the memory-search range wraps the address space",
+            )
+        })?;
+        let (pattern_kind, pattern_bytes) = encoded_memory_pattern(e, pattern)?;
+        let pattern_hex = pattern_bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let mut scanner = memmap::MatchScanner::new(pattern_bytes.clone());
+        let mut matches = Vec::new();
+        let mut matches_found = 0usize;
+        let mut holes = Vec::new();
+        let mut holes_omitted = 0usize;
+        let mut bytes_read = 0u64;
+        let mut bytes_uncommitted = 0u64;
+        let mut bytes_unreadable = 0u64;
+        let mut cursor = start;
+        let mut stopped = None;
+
+        while cursor < end {
+            if let Some(halt) = clock.halt() {
+                stopped = Some(halt);
+                break;
+            }
+            let page_end = cursor.saturating_add(0x1000 - (cursor & 0xfff)).min(end);
+            let mut read_end = page_end;
+            let mut unread_kind = structured::MemoryHoleKind::Unreadable;
+            match e.virtual_region(cursor) {
+                Ok(region) if region.contains(cursor) => {
+                    let region_end = region
+                        .end()
+                        .unwrap_or(read_end)
+                        .min(end)
+                        .max(cursor.saturating_add(1));
+                    match region.state.committed() {
+                        Some(false) => {
+                            read_end = region_end;
+                            let kind = match region.state {
+                                dbgscope::dbgeng::VirtualState::Free => {
+                                    structured::MemoryHoleKind::Free
+                                }
+                                _ => structured::MemoryHoleKind::Reserved,
+                            };
+                            scanner.gap();
+                            push_memory_hole(
+                                &mut holes,
+                                &mut holes_omitted,
+                                cursor,
+                                read_end,
+                                kind,
+                                None,
+                            );
+                            bytes_uncommitted = bytes_uncommitted.saturating_add(read_end - cursor);
+                            cursor = read_end;
+                            continue;
+                        }
+                        Some(true) => read_end = read_end.min(region_end),
+                        None => {
+                            read_end = read_end.min(region_end);
+                            unread_kind = structured::MemoryHoleKind::Unknown;
+                        }
+                    }
+                }
+                Ok(_) => unread_kind = structured::MemoryHoleKind::Unknown,
+                Err(_) => unread_kind = structured::MemoryHoleKind::Unknown,
+            }
+            let read_size = usize::try_from(read_end - cursor).expect("one page fits usize");
+            match e.read_memory(cursor, read_size) {
+                Ok(bytes) => {
+                    bytes_read = bytes_read.saturating_add(bytes.len() as u64);
+                    for address in scanner.feed(cursor, &bytes) {
+                        matches_found += 1;
+                        if matches.len() < limit {
+                            matches.push(structured::MemorySearchMatch {
+                                address: structured::addr(address),
+                            });
+                        }
+                    }
+                }
+                Err(error) => {
+                    scanner.gap();
+                    push_memory_hole(
+                        &mut holes,
+                        &mut holes_omitted,
+                        cursor,
+                        read_end,
+                        unread_kind,
+                        Some(error.to_string()),
+                    );
+                    bytes_unreadable = bytes_unreadable.saturating_add(read_end - cursor);
+                }
+            }
+            cursor = read_end;
+        }
+
+        let complete = stopped.is_none() && cursor >= end;
+        let matches_omitted = matches_found.saturating_sub(matches.len());
+        let continuation = if matches_omitted != 0 {
+            matches.last().and_then(|row| {
+                parse_u64(&row.address)
+                    .ok()
+                    .and_then(|address| address.checked_add(1))
+                    .map(structured::addr)
+            })
+        } else if complete {
+            None
+        } else {
+            Some(structured::addr(cursor))
+        };
+        Ok(structured::MemorySearch {
+            process,
+            pattern: structured::MemorySearchPattern {
+                kind: pattern_kind,
+                bytes: pattern_hex,
+                size: pattern_bytes.len() as u32,
+            },
+            range_start: structured::addr(start),
+            range_end: structured::addr(end),
+            matches,
+            matches_found,
+            matches_omitted,
+            holes,
+            holes_omitted,
+            bytes_read,
+            bytes_uncommitted,
+            bytes_unreadable,
+            complete,
+            stopped,
+            continuation,
+            restoration: no_restoration(),
+        })
+    })();
+    match result {
+        Err(error) => Err(fail_user_process(e, guard.as_ref(), error)),
+        Ok(mut report) => {
+            report.restoration = finish_user_process(e, guard.as_ref());
+            Ok(Output::typed(render_memory_search(&report), report))
+        }
+    }
+}
+
+fn handle_name(name: dbgscope::dbgeng::HandleName) -> structured::HandleName {
+    use dbgscope::dbgeng::HandleName;
+    match name {
+        HandleName::Present(value) => structured::HandleName {
+            state: structured::HandleNameState::Present,
+            value: Some(value),
+            error: None,
+        },
+        HandleName::Absent => structured::HandleName {
+            state: structured::HandleNameState::Absent,
+            value: None,
+            error: None,
+        },
+        HandleName::Unreadable(error) => structured::HandleName {
+            state: structured::HandleNameState::Unreadable,
+            value: None,
+            error: Some(error.to_string()),
+        },
+    }
+}
+
+fn inspected_handle(
+    e: &DebugEngine,
+    host: Option<memmap::HostHandle>,
+    handle: u64,
+) -> structured::HandleInfo {
+    match e.handle_data(handle) {
+        Ok(data) => {
+            let mut errors = Vec::new();
+            if let Some(host) = host {
+                if host.attributes != data.basic.attributes {
+                    errors.push(format!(
+                        "host attributes {:#x} differ from DbgEng {:#x}",
+                        host.attributes, data.basic.attributes
+                    ));
+                }
+                if host.granted_access != data.basic.granted_access {
+                    errors.push(format!(
+                        "host access {:#x} differs from DbgEng {:#x}",
+                        host.granted_access, data.basic.granted_access
+                    ));
+                }
+            }
+            structured::HandleInfo {
+                handle: structured::addr(handle),
+                object: host.map(|host| structured::addr(host.object)),
+                object_type_index: host.map(|host| host.object_type_index),
+                attributes: Some(data.basic.attributes),
+                granted_access: Some(data.basic.granted_access),
+                handle_count: Some(data.basic.handle_count),
+                pointer_count: Some(data.basic.pointer_count),
+                type_name: Some(handle_name(data.type_name)),
+                object_name: Some(handle_name(data.object_name)),
+                inspection_error: joined_errors(errors),
+            }
+        }
+        Err(error) => structured::HandleInfo {
+            handle: structured::addr(handle),
+            object: host.map(|host| structured::addr(host.object)),
+            object_type_index: host.map(|host| host.object_type_index),
+            attributes: host.map(|host| host.attributes),
+            granted_access: host.map(|host| host.granted_access),
+            handle_count: None,
+            pointer_count: None,
+            type_name: None,
+            object_name: None,
+            inspection_error: Some(error.to_string()),
+        },
+    }
+}
+
+fn handles(
+    e: &DebugEngine,
+    clock: WorkClock,
+    process_selector: Option<structured::ContextIdSelector>,
+    handle: Option<u64>,
+    after: Option<u64>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let (guard, process) = select_user_process(e, process_selector)?;
+    let result = (|| {
+        if let Some(handle) = handle {
+            return Ok(structured::HandleList {
+                process,
+                source: "dbgeng_read_handle_data".into(),
+                handles: vec![inspected_handle(e, None, handle)],
+                total: 1,
+                truncated: false,
+                continuation: None,
+                note: None,
+                restoration: no_restoration(),
+            });
+        }
+        if !matches!(TARGET_ORIGIN.get(), Some(TargetOrigin::LocalProcess)) {
+            return Err(Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                "handle enumeration requires a process opened on this host; recorded and remote targets may inspect a caller-supplied `handle` only",
+            ));
+        }
+        let kind = e.debuggee_type().map_err(failed)?;
+        if !is_live_user_process(kind) {
+            return Err(Failed::categorised(
+                structured::ErrorCategory::InvalidArgument,
+                format!(
+                    "handle enumeration requires a stopped live-local user process, not debugger class {} / qualifier {}; pass one known `handle` to inspect recorded handle data",
+                    kind.class, kind.qualifier
+                ),
+            ));
+        }
+        let current_pid = e.current_process_system_id().map_err(failed)?;
+        if current_pid != process.system_id {
+            return Err(Failed::categorised(
+                structured::ErrorCategory::Debugger,
+                format!(
+                    "the debugger is currently on PID {current_pid}, not selected PID {}",
+                    process.system_id
+                ),
+            ));
+        }
+        let inventory = memmap::host_handles(process.system_id).map_err(failed)?;
+        let total = inventory.len();
+        let candidates: Vec<_> = inventory
+            .into_iter()
+            .filter(|row| after.is_none_or(|after| row.handle > after))
+            .collect();
+        let eligible = candidates.len();
+        let mut rows = Vec::new();
+        let mut stopped = None;
+        for host in candidates.into_iter().take(limit) {
+            if let Some(halt) = clock.halt() {
+                stopped = Some(halt);
+                break;
+            }
+            rows.push(inspected_handle(e, Some(host), host.handle));
+        }
+        let truncated = rows.len() < eligible;
+        let continuation = truncated.then(|| {
+            rows.last()
+                .map(|row| row.handle.clone())
+                .or_else(|| after.map(structured::addr))
+                .unwrap_or_else(|| structured::addr(0))
+        });
+        let note = stopped.map(|halt| {
+            format!(
+                "Handle inspection {}; work not already collected was not started.",
+                halt.phrase()
+            )
+        });
+        Ok(structured::HandleList {
+            process,
+            source: "windows_system_extended_handle_information+dbgeng_read_handle_data".into(),
+            handles: rows,
+            total,
+            truncated,
+            continuation,
+            note,
+            restoration: no_restoration(),
+        })
+    })();
+    match result {
+        Err(error) => Err(fail_user_process(e, guard.as_ref(), error)),
+        Ok(mut report) => {
+            report.restoration = finish_user_process(e, guard.as_ref());
+            Ok(Output::typed(render_handles(&report), report))
+        }
+    }
+}
+
+fn render_virtual_memory(report: &structured::VirtualMemoryMap) -> String {
+    let mut table = String::from(
+        "base              end               size       state      protect     type      backing\n",
+    );
+    for row in &report.regions {
+        let protection = if row.protection.flags.is_empty() {
+            format!("{:#x}", row.protection.raw)
+        } else {
+            row.protection.flags.join("+")
+        };
+        let backing = row
+            .module
+            .as_deref()
+            .or(row.image.as_deref())
+            .unwrap_or("-");
+        table.push_str(&format!(
+            "{:<17} {:<17} {:>10} {:<10} {:<11} {:<9} {}\n",
+            row.base,
+            row.end,
+            row.size,
+            format!("{:?}", row.state).to_ascii_lowercase(),
+            protection,
+            format!("{:?}", row.kind).to_ascii_lowercase(),
+            structured::renderable(backing),
+        ));
+    }
+    let mut out = fenced(&table);
+    out.push_str(&format!(
+        "\n{} region(s); {}.\n",
+        report.regions.len(),
+        if report.complete {
+            "complete"
+        } else {
+            "partial"
+        }
+    ));
+    if let Some(continuation) = &report.continuation {
+        out.push_str(&format!("Continue at `{continuation}`.\n"));
+    }
+    if let Some(note) = &report.note {
+        out.push_str(&format!("{}\n", structured::renderable(note)));
+    }
+    render_restoration(&mut out, &report.restoration);
+    out
+}
+
+fn render_memory_search(report: &structured::MemorySearch) -> String {
+    let mut out = String::new();
+    if !report.matches.is_empty() {
+        let mut table = String::from("address\n");
+        for row in &report.matches {
+            table.push_str(&format!("{}\n", row.address));
+        }
+        out.push_str(&fenced(&table));
+        out.push('\n');
+    }
+    out.push_str(&format!(
+        "Found {} match(es); returned {}, omitted {}. Read {} bytes; {} uncommitted and {} unreadable bytes across {} retained hole(s){} .\n",
+        report.matches_found,
+        report.matches.len(),
+        report.matches_omitted,
+        report.bytes_read,
+        report.bytes_uncommitted,
+        report.bytes_unreadable,
+        report.holes.len(),
+        if report.holes_omitted == 0 {
+            String::new()
+        } else {
+            format!(", {} hole(s) omitted", report.holes_omitted)
+        },
+    ));
+    if let Some(stopped) = report.stopped {
+        out.push_str(&format!("The search {}.\n", stopped.phrase()));
+    }
+    if let Some(continuation) = &report.continuation {
+        out.push_str(&format!("Continue at `{continuation}`.\n"));
+    }
+    render_restoration(&mut out, &report.restoration);
+    out
+}
+
+fn rendered_handle_name(name: Option<&structured::HandleName>) -> String {
+    match name {
+        Some(structured::HandleName {
+            state: structured::HandleNameState::Present,
+            value: Some(value),
+            ..
+        }) => structured::renderable(value).into_owned(),
+        Some(structured::HandleName {
+            state: structured::HandleNameState::Absent,
+            ..
+        }) => "<unnamed>".into(),
+        Some(structured::HandleName {
+            state: structured::HandleNameState::Unreadable,
+            ..
+        }) => "<unreadable>".into(),
+        _ => "-".into(),
+    }
+}
+
+fn render_handles(report: &structured::HandleList) -> String {
+    let mut table = String::from(
+        "handle             object             access     type                 name\n",
+    );
+    for row in &report.handles {
+        let object = row.object.as_deref().unwrap_or("-");
+        let access = row
+            .granted_access
+            .map(|value| format!("{value:#010x}"))
+            .unwrap_or_else(|| "-".into());
+        let type_name = rendered_handle_name(row.type_name.as_ref());
+        let object_name = if row.inspection_error.is_some() && row.object_name.is_none() {
+            "<inspection failed>".into()
+        } else {
+            rendered_handle_name(row.object_name.as_ref())
+        };
+        table.push_str(&format!(
+            "{:<18} {:<18} {:<10} {:<20} {}\n",
+            row.handle, object, access, type_name, object_name
+        ));
+    }
+    let mut out = fenced(&table);
+    out.push_str(&format!(
+        "\nReturned {} of {} handle(s){} .\n",
+        report.handles.len(),
+        report.total,
+        if report.truncated { " (partial)" } else { "" }
+    ));
+    for row in &report.handles {
+        if let Some(error) = &row.inspection_error {
+            out.push_str(&format!(
+                "- `{}` inspection: {}\n",
+                row.handle,
+                structured::renderable(error)
+            ));
+        }
+    }
+    if let Some(continuation) = &report.continuation {
+        out.push_str(&format!("Continue after `{continuation}`.\n"));
+    }
+    if let Some(note) = &report.note {
+        out.push_str(&format!("{}\n", structured::renderable(note)));
     }
     render_restoration(&mut out, &report.restoration);
     out
