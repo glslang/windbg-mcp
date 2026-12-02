@@ -3084,9 +3084,9 @@ const MODEL_VISIBLE_CEILING: usize = 158_000;
 /// opener family. The new ceiling leaves 10,077 B (2.3%).
 ///
 /// **440,000 -> 475,000 for W2 symbolic inspection** (2026-12-01). The payload moves 429,923 ->
-/// 462,054 B. The five new result closures own most of the 32,131 B; source attribution is also
+/// 462,097 B. The five new result closures own most of the 32,174 B; source attribution is also
 /// inlined into `current_location`, `backtrace` and `disassemble` so each answer carries its own
-/// resolved/unavailable/stopped state. The new ceiling leaves 12,946 B (2.8%).
+/// resolved/unavailable/stopped state. The new ceiling leaves 12,903 B (2.7%).
 const WIRE_CEILING: usize = 475_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
