@@ -1,7 +1,7 @@
-//! Which of this server's ninety-six tools a run advertises.
+//! Which of this server's ninety-nine tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 155,755 bytes — roughly 39k tokens (measured 2026-12-02; every figure here moves with any edit
+//! 163,511 bytes — roughly 41k tokens (measured 2026-12-02; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one
@@ -23,7 +23,7 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         17   29,562  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         20   37,318  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         10   14,380  opening a target, ending it, and watching this server
@@ -39,7 +39,7 @@
 //! ```
 //!
 //! Those bytes are a measurement of **2026-12-02** and move with any edit to a description — the
-//! whole surface they are shares of is 96 tools, which is what the rows above sum to.
+//! whole surface they are shares of is 99 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
@@ -64,7 +64,7 @@
 //!
 //! A listener names its clients already ([`crate::client`]), and they do not have one budget
 //! between them: the arrangement this exists for is a local model that can hold thirty tools
-//! and a hosted client that can hold ninety-six, pointed at the same Windows box and the same debug
+//! and a hosted client that can hold ninety-nine, pointed at the same Windows box and the same debug
 //! sessions and told apart by their bearer tokens. So a client may be configured with a spec of
 //! its own — `WINDBG_MCP_TOOLS_<NAME>`, or a `tools` field in the credential file — and is served
 //! that instead of the run's. The run's `--tools` is the **default**, not a ceiling: a client's

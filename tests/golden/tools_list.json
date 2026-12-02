@@ -2,7 +2,7 @@
   "schemaDialects": [
     "https://json-schema.org/draft/2020-12/schema"
   ],
-  "toolCount": 96,
+  "toolCount": 99,
   "tools": [
     {
       "hints": {
@@ -829,6 +829,44 @@
         "position"
       ],
       "title": "Go to TTD position"
+    },
+    {
+      "hints": {
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "handles",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/HandleList",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "after: string|null",
+        "handle: string|null",
+        "limit: integer|null/uint32",
+        "process: any",
+        "session_id: string|null"
+      ],
+      "required": [],
+      "title": "Inspect handles"
     },
     {
       "hints": {
@@ -2142,6 +2180,49 @@
     },
     {
       "hints": {
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "search_memory",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/MemorySearch",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "limit: integer|null/uint32",
+        "pattern: ref(#/$defs/MemorySearchPatternArg)",
+        "process: any",
+        "session_id: string|null",
+        "size: integer/uint64",
+        "start: string"
+      ],
+      "required": [
+        "pattern",
+        "size",
+        "start"
+      ],
+      "title": "Search virtual memory"
+    },
+    {
+      "hints": {
         "destructive": null,
         "idempotent": null,
         "openWorld": false,
@@ -3289,6 +3370,45 @@
         "size"
       ],
       "title": "TTD: find accesses to a memory range"
+    },
+    {
+      "hints": {
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "virtual_memory",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/VirtualMemoryMap",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "address: string|null",
+        "end: string|null",
+        "limit: integer|null/uint32",
+        "process: any",
+        "session_id: string|null",
+        "start: string|null"
+      ],
+      "required": [],
+      "title": "Inspect virtual memory regions"
     },
     {
       "hints": {

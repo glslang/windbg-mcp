@@ -36,8 +36,8 @@
 //! # What a name buys besides isolation
 //!
 //! A **tool surface of its own**. A client is a budget as much as it is a boundary: the
-//! arrangement this listener was built for is a local model that can hold thirty tools beside a
-//! hosted client that can hold ninety-six, on the same box and against the same debug sessions. So
+//! arrangement this listener was built for is a local model that can hold thirty-three tools beside
+//! a hosted client that can hold ninety-nine, on the same box and against the same debug sessions. So
 //! a credential may carry a [`crate::toolset::Toolset`] as well as a name — configured beside the
 //! token, under the same variable prefix or in the same file entry — and a client that names none
 //! is served whatever the run serves. That is `FOLLOWUPS.md` item 36, and the identity above is
