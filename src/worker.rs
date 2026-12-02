@@ -9501,7 +9501,7 @@ fn wait_section(
             return structured::HangWaitSection {
                 status: structured::HangSectionStatus::Error,
                 note: Some(error),
-                source: Some("windows_wct_in_process".into()),
+                source: Some("windows_wct_local_process".into()),
                 chains: Vec::new(),
                 edges: Vec::new(),
                 cycles: Vec::new(),
@@ -9565,9 +9565,9 @@ fn wait_section(
         structured::HangSectionStatus::Ok
     };
     let mut notes = vec![
-        "WCT covers supported in-process user-mode waits. A single thread node can mean running, \
-         not blocked, or an unsupported wait; absence of a cycle is not proof that every possible \
-         deadlock class was ruled out."
+        "WCT covers supported waits in the selected local user-mode process. A single thread node \
+         can mean running, not blocked, or an unsupported wait; absence of a cycle is not proof \
+         that every possible deadlock class was ruled out."
             .into(),
     ];
     if inventory_truncated {
@@ -9586,7 +9586,7 @@ fn wait_section(
     structured::HangWaitSection {
         status,
         note: joined_errors(notes),
-        source: Some("windows_wct_in_process".into()),
+        source: Some("windows_wct_local_process".into()),
         chains,
         edges,
         cycles,

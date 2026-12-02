@@ -8392,7 +8392,7 @@ fn hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target() {
     );
     assert_eq!(deadlock["waits"]["status"], "ok", "{deadlock}");
     assert_eq!(
-        deadlock["waits"]["source"], "windows_wct_in_process",
+        deadlock["waits"]["source"], "windows_wct_local_process",
         "{deadlock}"
     );
     assert_eq!(deadlock["waits"]["deadlock_detected"], true, "{deadlock}");
