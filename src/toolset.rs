@@ -1,7 +1,7 @@
 //! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 163,500 bytes — roughly 41k tokens (measured 2026-12-02; every figure here moves with any edit
+//! 171,694 bytes — roughly 43k tokens (measured 2026-12-02; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one

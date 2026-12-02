@@ -2881,7 +2881,13 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// tools. Their 7,745 B buy separate bounded contracts for region inventory, hole-preserving byte
 /// search, and live-local handle enumeration/recorded handle inspection. No existing tool row
 /// moved. The new ceiling leaves 3,500 B (2.1%).
-const MODEL_VISIBLE_CEILING: usize = 167_000;
+///
+/// **167,000 -> 176,000 for W5 verified state mutation** (2026-12-02). `write_memory`,
+/// `write_register`, `set_breakpoint_enabled`, `event_filters` and `set_event_filter` move the
+/// measured surface 163,500 -> 171,694 B across 99 -> 104 tools. The 8,194 B buy guarded writes
+/// with explicit readback, breakpoint state confirmation, and separate read-only/mutating event
+/// filter contracts. The new ceiling leaves 4,306 B (2.5%).
+const MODEL_VISIBLE_CEILING: usize = 176_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3107,7 +3113,12 @@ const MODEL_VISIBLE_CEILING: usize = 167_000;
 /// rows and their array commas move the payload 474,003 -> 494,875 B. Each output owns one result
 /// closure; no shared type was added to an existing tool, so no existing row moves. The new
 /// ceiling leaves 10,125 B (2.0%).
-const WIRE_CEILING: usize = 505_000;
+///
+/// **505,000 -> 530,000 for W5 verified state mutation** (2026-12-02). The five new rows and
+/// their array commas move the payload 494,875 -> 519,195 B. Each mutation result keeps its own
+/// before/requested/observed or policy-readback evidence; no existing output closure grew. The
+/// new ceiling leaves 10,805 B (2.1%).
+const WIRE_CEILING: usize = 530_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
