@@ -7871,7 +7871,7 @@ int main(void)
 }
 "#;
 
-fn vcvars_native() -> Option<std::path::PathBuf> {
+fn vcvars(script: &str) -> Option<std::path::PathBuf> {
     let vswhere = std::path::PathBuf::from(std::env::var_os("ProgramFiles(x86)")?)
         .join("Microsoft Visual Studio")
         .join("Installer")
@@ -7888,12 +7888,16 @@ fn vcvars_native() -> Option<std::path::PathBuf> {
         .join("VC")
         .join("Auxiliary")
         .join("Build")
-        .join(if cfg!(target_arch = "aarch64") {
-            "vcvarsarm64.bat"
-        } else {
-            "vcvars64.bat"
-        });
+        .join(script);
     script.is_file().then_some(script)
+}
+
+fn vcvars_native() -> Option<std::path::PathBuf> {
+    vcvars(if cfg!(target_arch = "aarch64") {
+        "vcvarsarm64.bat"
+    } else {
+        "vcvars64.bat"
+    })
 }
 
 struct W2Fixtures {
@@ -8644,6 +8648,485 @@ fn hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target() {
         json!({ "session_id": &sleeping }),
         TARGET_STEP,
     );
+}
+
+const W4_NATIVE_FIXTURE: &str = r#"
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct W4_METADATA {
+    DWORD magic;
+    DWORD version;
+    DWORD page_size;
+    DWORD machine;
+    ULONGLONG base;
+    ULONGLONG file_handle;
+    ULONGLONG named_event;
+    ULONGLONG unnamed_event;
+    ULONGLONG pipe_read;
+    ULONGLONG invalid_handle;
+    ULONGLONG process_id;
+} W4_METADATA;
+
+static void publish(const char *path, const W4_METADATA *metadata)
+{
+    DWORD written = 0;
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) ExitProcess(20);
+    if (!WriteFile(file, metadata, sizeof(*metadata), &written, NULL) ||
+        written != sizeof(*metadata)) ExitProcess(21);
+    CloseHandle(file);
+}
+
+int main(int argc, char **argv)
+{
+    SYSTEM_INFO system_info;
+    unsigned char *base;
+    DWORD old_protection = 0;
+    char object_path[MAX_PATH];
+    wchar_t event_name[128];
+    HANDLE object_file;
+    HANDLE named_event;
+    HANDLE unnamed_event;
+    HANDLE pipe_read;
+    HANDLE pipe_write;
+    HANDLE invalid;
+    W4_METADATA metadata;
+    static const char sentinel[] = "W4_SEARCH_SENTINEL";
+
+    if (argc != 2) return 2;
+    GetSystemInfo(&system_info);
+    base = (unsigned char *)VirtualAlloc(NULL, system_info.dwPageSize * 3,
+                                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (base == NULL) return 3;
+    memcpy(base + 64, sentinel, sizeof(sentinel));
+    memcpy(base + system_info.dwPageSize * 2 + 64, sentinel, sizeof(sentinel));
+    if (!VirtualProtect(base + system_info.dwPageSize, system_info.dwPageSize,
+                        PAGE_NOACCESS, &old_protection)) return 4;
+
+    if (strcpy_s(object_path, sizeof(object_path), argv[1]) != 0 ||
+        strcat_s(object_path, sizeof(object_path), ".object") != 0) return 5;
+    object_file = CreateFileA(object_path, GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (object_file == INVALID_HANDLE_VALUE) return 6;
+    if (swprintf_s(event_name, _countof(event_name), L"Local\\windbg-mcp-w4-%lu-%lx",
+                   GetCurrentProcessId(),
+#if defined(_M_ARM64)
+                   0xaa64UL
+#else
+                   0x8664UL
+#endif
+                   ) < 0) return 7;
+    named_event = CreateEventW(NULL, TRUE, FALSE, event_name);
+    unnamed_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (named_event == NULL || unnamed_event == NULL) return 8;
+    if (!CreatePipe(&pipe_read, &pipe_write, NULL, 0)) return 9;
+    invalid = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (invalid == NULL) return 10;
+    CloseHandle(invalid);
+
+    memset(&metadata, 0, sizeof(metadata));
+    metadata.magic = 0x574d3457UL;
+    metadata.version = 1;
+    metadata.page_size = system_info.dwPageSize;
+#if defined(_M_ARM64)
+    metadata.machine = 0xaa64UL;
+#else
+    metadata.machine = 0x8664UL;
+#endif
+    metadata.base = (ULONGLONG)(uintptr_t)base;
+    metadata.file_handle = (ULONGLONG)(uintptr_t)object_file;
+    metadata.named_event = (ULONGLONG)(uintptr_t)named_event;
+    metadata.unnamed_event = (ULONGLONG)(uintptr_t)unnamed_event;
+    metadata.pipe_read = (ULONGLONG)(uintptr_t)pipe_read;
+    metadata.invalid_handle = (ULONGLONG)(uintptr_t)invalid;
+    metadata.process_id = GetCurrentProcessId();
+    publish(argv[1], &metadata);
+    Sleep(INFINITE);
+    CloseHandle(pipe_write);
+    return 0;
+}
+"#;
+
+struct W4FixtureBinary {
+    architecture: &'static str,
+    machine: u32,
+    exe: std::path::PathBuf,
+}
+
+struct W4Fixtures {
+    root: std::path::PathBuf,
+    binaries: Vec<W4FixtureBinary>,
+}
+
+impl Drop for W4Fixtures {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn w4_fixtures() -> Option<W4Fixtures> {
+    let candidates: &[(&str, u32, &str)] = if cfg!(target_arch = "aarch64") {
+        &[
+            ("arm64", 0xaa64, "vcvarsarm64.bat"),
+            ("x64", 0x8664, "vcvars64.bat"),
+        ]
+    } else {
+        &[("x64", 0x8664, "vcvars64.bat")]
+    };
+    if candidates
+        .iter()
+        .all(|(_, _, script)| vcvars(script).is_none())
+    {
+        return None;
+    }
+
+    let root = std::env::temp_dir().join(format!("windbg-mcp-w4-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create the W4 fixture directory");
+    let source = root.join("w4fixture.c");
+    std::fs::write(&source, W4_NATIVE_FIXTURE).expect("write the W4 fixture source");
+    let mut binaries = Vec::new();
+    for &(architecture, machine, script_name) in candidates {
+        let vcvars = vcvars(script_name)
+            .unwrap_or_else(|| panic!("the W4 {architecture} acceptance needs {script_name}"));
+        let target = root.join(architecture);
+        std::fs::create_dir_all(&target).expect("create a W4 architecture directory");
+        let exe = target.join("w4fixture.exe");
+        let script = target.join("build-w4.cmd");
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\ncall \"{}\" >nul\r\n\
+                 cl /nologo /Od /MT /W4 /Fo:\"{}\" /Fe:\"{}\" \"{}\" \
+                 /link /INCREMENTAL:NO\r\n",
+                vcvars.display(),
+                target.join("w4fixture.obj").display(),
+                exe.display(),
+                source.display(),
+            ),
+        )
+        .expect("write the W4 fixture build script");
+        let built = Command::new("cmd")
+            .arg("/c")
+            .arg(&script)
+            .output()
+            .expect("run the native C compiler");
+        assert!(
+            built.status.success() && exe.is_file(),
+            "the W4 {architecture} fixture did not compile:\n{}\n{}",
+            String::from_utf8_lossy(&built.stdout),
+            String::from_utf8_lossy(&built.stderr),
+        );
+        binaries.push(W4FixtureBinary {
+            architecture,
+            machine,
+            exe,
+        });
+    }
+    Some(W4Fixtures { root, binaries })
+}
+
+#[derive(Debug)]
+struct W4Metadata {
+    page_size: u64,
+    machine: u32,
+    base: u64,
+    file_handle: u64,
+    named_event: u64,
+    unnamed_event: u64,
+    pipe_read: u64,
+    invalid_handle: u64,
+    process_id: u64,
+}
+
+fn read_w4_metadata(path: &std::path::Path) -> Option<W4Metadata> {
+    let bytes = std::fs::read(path).ok()?;
+    let word = |offset: usize| {
+        bytes
+            .get(offset..offset + 4)
+            .map(|value| u32::from_le_bytes(value.try_into().expect("four bytes")))
+    };
+    let quad = |offset: usize| {
+        bytes
+            .get(offset..offset + 8)
+            .map(|value| u64::from_le_bytes(value.try_into().expect("eight bytes")))
+    };
+    if word(0)? != 0x574d3457 || word(4)? != 1 {
+        return None;
+    }
+    Some(W4Metadata {
+        page_size: word(8)? as u64,
+        machine: word(12)?,
+        base: quad(16)?,
+        file_handle: quad(24)?,
+        named_event: quad(32)?,
+        unnamed_event: quad(40)?,
+        pipe_read: quad(48)?,
+        invalid_handle: quad(56)?,
+        process_id: quad(64)?,
+    })
+}
+
+fn stop_w4_fixture(
+    server: &mut Server,
+    fixtures: &W4Fixtures,
+    binary: &W4FixtureBinary,
+) -> (String, W4Metadata) {
+    let ready = fixtures
+        .root
+        .join(format!("ready-{}.metadata", binary.architecture));
+    let _ = std::fs::remove_file(&ready);
+    let session = server.open_session(
+        "launch",
+        json!({
+            "command_line": format!("\"{}\" \"{}\"", binary.exe.display(), ready.display())
+        }),
+        TARGET_STEP,
+    );
+    let started = server.tool_data(
+        "continue_async",
+        json!({ "session_id": &session, "max_run_ms": 300000 }),
+        TARGET_STEP,
+    );
+    let execution = started["execution"]
+        .as_str()
+        .expect("a fixture run mints an execution handle")
+        .to_string();
+    let ready_deadline = Instant::now() + Duration::from_secs(15);
+    let mut metadata = None;
+    while metadata.is_none() && Instant::now() < ready_deadline {
+        metadata = read_w4_metadata(&ready);
+        if metadata.is_none() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    server.tool_data(
+        "break_in",
+        json!({ "session_id": &session, "execution": &execution }),
+        TARGET_STEP,
+    );
+    let stopped = server.tool_data(
+        "wait_for_stop",
+        json!({
+            "session_id": &session,
+            "execution": &execution,
+            "timeout_ms": 30000
+        }),
+        TARGET_STEP,
+    );
+    assert!(stopped["stop"].is_object(), "{stopped}");
+    let metadata = metadata.unwrap_or_else(|| {
+        panic!(
+            "the {} fixture did not publish metadata within 15 seconds",
+            binary.architecture
+        )
+    });
+    assert_eq!(metadata.machine, binary.machine);
+    (session, metadata)
+}
+
+fn w4_handle(inventory: &Value, handle: u64) -> &Value {
+    let value = format!("{handle:#x}");
+    inventory["handles"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["handle"] == value))
+        .unwrap_or_else(|| panic!("handle {value} is absent from {inventory}"))
+}
+
+/// W4's live-user gate runs native ARM64 and emulated x64 debuggees on the ARM64 acceptance
+/// host. It compares typed region facts to `!address`, scans across a committed no-access page,
+/// and joins the host handle inventory to DbgEng names without collapsing absent or failed data.
+#[test]
+fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
+    if !launch_tier() {
+        return;
+    }
+    let Some(fixtures) = w4_fixtures() else {
+        skip("native MSVC build tools are not installed");
+        return;
+    };
+    let mut server = Server::started();
+
+    for binary in &fixtures.binaries {
+        let (session, metadata) = stop_w4_fixture(&mut server, &fixtures, binary);
+        let range_end = metadata.base + metadata.page_size * 3;
+        let map = server.tool_data(
+            "virtual_memory",
+            json!({
+                "session_id": &session,
+                "start": format!("{:#x}", metadata.base),
+                "end": format!("{range_end:#x}"),
+                "limit": 8
+            }),
+            TARGET_STEP,
+        );
+        let regions = map["regions"].as_array().expect("virtual-memory rows");
+        assert_eq!(regions.len(), 3, "{}: {map}", binary.architecture);
+        assert_eq!(
+            regions
+                .iter()
+                .filter_map(|row| row["size"].as_u64())
+                .sum::<u64>(),
+            metadata.page_size * 3,
+            "{}: {map}",
+            binary.architecture
+        );
+        let middle = metadata.base + metadata.page_size;
+        let query = server.tool_data(
+            "virtual_memory",
+            json!({
+                "session_id": &session,
+                "address": format!("{middle:#x}")
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(query["query_address"], format!("{middle:#x}"), "{query}");
+        assert_eq!(
+            query["regions"][0]["base"],
+            format!("{middle:#x}"),
+            "{query}"
+        );
+        assert!(
+            query["regions"][0]["protection"]["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag == "no_access")),
+            "{query}"
+        );
+        for (index, protection) in ["read_write", "no_access", "read_write"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(regions[index]["state"], "committed", "{map}");
+            assert!(
+                regions[index]["protection"]["flags"]
+                    .as_array()
+                    .is_some_and(|flags| flags.iter().any(|flag| flag == protection)),
+                "{} page {index}: {map}",
+                binary.architecture
+            );
+            let address = metadata.base + metadata.page_size * index as u64;
+            let raw = server.tool_text(
+                "execute",
+                json!({
+                    "session_id": &session,
+                    "command": format!("!address {address:#x}")
+                }),
+                TARGET_STEP,
+            );
+            let expected = if protection == "read_write" {
+                "PAGE_READWRITE"
+            } else {
+                "PAGE_NOACCESS"
+            };
+            assert!(
+                raw.contains("MEM_COMMIT") && raw.contains(expected),
+                "{} page {index} disagrees with !address:\n{raw}",
+                binary.architecture
+            );
+        }
+
+        let search = server.tool_data(
+            "search_memory",
+            json!({
+                "session_id": &session,
+                "start": format!("{:#x}", metadata.base),
+                "size": metadata.page_size * 3,
+                "pattern": { "kind": "ascii", "text": "W4_SEARCH_SENTINEL" },
+                "limit": 8
+            }),
+            TARGET_STEP,
+        );
+        let expected_matches = [
+            metadata.base + 64,
+            metadata.base + metadata.page_size * 2 + 64,
+        ]
+        .map(|address| format!("{address:#x}"));
+        let matches: Vec<_> = search["matches"]
+            .as_array()
+            .expect("search matches")
+            .iter()
+            .filter_map(|row| row["address"].as_str())
+            .collect();
+        assert_eq!(
+            matches, expected_matches,
+            "{}: {search}",
+            binary.architecture
+        );
+        assert_eq!(search["matches_found"], 2, "{search}");
+        assert_eq!(search["bytes_unreadable"], metadata.page_size, "{search}");
+        assert!(
+            search["holes"]
+                .as_array()
+                .is_some_and(|holes| holes.iter().any(|hole| {
+                    hole["kind"] == "unreadable" && hole["size"] == metadata.page_size
+                })),
+            "{}: {search}",
+            binary.architecture
+        );
+
+        let inventory = server.tool_data(
+            "handles",
+            json!({ "session_id": &session, "limit": 2000 }),
+            TARGET_STEP,
+        );
+        assert_eq!(
+            inventory["process"]["system_id"], metadata.process_id,
+            "{inventory}"
+        );
+        let file = w4_handle(&inventory, metadata.file_handle);
+        assert_eq!(file["type_name"]["value"], "File", "{file}");
+        assert_eq!(file["object_name"]["state"], "present", "{file}");
+        assert!(
+            file["object_name"]["value"]
+                .as_str()
+                .is_some_and(|name| name.ends_with(".object")),
+            "{file}"
+        );
+        let named = w4_handle(&inventory, metadata.named_event);
+        assert_eq!(named["type_name"]["value"], "Event", "{named}");
+        assert_eq!(named["object_name"]["state"], "present", "{named}");
+        assert!(
+            named["object_name"]["value"]
+                .as_str()
+                .is_some_and(|name| name.contains("windbg-mcp-w4")),
+            "{named}"
+        );
+        let unnamed = w4_handle(&inventory, metadata.unnamed_event);
+        assert_eq!(unnamed["type_name"]["value"], "Event", "{unnamed}");
+        assert_eq!(unnamed["object_name"]["state"], "absent", "{unnamed}");
+
+        let pipe = w4_handle(&inventory, metadata.pipe_read);
+        assert!(
+            matches!(
+                pipe["object_name"]["state"].as_str(),
+                Some("present" | "unreadable")
+            ),
+            "the pipe must advertise a name even when DbgEng cannot return it: {pipe}"
+        );
+        let invalid = server.tool_data(
+            "handles",
+            json!({
+                "session_id": &session,
+                "handle": format!("{:#x}", metadata.invalid_handle)
+            }),
+            TARGET_STEP,
+        );
+        assert!(
+            invalid["handles"][0]["inspection_error"].is_string(),
+            "{invalid}"
+        );
+        assert!(invalid["handles"][0]["object_name"].is_null(), "{invalid}");
+
+        server.call_tool(
+            "end_session",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+    }
 }
 
 /// A recorded kernel target keeps the useful half of W3: bounded processor stacks. It cannot be
