@@ -8227,28 +8227,28 @@ const W3_NATIVE_FIXTURE: &str = r#"
 #include <windows.h>
 #include <string.h>
 
-static CRITICAL_SECTION lock_a;
-static CRITICAL_SECTION lock_b;
+static HANDLE mutex_a;
+static HANDLE mutex_b;
 static volatile LONG ready = 0;
 static volatile unsigned __int64 spin_sink = 1;
 
 static DWORD WINAPI deadlock_a(void *unused)
 {
     (void)unused;
-    EnterCriticalSection(&lock_a);
+    if (WaitForSingleObject(mutex_a, INFINITE) != WAIT_OBJECT_0) return 10;
     InterlockedIncrement(&ready);
     while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
-    EnterCriticalSection(&lock_b);
+    WaitForSingleObject(mutex_b, INFINITE);
     return 0;
 }
 
 static DWORD WINAPI deadlock_b(void *unused)
 {
     (void)unused;
-    EnterCriticalSection(&lock_b);
+    if (WaitForSingleObject(mutex_b, INFINITE) != WAIT_OBJECT_0) return 11;
     InterlockedIncrement(&ready);
     while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
-    EnterCriticalSection(&lock_a);
+    WaitForSingleObject(mutex_a, INFINITE);
     return 0;
 }
 
@@ -8269,8 +8269,9 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
     if (strcmp(argv[1], "deadlock") == 0) {
-        InitializeCriticalSection(&lock_a);
-        InitializeCriticalSection(&lock_b);
+        mutex_a = CreateMutexW(NULL, FALSE, NULL);
+        mutex_b = CreateMutexW(NULL, FALSE, NULL);
+        if (!mutex_a || !mutex_b) return 8;
         if (!CreateThread(NULL, 0, deadlock_a, NULL, 0, NULL)) return 3;
         if (!CreateThread(NULL, 0, deadlock_b, NULL, 0, NULL)) return 4;
     } else if (strcmp(argv[1], "spin") == 0) {
