@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Hang and deadlock triage is one bounded structured survey (workflow gate W3).** New
+  `hang_triage` returns independent process, thread, stack, cumulative-CPU and wait sections,
+  preserving useful evidence when another source is partial or unavailable. Windows Wait Chain
+  Traversal is restricted to a live local user process, validates the returned PID/TID, and
+  reports a deadlock only when WCT's cycle signal is backed by concrete owner edges that close.
+  Dumps, traces, remote processes and kernels never join recorded TIDs to host threads. All
+  selected threads share a cancellable five-second asynchronous WCT budget, and the isolated
+  worker enables the privilege Windows requires. CPU time is explicitly cumulative 100 ns
+  accounting rather than sampled utilization. dbgscope revision
+  `e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` supplies the typed thread timing primitive and
+  preserves every validity bit as optional data.
 - **Common symbolic inspection is structured and bounded (workflow gate W2).** New `evaluate`,
   `symbols`, `inspect_type`, `locals` and `set_source_path` tools cover MASM values, exact/nearest/
   wildcard symbol lookup, PDB layouts and typed instance bytes, explicit-frame arguments and
@@ -17,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   context they used and whether restoration was confirmed; missing private symbols are
   unavailable rather than empty, while native stacks, numeric disassembly and module+RVA
   coordinates remain usable. The implementation pins dbgscope's matching bounded symbol APIs at
-  `d14871fa17c9f38d361079280b4b4bd949bb6fa0`.
+  `e4e2ad5914df6d433e59f2bdf9e515af19e9daf1`, which also contains W3's typed thread timing.
 - **The server serves its own skills over MCP** (the skills extension, SEP-2640,
   `io.modelcontextprotocol/skills`). `skills/list`, `skills/get` and `resources/read` carry the
   playbooks the Claude Code plugin installs, so a client with no plugin — a listener's remote

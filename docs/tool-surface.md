@@ -6,9 +6,9 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
-serves all ninety-five tools. Their definitions are paid before the model has asked anything, once
+serves all ninety-six tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
-figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-01, rather than
+figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-02, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -25,10 +25,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 72 | 117,267 B |
-| `all` | 95 | 153,239 B |
-| `session,inspect,exec,crash` | 39 | 63,065 B |
-| `session,inspect,crash` | 29 | 47,825 B |
+| *(absent)* — ordinary groups | 73 | 119,783 B |
+| `all` | 96 | 155,755 B |
+| `session,inspect,exec,crash` | 40 | 65,581 B |
+| `session,inspect,crash` | 30 | 50,341 B |
 | `crash` | 13 | 20,687 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
@@ -63,8 +63,8 @@ is written into the command line the SCM stores, and read back at every start). 
 **run's** surface, and under stdio it is the whole story: one process, one client.
 
 A `--listen` server names its clients, and **a client may be served a surface of its own** — which
-is what lets one listener hold a local model that can fit twenty-nine tools beside a hosted client
-that can hold ninety-five, against the same debug sessions:
+is what lets one listener hold a local model that can fit thirty tools beside a hosted client
+that can hold ninety-six, against the same debug sessions:
 
 ```pwsh
 setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"

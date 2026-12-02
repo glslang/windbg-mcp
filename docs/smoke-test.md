@@ -42,7 +42,7 @@ clock says *some* tier had work to do; which one is a `RAN:`/`SKIPPED` line, not
 | Tier | Gate | Needs | Catches |
 | --- | --- | --- | --- |
 | **Protocol** | always | no debugger, no target, and no network off this machine — it does bind a loopback port for the listener | transport, revision negotiation, tool-surface drift, and the listener's lease up to the point a session is opened |
-| **Debugger** | `WINDBG_MCP_SMOKE_DUMP=1` | `dbgeng.dll`, the checked-in sample dump, and a live user-mode target for the fifteen that want one (counted 2026-10-13) — `cmd.exe` for the thirteen that launch it, `ping` for the one that attaches, and a 32-bit C program the harness compiles with the host's x86 toolchain for the one that measures x86's calling convention, which stands down without one | `dbgscope` / DbgEng regressions, a lease expiry releasing a real engine worker, driving execution on a live user-mode target synchronously and asynchronously, what ending a session does to it, and — over a seeded randomised sequence — that a session is always in one of its three states and never half-answering |
+| **Debugger** | `WINDBG_MCP_SMOKE_DUMP=1` | `dbgeng.dll`, the checked-in sample dumps, and live user-mode fixtures — stock commands plus native C programs the harness compiles with the host MSVC toolchains; an architecture-specific fixture stands down when its compiler is absent | `dbgscope` / DbgEng regressions, typed context and symbolic inspection, live hang/deadlock evidence, a lease expiry releasing a real engine worker, execution synchronously and asynchronously, teardown behavior, and — over a seeded randomised sequence — that a session is always in one of its three states and never half-answering |
 | **Bounded command** | `--ignored` | `dbgeng.dll`, the sample dump, ~1 minute | the watchdog wiring, which now spans two processes |
 | **Live kernel** | `--ignored` + `WINDBG_MCP_SMOKE_KERNEL` | a live kernel target you can freeze — KDNET, or serial | that a kernel attach *lands*, coexists, and is let go — by `end_session` and by a disconnect; and that a `debug_batch` which patches a byte of the running kernel puts it back |
 | **Live hypervisor** | `--ignored` + `WINDBG_MCP_SMOKE_HYPERVISOR_PROFILE`; two more variables below | a disposable Microsoft hypervisor target, reached by its own configured profile | separate detach-only tests for default and experimental announcement attach; broader identity, inspection, step, and breakpoint-management test; [runbook, independent health checks, and limits](hypervisor-debugging.md#validation) |
@@ -62,6 +62,16 @@ exercises that nothing else does is a real `dbgeng.dll`, and there is a differen
 ([#134](https://github.com/glslang/windbg-mcp/issues/134)). No two entries share a cargo
 cache — the key is the runner label, not the architecture — and no entry's failure cancels
 another's.
+
+W3's `hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target` fixture builds one
+native program with deadlock, spin and sleep modes. The deadlock is two mutex owners waiting on
+each other, so WCT evidence remains observable while DbgEng has stopped the process; the test
+requires two concrete edges and one closed cycle. The spinner must lead cumulative CPU accounting
+without acquiring a deadlock verdict, and the sleeper must produce neither cycle nor sampled-hot
+claim. The deadlocked process is also dumped and reopened: stacks remain useful while the wait
+section is explicitly unavailable because recorded TIDs are never joined to this host.
+`kernel_hang_triage_keeps_stacks_and_declines_host_wait_chains` repeats the independent-section
+contract against the checked-in kernel dump. Both are in the ordinary debugger tier.
 
 **The ARM64 entry names an image, not the moving label**, and that is what `FOLLOWUPS.md` item 32
 was about. `windows-11-arm` names whatever ARM64 image GitHub currently ships, and between

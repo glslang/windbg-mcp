@@ -98,6 +98,30 @@ A capture session and a live-control session have a page of their own,
 [`docs/secure-kernel/sessions.md`](secure-kernel/sessions.md): what each admits, what it refuses,
 and what ending one does. Everything else on this page applies to both.
 
+## Taking a bounded hang snapshot
+
+`hang_triage` expects the target to be stopped and performs the all-thread coordination in one
+worker operation. For a live process that must first reach its hung state, use
+`continue_async`, reproduce or wait for the hang, then `break_in` and `wait_for_stop` before the
+survey. Do not pipeline those calls: the session is serial, and the stop must be collected before
+the stack and context reads begin.
+
+The survey owns one outer debugger-context guard. It may select the requested user process and
+each bounded thread in turn, but `restoration.status` says whether the original process, thread and
+frame selection was restored. Its process, thread, stack, CPU and wait sections fail independently;
+a dump can therefore return useful stacks while its host wait-chain section is `unavailable`.
+`thread_limit` bounds every per-thread section together, `frames` bounds each stack, and
+`process_limit` bounds only the inventory rows. A selected process outside the process-row cap is
+still retained separately.
+
+Windows wait ownership is queried only for a live local user process and only after its PID/TIDs
+are matched back to the selected debuggee. Dumps, traces, remote targets and kernel targets are
+never joined to host thread numbers. Read `waits.deadlock_detected` as a positive finding only: it
+requires both WCT's cycle signal and concrete waiter→object→owner edges that close. `false` means no
+closed cycle was available in this source and coverage, not “the target is deadlock-free.” CPU rows
+are cumulative lifetime accounting; compare two surveys over a known interval if a rate is needed.
+See [Hang and deadlock triage](hang-triage.md) for the complete workflow.
+
 ## Running a target asynchronously
 
 `go` and the stepping tools wait for the next stop and answer with it, which is what almost every

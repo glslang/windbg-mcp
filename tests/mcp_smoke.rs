@@ -2871,6 +2871,10 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// across 90 -> 95 tools. The 9,689 B buy bounded expression, exact/nearest/pattern symbol,
 /// PDB-layout/value, explicit-frame locals and source-path contracts; the new ceiling leaves
 /// 4,761 B (3.1%).
+///
+/// **W3 hang triage stays under 158,000** (2026-12-02). `hang_triage` adds 2,516 B and moves the
+/// surface to 155,755 B across 96 tools. Its schema names the independent-section contract and
+/// bounded inputs; the fixed ceiling retains 2,245 B (1.4%).
 const MODEL_VISIBLE_CEILING: usize = 158_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3087,6 +3091,11 @@ const MODEL_VISIBLE_CEILING: usize = 158_000;
 /// 462,097 B. The five new result closures own most of the 32,174 B; source attribution is also
 /// inlined into `current_location`, `backtrace` and `disassemble` so each answer carries its own
 /// resolved/unavailable/stopped state. The new ceiling leaves 12,903 B (2.7%).
+///
+/// **W3 hang triage stays under 475,000** (2026-12-02). Its 11,905 B tool row plus the array comma
+/// move the payload to 474,003 B. The 9,234 B output schema is the cost of keeping process,
+/// thread, stack, cumulative-CPU and wait evidence independently typed. The fixed ceiling now has
+/// 997 B (0.2%) left; another schema-bearing tool needs a surface reduction or an explicit bump.
 const WIRE_CEILING: usize = 475_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -4178,6 +4187,7 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ("end_session", json!({}), "error"),
         ("processes", json!({}), "error"),
         ("threads", json!({}), "error"),
+        ("hang_triage", json!({}), "error"),
         ("registers", json!({}), "error"),
         ("current_location", json!({}), "error"),
         (
@@ -5461,7 +5471,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 13 of 95 tools (session, crash)"),
+        log.contains("serving 13 of 96 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5483,7 +5493,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 13 of 95 tools (session, crash)",
+            "except bench serves 13 of 96 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5547,7 +5557,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 26 of 95 tools (session, inspect) — except bench serves 13 of 95 tools \
+            "serving 27 of 96 tools (session, inspect) — except bench serves 13 of 96 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -12579,6 +12589,12 @@ fn tool_results_stay_within_their_budget() {
         ("registers", json!({}), 5_000, 6_000),
         ("current_location", json!({}), 900, 1_200),
         ("backtrace", json!({}), 3_000, 4_000),
+        (
+            "hang_triage",
+            json!({ "thread_limit": 8, "frames": 8 }),
+            20_000,
+            24_000,
+        ),
         ("disassemble", json!({}), 4_000, 6_000),
         // One page of rows rather than the whole table since the row cap landed — the ceiling
         // moved 73,000 -> 24,000 with it, and is the figure that would catch the cap being lost.

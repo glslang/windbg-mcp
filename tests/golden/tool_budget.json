@@ -235,6 +235,15 @@
       "wire": 743
     },
     {
+      "annotations": 124,
+      "description": 784,
+      "inputSchema": 1680,
+      "modelVisible": 2516,
+      "name": "hang_triage",
+      "outputSchema": 9234,
+      "wire": 11905
+    },
+    {
       "annotations": 128,
       "description": 229,
       "inputSchema": 1196,
@@ -857,15 +866,15 @@
     }
   ],
   "totals": {
-    "annotations": 10597,
-    "description": 53435,
-    "inputSchema": 94688,
+    "annotations": 10721,
+    "description": 54219,
+    "inputSchema": 96368,
     "instructions": 2022,
-    "modelVisible": 153239,
-    "outputSchema": 295434,
-    "payload": 462097,
-    "tools": 95,
-    "wire": 461991,
+    "modelVisible": 155755,
+    "outputSchema": 304668,
+    "payload": 474003,
+    "tools": 96,
+    "wire": 473896,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

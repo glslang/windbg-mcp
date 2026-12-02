@@ -5,16 +5,38 @@ ordered delivery gates. It is a roadmap, not a claim that every proposed public
 tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
-Implementation status, 2026-12-01: **W2 is complete.** dbgscope revision
-`d14871fa17c9f38d361079280b4b4bd949bb6fa0` supplies bounded expression, symbol,
-type, typed-data, scope and source primitives; this repository pins that exact
-revision and exposes `evaluate`, `symbols`, `inspect_type`, `locals` and
-`set_source_path`. `current_location` always carries source attribution, while
-frames and instructions resolve it only when requested. Symbol/source work shares
-the caller's deadline, scoped frame reads restore the prior debugger context, and
-an empty DbgEng scope is unavailable rather than a false claim that the function
-has no variables: the engine's zero count cannot distinguish a genuinely empty
-function from a public/stripped PDB that omitted its locals.
+Implementation status, 2026-12-02: **W3 v1 is complete.** dbgscope revision
+`e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` adds typed thread-basic timing
+information with validity bits preserved as optional fields; this repository pins
+that exact revision. `hang_triage` takes one bounded process/thread snapshot with
+per-thread stacks, target-recorded cumulative CPU time, and Windows Wait Chain
+Traversal evidence for a live local user process. Every source has an independent
+status. Dumps, traces, remote processes and kernels decline the host wait join;
+kernel v1 still returns bounded processor stacks. A deadlock verdict requires both
+WCT's cycle signal and concrete waiter/object/owner edges that close.
+
+The W3 native ARM64 acceptance uses one MSVC fixture in mutex-deadlock, CPU-spin
+and sleep modes. The deadlock returns two edges and one closed cycle; the known
+spinner leads cumulative CPU accounting without a deadlock verdict; the sleeper
+returns neither. Reopening a full dump of the deadlock retains useful stacks and
+marks waits unavailable, and the checked-in kernel dump does the same for bounded
+processor stacks. The first live run exposed that WCT's “in-process” flag referred
+to the worker rather than its debuggee; the final path uses the explicit
+cross-process and critical-section flags, enables `SeDebugPrivilege` inside the
+disposable worker, and validates the first returned PID/TID before trusting a
+chain. A stopped critical-section fixture still returned only root nodes on this
+Windows build, so v1 claims supported wait coverage and the acceptance uses mutex
+ownership; critical-section and kernel lock adapters remain W3 v2.
+
+W2 remains complete in the same dbgscope pin, which also supplies its bounded
+expression, symbol, type, typed-data, scope and source primitives. This repository
+exposes `evaluate`, `symbols`, `inspect_type`, `locals` and `set_source_path`.
+`current_location` always carries source attribution, while frames and instructions
+resolve it only when requested. Symbol/source work shares the caller's deadline,
+scoped frame reads restore the prior debugger context, and an empty DbgEng scope is
+unavailable rather than a false claim that the function has no variables: the
+engine's zero count cannot distinguish a genuinely empty function from a
+public/stripped PDB that omitted its locals.
 
 The W2 acceptance passed natively on the Parallels Windows ARM64 guest with the
 executable reporting `initialize.serverInfo.version` as
@@ -26,9 +48,9 @@ original context. The same source built without a PDB retained its native stack,
 module+RVA coordinates and numeric disassembly, while symbols, types, locals and
 source each reported unavailable. All 1,675 native unit tests pass; the focused
 native acceptance, output-schema coverage, per-client surface, golden wire surface,
-documented surface and token-budget checks pass. The full surface remains 95 tools,
-153,239 model-visible bytes and 462,097 payload bytes, inside the deliberately
-raised W2 ceilings. W3 is the next delivery gate.
+documented surface and token-budget checks pass. W3 moves the full surface to 96
+tools, 155,755 model-visible bytes and 474,003 payload bytes without raising W2's
+158,000/475,000 ceilings. W4 is the next delivery gate.
 
 W1 completed on 2026-11-30. The dependency audit first
 found process inventory but no typed thread pairing or current engine-thread ID;
@@ -341,6 +363,14 @@ extension/build provenance, and mark unparsed or ambiguous rows.
 one cycle; a spin fixture reports the hot thread without claiming a deadlock; a
 normal sleeping process reports neither. A kernel fixture with partial memory
 returns useful stacks and a partial lock section rather than a clean result.
+
+**Completed 2026-12-02:** `hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target`
+passes on the Parallels Windows ARM64 guest with a two-mutex deadlock, known spinner,
+sleeper and reopened full dump. `kernel_hang_triage_keeps_stacks_and_declines_host_wait_chains`
+passes against the checked-in kernel dump. V1 reports the kernel and recorded lock
+sections as `unavailable`, not `partial`, because no lock provider was run; the
+useful stack section answers independently. The CPU signal is explicitly cumulative
+100 ns accounting rather than a sampled hot-thread rate.
 
 ### W4 — Virtual memory, search, handles and objects
 

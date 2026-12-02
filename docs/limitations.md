@@ -15,6 +15,18 @@
   typed path is implemented. `threads` does support kernel targets, where DbgEng's rows are
   processors and each row carries the processor mapping explicitly; its user-mode `process`
   selector is refused there.
+- `hang_triage` uses Windows Wait Chain Traversal only for a **live process opened on this host**.
+  A dump, TTD trace, remote process or kernel target may carry thread ids that now name unrelated
+  host threads, so its wait section is `unavailable` and no deadlock verdict is made. WCT requires
+  `SeDebugPrivilege`; the isolated engine worker enables it when its token holds it, and otherwise
+  only the wait section is `error`. WCT covers supported Windows wait objects, not every way code
+  can stall. In particular, a debugger-stopped critical-section deadlock returned only root thread
+  nodes on the measured Windows ARM64 guest; a mutex deadlock returned the two owner edges and
+  closed cycle. A missing cycle is therefore “none in this coverage,” never proof that the process
+  has no deadlock. Kernel resources, queued spin locks, WDF locks and Driver Verifier evidence are
+  not in v1. CPU values are target-recorded lifetime totals in 100 ns units, not a utilization
+  sample or a hot-thread verdict. All selected threads share one five-second asynchronous WCT
+  budget; a timeout cancels that provider session and leaves the other sections intact.
 - `reachable_from_dispatch` is **x86, x64 and ARM64**, and refuses anything else by name. It
   follows an instruction's control flow, which this build decodes from the encoding for those
   three sets and for no other — so on a target outside them every instruction's flow is unknown

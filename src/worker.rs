@@ -9495,7 +9495,7 @@ fn wait_section(
                 .into(),
         );
     };
-    let reader = match crate::hang::WaitChainReader::open() {
+    let mut reader = match crate::hang::WaitChainReader::open() {
         Ok(reader) => reader,
         Err(error) => {
             return structured::HangWaitSection {
@@ -9513,8 +9513,15 @@ fn wait_section(
     let mut chains = Vec::new();
     let mut edges = Vec::new();
     let mut cycles = Vec::new();
+    // WCT's synchronous mode cannot be cancelled. The reader uses its asynchronous mode, and all
+    // selected threads share this one bound so a large inventory cannot multiply it.
+    const WCT_SURVEY_BUDGET: Duration = Duration::from_secs(5);
+    let wct_deadline = Instant::now() + WCT_SURVEY_BUDGET;
     for (_, thread_id) in threads {
-        let mut chain = reader.query(*thread_id);
+        let mut chain = reader.query(
+            *thread_id,
+            wct_deadline.saturating_duration_since(Instant::now()),
+        );
         let belongs = matches!(
             chain.nodes.first(),
             Some(structured::WaitChainNode::Thread {
@@ -9567,7 +9574,8 @@ fn wait_section(
     let mut notes = vec![
         "WCT covers supported waits in the selected local user-mode process. A single thread node \
          can mean running, not blocked, or an unsupported wait; absence of a cycle is not proof \
-         that every possible deadlock class was ruled out."
+         that every possible deadlock class was ruled out. All selected threads share a five-second \
+         asynchronous WCT budget."
             .into(),
     ];
     if inventory_truncated {
