@@ -4222,10 +4222,21 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ),
         ("handles", json!({ "handle": "0x4" }), "error"),
         ("registers", json!({}), "error"),
+        ("event_filters", json!({}), "error"),
         ("current_location", json!({}), "error"),
         (
             "read_memory",
             json!({"address": "0x0", "size": 32}),
+            "error",
+        ),
+        (
+            "write_memory",
+            json!({ "address": "0x0", "data": "00" }),
+            "error",
+        ),
+        (
+            "write_register",
+            json!({ "name": "rax", "value": "0x0" }),
             "error",
         ),
         ("modules", json!({}), "error"),
@@ -4252,6 +4263,20 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
             "error",
         ),
         ("breakpoints", json!({}), "error"),
+        (
+            "set_breakpoint_enabled",
+            json!({ "id": 0, "enabled": false }),
+            "error",
+        ),
+        (
+            "set_event_filter",
+            json!({
+                "event_index": 0,
+                "execution": "break",
+                "continuation": "not_handled"
+            }),
+            "error",
+        ),
         // Well formed — `all` is one of the two selectors — so this takes the session refusal like
         // every row here rather than the argument one, which answers before a session is looked
         // for and is covered by `clearing_breakpoints_without_a_selector_is_refused`.

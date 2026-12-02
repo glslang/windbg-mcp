@@ -6,7 +6,7 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
-serves all ninety-nine tools. Their definitions are paid before the model has asked anything, once
+serves all 104 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-02, rather than
 being an invariant: any edit to a tool's
@@ -25,10 +25,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 76 | 127,528 B |
-| `all` | 99 | 163,500 B |
-| `session,inspect,exec,crash` | 43 | 73,326 B |
-| `session,inspect,crash` | 33 | 58,086 B |
+| *(absent)* — ordinary groups | 81 | 135,722 B |
+| `all` | 104 | 171,694 B |
+| `session,inspect,exec,crash` | 48 | 81,520 B |
+| `session,inspect,crash` | 34 | 58,661 B |
 | `crash` | 13 | 20,687 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
@@ -63,8 +63,8 @@ is written into the command line the SCM stores, and read back at every start). 
 **run's** surface, and under stdio it is the whole story: one process, one client.
 
 A `--listen` server names its clients, and **a client may be served a surface of its own** — which
-is what lets one listener hold a local model that can fit thirty-three tools beside a hosted client
-that can hold ninety-nine, against the same debug sessions:
+is what lets one listener hold a local model that can fit thirty-four tools beside a hosted client
+that can hold 104, against the same debug sessions:
 
 ```pwsh
 setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"
