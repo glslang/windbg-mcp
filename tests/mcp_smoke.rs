@@ -8223,6 +8223,363 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
     server.call_tool("end_session", json!({ "session_id": &bare }), TARGET_STEP);
 }
 
+const W3_NATIVE_FIXTURE: &str = r#"
+#include <windows.h>
+#include <string.h>
+
+static CRITICAL_SECTION lock_a;
+static CRITICAL_SECTION lock_b;
+static volatile LONG ready = 0;
+static volatile unsigned __int64 spin_sink = 1;
+
+static DWORD WINAPI deadlock_a(void *unused)
+{
+    (void)unused;
+    EnterCriticalSection(&lock_a);
+    InterlockedIncrement(&ready);
+    while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
+    EnterCriticalSection(&lock_b);
+    return 0;
+}
+
+static DWORD WINAPI deadlock_b(void *unused)
+{
+    (void)unused;
+    EnterCriticalSection(&lock_b);
+    InterlockedIncrement(&ready);
+    while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
+    EnterCriticalSection(&lock_a);
+    return 0;
+}
+
+__declspec(noinline) static DWORD WINAPI spin_worker(void *unused)
+{
+    (void)unused;
+    for (;;) spin_sink = spin_sink * 6364136223846793005ui64 + 1;
+}
+
+__declspec(noinline) static DWORD WINAPI sleep_worker(void *unused)
+{
+    (void)unused;
+    Sleep(INFINITE);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    if (strcmp(argv[1], "deadlock") == 0) {
+        InitializeCriticalSection(&lock_a);
+        InitializeCriticalSection(&lock_b);
+        if (!CreateThread(NULL, 0, deadlock_a, NULL, 0, NULL)) return 3;
+        if (!CreateThread(NULL, 0, deadlock_b, NULL, 0, NULL)) return 4;
+    } else if (strcmp(argv[1], "spin") == 0) {
+        if (!CreateThread(NULL, 0, spin_worker, NULL, 0, NULL)) return 5;
+    } else if (strcmp(argv[1], "sleep") == 0) {
+        if (!CreateThread(NULL, 0, sleep_worker, NULL, 0, NULL)) return 6;
+    } else {
+        return 7;
+    }
+    Sleep(INFINITE);
+    return 0;
+}
+"#;
+
+struct W3Fixture {
+    root: std::path::PathBuf,
+    exe: std::path::PathBuf,
+}
+
+impl Drop for W3Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn w3_fixture() -> Option<W3Fixture> {
+    let vcvars = vcvars_native()?;
+    let root = std::env::temp_dir().join(format!("windbg-mcp-w3-{}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create the W3 fixture directory");
+    let source = root.join("w3fixture.c");
+    let exe = root.join("w3fixture.exe");
+    let pdb = root.join("w3fixture.pdb");
+    std::fs::write(&source, W3_NATIVE_FIXTURE).expect("write the W3 fixture source");
+    let script = root.join("build-w3.cmd");
+    std::fs::write(
+        &script,
+        format!(
+            "@echo off\r\ncall \"{}\" >nul\r\n\
+             cl /nologo /Z7 /Od /MT /W4 /Fo:\"{}\" /Fe:\"{}\" \"{}\" \
+             /link /DEBUG:FULL /PDB:\"{}\" /INCREMENTAL:NO\r\n",
+            vcvars.display(),
+            root.join("w3fixture.obj").display(),
+            exe.display(),
+            source.display(),
+            pdb.display(),
+        ),
+    )
+    .expect("write the W3 fixture build script");
+    let built = Command::new("cmd")
+        .arg("/c")
+        .arg(&script)
+        .output()
+        .expect("run the native C compiler");
+    assert!(
+        built.status.success() && exe.is_file() && pdb.is_file(),
+        "the W3 fixture did not compile:\n{}\n{}",
+        String::from_utf8_lossy(&built.stdout),
+        String::from_utf8_lossy(&built.stderr),
+    );
+    Some(W3Fixture { root, exe })
+}
+
+fn stop_w3_fixture(server: &mut Server, fixture: &W3Fixture, mode: &str) -> String {
+    let session = server.open_session(
+        "launch",
+        json!({
+            "command_line": format!("\"{}\" {mode}", fixture.exe.display())
+        }),
+        TARGET_STEP,
+    );
+    let started = server.tool_data(
+        "continue_async",
+        json!({ "session_id": &session, "max_run_ms": 300000 }),
+        TARGET_STEP,
+    );
+    let execution = started["execution"]
+        .as_str()
+        .expect("a fixture run mints an execution handle")
+        .to_string();
+    std::thread::sleep(Duration::from_secs(2));
+    server.tool_data(
+        "break_in",
+        json!({ "session_id": &session, "execution": &execution }),
+        TARGET_STEP,
+    );
+    let stopped = server.tool_data(
+        "wait_for_stop",
+        json!({
+            "session_id": &session,
+            "execution": &execution,
+            "timeout_ms": 30000
+        }),
+        TARGET_STEP,
+    );
+    assert!(stopped["stop"].is_object(), "{stopped}");
+    session
+}
+
+/// W3's live-user gate: the same bounded call distinguishes a concrete two-thread wait cycle,
+/// cumulative CPU evidence, and an ordinary sleep without turning every blocked thread into a
+/// deadlock. The deadlocked process is then captured and reopened to prove host WCT is not joined
+/// to recorded TIDs while its stacks remain available.
+#[test]
+fn hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target() {
+    if !launch_tier() {
+        return;
+    }
+    let Some(fixture) = w3_fixture() else {
+        skip("native MSVC build tools are not installed");
+        return;
+    };
+    let mut server = Server::started();
+
+    let deadlocked = stop_w3_fixture(&mut server, &fixture, "deadlock");
+    let deadlock = server.tool_data(
+        "hang_triage",
+        json!({ "session_id": &deadlocked, "thread_limit": 32, "frames": 16 }),
+        TARGET_STEP,
+    );
+    assert_eq!(deadlock["waits"]["status"], "ok", "{deadlock}");
+    assert_eq!(
+        deadlock["waits"]["source"], "windows_wct_in_process",
+        "{deadlock}"
+    );
+    assert_eq!(deadlock["waits"]["deadlock_detected"], true, "{deadlock}");
+    assert!(
+        deadlock["waits"]["edges"]
+            .as_array()
+            .is_some_and(|edges| edges.len() >= 2),
+        "{deadlock}"
+    );
+    assert!(
+        deadlock["waits"]["cycles"]
+            .as_array()
+            .is_some_and(|cycles| cycles.iter().any(|cycle| {
+                cycle["thread_ids"]
+                    .as_array()
+                    .is_some_and(|threads| threads.len() == 3 && threads.first() == threads.last())
+                    && cycle["edges"]
+                        .as_array()
+                        .is_some_and(|edges| edges.len() == 2)
+            })),
+        "{deadlock}"
+    );
+    assert_eq!(deadlock["restoration"]["status"], "confirmed", "{deadlock}");
+
+    let dump =
+        std::env::temp_dir().join(format!("windbg-mcp-w3-deadlock-{}.dmp", std::process::id()));
+    let _ = std::fs::remove_file(&dump);
+    let written = server.tool_text(
+        "execute",
+        json!({
+            "session_id": &deadlocked,
+            "command": format!(".dump /ma /o \"{}\"", dump.display())
+        }),
+        TARGET_STEP,
+    );
+    assert!(
+        written.contains("Dump successfully written") && dump.is_file(),
+        "the W3 deadlock dump was not written: {written}"
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &deadlocked }),
+        TARGET_STEP,
+    );
+
+    let recorded = server.open_session(
+        "open_dump",
+        json!({ "path": dump.to_string_lossy() }),
+        TARGET_STEP,
+    );
+    let replay = server.tool_data(
+        "hang_triage",
+        json!({ "session_id": &recorded, "thread_limit": 32, "frames": 16 }),
+        TARGET_STEP,
+    );
+    assert_eq!(replay["waits"]["status"], "unavailable", "{replay}");
+    assert!(replay["waits"]["source"].is_null(), "{replay}");
+    assert_eq!(replay["waits"]["deadlock_detected"], false, "{replay}");
+    assert!(
+        replay["stacks"]["stacks"].as_array().is_some_and(|stacks| {
+            !stacks.is_empty()
+                && stacks.iter().any(|stack| {
+                    stack["frames"]
+                        .as_array()
+                        .is_some_and(|frames| !frames.is_empty())
+                })
+        }),
+        "{replay}"
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &recorded }),
+        TARGET_STEP,
+    );
+    let _ = std::fs::remove_file(&dump);
+
+    let spinning = stop_w3_fixture(&mut server, &fixture, "spin");
+    let spin = server.tool_data(
+        "hang_triage",
+        json!({ "session_id": &spinning, "thread_limit": 32, "frames": 16 }),
+        TARGET_STEP,
+    );
+    assert_eq!(spin["waits"]["deadlock_detected"], false, "{spin}");
+    assert_eq!(
+        spin["cpu"]["signal"], "cumulative_thread_time_100ns",
+        "{spin}"
+    );
+    let spin_stack = spin["stacks"]["stacks"]
+        .as_array()
+        .and_then(|stacks| {
+            stacks.iter().find(|stack| {
+                stack["frames"].as_array().is_some_and(|frames| {
+                    frames.iter().any(|frame| {
+                        frame["symbol"]
+                            .as_str()
+                            .is_some_and(|symbol| symbol.contains("spin_worker"))
+                    })
+                })
+            })
+        })
+        .unwrap_or_else(|| panic!("the spin worker was absent from its stacks: {spin}"));
+    let spin_tid = spin_stack["system_id"]
+        .as_u64()
+        .expect("the spin stack names its system TID");
+    let cpu_rows = spin["cpu"]["threads"]
+        .as_array()
+        .expect("the spin survey carries CPU rows");
+    let spinner = cpu_rows
+        .iter()
+        .find(|row| row["system_id"].as_u64() == Some(spin_tid))
+        .unwrap_or_else(|| panic!("the spin TID has no CPU row: {spin}"));
+    let spin_time = spinner["total_time_100ns"]
+        .as_u64()
+        .expect("the spinner has cumulative CPU time");
+    let next_time = cpu_rows
+        .iter()
+        .filter(|row| row["system_id"].as_u64() != Some(spin_tid))
+        .filter_map(|row| row["total_time_100ns"].as_u64())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        spin_time >= 5_000_000 && spin_time > next_time.saturating_mul(4),
+        "the known spinner should lead cumulative CPU accounting without being labelled as a \
+         sampled utilization: spin={spin_time}, next={next_time}, report={spin}"
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &spinning }),
+        TARGET_STEP,
+    );
+
+    let sleeping = stop_w3_fixture(&mut server, &fixture, "sleep");
+    let sleep = server.tool_data(
+        "hang_triage",
+        json!({ "session_id": &sleeping, "thread_limit": 32, "frames": 16 }),
+        TARGET_STEP,
+    );
+    assert_eq!(sleep["waits"]["deadlock_detected"], false, "{sleep}");
+    assert!(
+        sleep["waits"]["cycles"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "{sleep}"
+    );
+    assert_eq!(
+        sleep["cpu"]["signal"], "cumulative_thread_time_100ns",
+        "{sleep}"
+    );
+    server.call_tool(
+        "end_session",
+        json!({ "session_id": &sleeping }),
+        TARGET_STEP,
+    );
+}
+
+/// A recorded kernel target keeps the useful half of W3: bounded processor stacks. It cannot be
+/// joined to host WCT, and that independent section says so without failing the survey.
+#[test]
+fn kernel_hang_triage_keeps_stacks_and_declines_host_wait_chains() {
+    let Some(dump) = target_tier() else {
+        return;
+    };
+    let mut server = Server::started();
+    let session = server.open_session("open_dump", json!({ "path": dump }), TARGET_STEP);
+    let report = server.tool_data(
+        "hang_triage",
+        json!({ "session_id": &session, "thread_limit": 32, "frames": 16 }),
+        TARGET_STEP,
+    );
+    assert_eq!(report["processes"]["status"], "unavailable", "{report}");
+    assert_eq!(report["waits"]["status"], "unavailable", "{report}");
+    assert_eq!(report["waits"]["deadlock_detected"], false, "{report}");
+    assert!(
+        report["stacks"]["stacks"].as_array().is_some_and(|stacks| {
+            !stacks.is_empty()
+                && stacks.iter().any(|stack| {
+                    stack["frames"]
+                        .as_array()
+                        .is_some_and(|frames| !frames.is_empty())
+                })
+        }),
+        "{report}"
+    );
+    assert_eq!(report["restoration"]["status"], "confirmed", "{report}");
+    server.call_tool("end_session", json!({ "session_id": session }), TARGET_STEP);
+}
+
 /// FOLLOWUPS item 59: a live exception event and the ambient thread selection use the same typed
 /// engine-id namespace, so a later `~Ns` is visible instead of joining one thread's exception to
 /// another thread's stack silently.
