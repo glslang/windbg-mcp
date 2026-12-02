@@ -6,7 +6,13 @@
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError,
+};
+use windows_sys::Win32::Security::{
+    AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
+    SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CloseThreadWaitChainSession, GetThreadWaitChain, OpenThreadWaitChainSession,
     WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG,
@@ -22,6 +28,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     WctStatusUnknown as WCT_STATUS_UNKNOWN, WctThreadType as WCT_THREAD_TYPE,
     WctThreadWaitType as WCT_THREAD_WAIT_TYPE, WctUnknownType as WCT_UNKNOWN_TYPE,
 };
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::structured::{ThreadWaitChain, WaitChainNode, WaitCycle, WaitEdge};
 
@@ -30,6 +37,7 @@ pub(crate) struct WaitChainReader(*mut c_void);
 
 impl WaitChainReader {
     pub(crate) fn open() -> Result<Self, String> {
+        enable_debug_privilege()?;
         // SAFETY: flag zero requests a synchronous session, so no callback is required or retained.
         let handle = unsafe { OpenThreadWaitChainSession(0, None) };
         if handle.is_null() {
@@ -91,6 +99,73 @@ impl WaitChainReader {
             error: None,
         }
     }
+}
+
+/// WCT requires `SeDebugPrivilege` to traverse another process. DbgEng can launch a same-user
+/// target while that privilege is merely present and disabled, so make the narrower WCT
+/// prerequisite explicit in this disposable per-session worker before opening the WCT handle.
+fn enable_debug_privilege() -> Result<(), String> {
+    let mut token: HANDLE = std::ptr::null_mut();
+    // SAFETY: GetCurrentProcess returns a valid pseudo-handle and `token` is writable.
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &raw mut token,
+        )
+    } == 0
+    {
+        return Err(last_error("opening the engine worker token for WCT"));
+    }
+    struct Token(HANDLE);
+    impl Drop for Token {
+        fn drop(&mut self) {
+            // SAFETY: this is the owned non-null handle returned by OpenProcessToken.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+    let token = Token(token);
+    let mut luid = Default::default();
+    // SAFETY: the local-system name is null, SE_DEBUG_NAME is a static terminated string, and
+    // `luid` is writable.
+    if unsafe { LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &raw mut luid) } == 0 {
+        return Err(last_error("resolving SeDebugPrivilege for WCT"));
+    }
+    let privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        Privileges: [LUID_AND_ATTRIBUTES {
+            Luid: luid,
+            Attributes: SE_PRIVILEGE_ENABLED,
+        }],
+    };
+    // AdjustTokenPrivileges can return success while reporting ERROR_NOT_ALL_ASSIGNED through
+    // last-error, so clear the slot and inspect it after the call.
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    // SAFETY: `token` has TOKEN_ADJUST_PRIVILEGES, `privileges` contains one valid entry, and no
+    // previous-state buffer is requested.
+    if unsafe {
+        AdjustTokenPrivileges(
+            token.0,
+            0,
+            &raw const privileges,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(last_error("enabling SeDebugPrivilege for WCT"));
+    }
+    // SAFETY: read immediately after AdjustTokenPrivileges.
+    let code = unsafe { GetLastError() };
+    if code == ERROR_NOT_ALL_ASSIGNED {
+        return Err(
+            "the engine worker token does not hold SeDebugPrivilege, which Windows WCT requires \
+             to inspect a separate debuggee process"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 impl Drop for WaitChainReader {
