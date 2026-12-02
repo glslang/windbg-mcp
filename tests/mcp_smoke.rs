@@ -5581,7 +5581,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 26, "{by_local:?}");
+    assert_eq!(by_local.len(), 27, "{by_local:?}");
     assert_eq!(by_bench.len(), 13, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
