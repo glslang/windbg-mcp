@@ -348,22 +348,22 @@ None of these is a bug. They are recorded because they were invisible, and
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 12.7% |
-   | `ioctl` | 11 | 16,088 | 10.3% |
-   | `securekernel` | 23 | 35,972 | 23.1% |
-   | `exec` | 10 | 15,087 | 9.7% |
-   | `session` | 10 | 14,380 | 9.2% |
-   | `inspect` | 17 | 29,562 | 19.0% |
-   | `batch` | 1 | 10,296 | 6.6% |
-   | `crash` | 3 | 7,473 | 4.8% |
-   | `ttd` | 9 | 7,090 | 4.6% |
+   | `allocator` | 12 | 19,807 | 12.1% |
+   | `ioctl` | 11 | 16,088 | 9.8% |
+   | `securekernel` | 23 | 35,972 | 22.0% |
+   | `exec` | 10 | 15,087 | 9.2% |
+   | `session` | 10 | 14,380 | 8.8% |
+   | `inspect` | 20 | 37,318 | 22.8% |
+   | `batch` | 1 | 10,296 | 6.3% |
+   | `crash` | 3 | 7,473 | 4.6% |
+   | `ttd` | 9 | 7,090 | 4.3% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 73 | 119,783 |
-   | `all` | 96 | 155,755 |
-   | `session,inspect,exec,crash` | 40 | 65,581 |
-   | `session,inspect,crash` | 30 | 50,341 |
+   | *(absent)* | 76 | 127,539 |
+   | `all` | 99 | 163,511 |
+   | `session,inspect,exec,crash` | 43 | 73,337 |
+   | `session,inspect,crash` | 33 | 58,097 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -466,6 +466,13 @@ None of these is a bug. They are recorded because they were invisible, and
    tool row plus one array comma, of which 9,234 B is the independent process, thread, stack, CPU
    and wait output schema. The existing 158,000 B and 475,000 B ceilings remain fixed, leaving
    2,245 B (1.4%) and 997 B (0.2%).
+
+   W4 adds `virtual_memory`, `search_memory` and `handles`, moving the complete surface to **99
+   tools and 163,511 B**. Their model-visible contracts add 7,756 B: bounded region inventory,
+   explicit pattern encodings with hole-preserving coverage, and the live-local versus recorded
+   handle boundary. The wire payload moves **474,003 -> 494,886 B**; each tool owns its output
+   closure, and no existing tool row moves. The ceilings deliberately move to **167,000 B** and
+   **505,000 B**, leaving 3,489 B (2.1%) and 10,114 B (2.0%).
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

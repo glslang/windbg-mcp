@@ -2875,7 +2875,13 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// **W3 hang triage stays under 158,000** (2026-12-02). `hang_triage` adds 2,516 B and moves the
 /// surface to 155,755 B across 96 tools. Its schema names the independent-section contract and
 /// bounded inputs; the fixed ceiling retains 2,245 B (1.4%).
-const MODEL_VISIBLE_CEILING: usize = 158_000;
+///
+/// **158,000 -> 167,000 for W4 memory and handle inspection** (2026-12-02). `virtual_memory`,
+/// `search_memory` and `handles` move the measured surface 155,755 -> 163,511 B across 96 -> 99
+/// tools. Their 7,756 B buy separate bounded contracts for region inventory, hole-preserving byte
+/// search, and live-local handle enumeration/recorded handle inspection. No existing tool row
+/// moved. The new ceiling leaves 3,489 B (2.1%).
+const MODEL_VISIBLE_CEILING: usize = 167_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3096,7 +3102,12 @@ const MODEL_VISIBLE_CEILING: usize = 158_000;
 /// move the payload to 474,003 B. The 9,234 B output schema is the cost of keeping process,
 /// thread, stack, cumulative-CPU and wait evidence independently typed. The fixed ceiling now has
 /// 997 B (0.2%) left; another schema-bearing tool needs a surface reduction or an explicit bump.
-const WIRE_CEILING: usize = 475_000;
+///
+/// **475,000 -> 505,000 for W4 memory and handle inspection** (2026-12-02). The three new tool
+/// rows and their array commas move the payload 474,003 -> 494,886 B. Each output owns one result
+/// closure; no shared type was added to an existing tool, so no existing row moves. The new
+/// ceiling leaves 10,114 B (2.0%).
+const WIRE_CEILING: usize = 505_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
@@ -4188,6 +4199,17 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ("processes", json!({}), "error"),
         ("threads", json!({}), "error"),
         ("hang_triage", json!({}), "error"),
+        ("virtual_memory", json!({ "address": "0x0" }), "error"),
+        (
+            "search_memory",
+            json!({
+                "start": "0x0",
+                "size": 1,
+                "pattern": { "kind": "bytes", "hex": "00" }
+            }),
+            "error",
+        ),
+        ("handles", json!({ "handle": "0x4" }), "error"),
         ("registers", json!({}), "error"),
         ("current_location", json!({}), "error"),
         (
@@ -5581,7 +5603,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 27, "{by_local:?}");
+    assert_eq!(by_local.len(), 30, "{by_local:?}");
     assert_eq!(by_bench.len(), 13, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
