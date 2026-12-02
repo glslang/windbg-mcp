@@ -6591,6 +6591,8 @@ impl WindbgServer {
                         .frames
                         .unwrap_or(DEFAULT_HANG_FRAMES)
                         .clamp(1, MAX_HANG_FRAMES),
+                    // Filled in by the supervisor's pump from the caller's remaining clock.
+                    patience_ms: 0,
                 },
             )
             .await;

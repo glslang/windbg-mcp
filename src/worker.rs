@@ -4075,8 +4075,10 @@ fn execute(
             process_limit,
             thread_limit,
             frames,
+            patience_ms,
         } => hang_triage(
             e,
+            HangClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()),
             process,
             process_limit as usize,
             thread_limit as usize,
@@ -9083,13 +9085,118 @@ fn render_threads(list: &structured::ThreadList) -> String {
 
 /// One bounded hang survey. Every source keeps its own status: a WCT refusal cannot erase stacks,
 /// and a missing dump timing stream cannot turn a wait cycle into an error for the whole call.
+#[derive(Clone, Copy)]
+enum HangHalt {
+    Interrupted,
+    Deadline,
+    WaitBudget,
+}
+
+impl HangHalt {
+    fn note(self) -> String {
+        match self {
+            Self::Interrupted => "the hang survey was interrupted on request; work not already \
+                                  collected was not started"
+                .into(),
+            Self::Deadline => "the hang survey reached its caller-derived deadline; work not \
+                               already collected was not started"
+                .into(),
+            Self::WaitBudget => "the wait-chain section reached its shared five-second survey \
+                                 budget; remaining thread queries were not started"
+                .into(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HangClock {
+    job: u64,
+    deadline: Instant,
+}
+
+impl HangClock {
+    fn new(job: u64, patience: Duration, spent: Duration) -> Self {
+        let deadline = walk_budget(patience, spent)
+            .and_then(|budget| Instant::now().checked_add(budget))
+            .unwrap_or_else(Instant::now);
+        Self { job, deadline }
+    }
+
+    fn halt(self) -> Option<HangHalt> {
+        if interrupt_pending(self.job) {
+            Some(HangHalt::Interrupted)
+        } else if Instant::now() >= self.deadline {
+            Some(HangHalt::Deadline)
+        } else {
+            None
+        }
+    }
+}
+
+// `DEBUG_CLASS_USER_WINDOWS` / `DEBUG_USER_WINDOWS_PROCESS`. Spelled locally for the same reason
+// as [`IMAGE_FILE_CLASS`]: the typed dbgscope value is this crate's DbgEng seam, while importing
+// the constants would add the Extensions feature to the shipped `windows-sys` surface.
+const USER_WINDOWS_CLASS: u32 = 2;
+const LIVE_USER_PROCESS: u32 = 0;
+
+fn is_live_user_process(kind: DebuggeeType) -> bool {
+    kind.class == USER_WINDOWS_CLASS && kind.qualifier == LIVE_USER_PROCESS
+}
+
+fn unstarted_hang(note: String) -> structured::HangTriage {
+    structured::HangTriage {
+        processes: structured::HangProcessSection {
+            status: structured::HangSectionStatus::NotStarted,
+            note: Some(note.clone()),
+            processes: Vec::new(),
+            total: 0,
+            truncated: false,
+            selected: None,
+        },
+        threads: structured::HangThreadSection {
+            status: structured::HangSectionStatus::NotStarted,
+            note: Some(note.clone()),
+            threads: Vec::new(),
+            total: 0,
+            truncated: false,
+        },
+        stacks: structured::HangStackSection {
+            status: structured::HangSectionStatus::NotStarted,
+            note: Some(note.clone()),
+            stacks: Vec::new(),
+        },
+        cpu: structured::HangCpuSection {
+            status: structured::HangSectionStatus::NotStarted,
+            note: Some(note.clone()),
+            signal: "cumulative_thread_time_100ns".into(),
+            threads: Vec::new(),
+            errors: Vec::new(),
+        },
+        waits: structured::HangWaitSection {
+            status: structured::HangSectionStatus::NotStarted,
+            note: Some(note),
+            source: None,
+            chains: Vec::new(),
+            edges: Vec::new(),
+            cycles: Vec::new(),
+            deadlock_detected: false,
+        },
+        restoration: no_restoration(),
+    }
+}
+
 fn hang_triage(
     e: &DebugEngine,
+    clock: HangClock,
     process: Option<structured::ContextIdSelector>,
     process_limit: usize,
     thread_limit: usize,
     frames: usize,
 ) -> Result<Output, Failed> {
+    if let Some(halt) = clock.halt() {
+        let report = unstarted_hang(halt.note());
+        return Ok(Output::typed(render_hang_triage(&report), report));
+    }
     let kernel = e.is_kernel_target().map_err(failed)?;
     if kernel && process.is_some() {
         return Err(Failed::categorised(
@@ -9236,6 +9343,12 @@ fn hang_triage(
         }
     };
 
+    if prerequisite_error.is_none()
+        && let Some(halt) = clock.halt()
+    {
+        prerequisite_error = Some(halt.note());
+    }
+
     let mut threads = structured::HangThreadSection {
         status: structured::HangSectionStatus::NotStarted,
         note: prerequisite_error.clone(),
@@ -9321,8 +9434,13 @@ fn hang_triage(
         }
     }
 
+    let mut halted = None;
     if !selected_pairs.is_empty() {
         for (engine_id, system_id) in &selected_pairs {
+            if let Some(stop) = clock.halt() {
+                halted = Some(stop);
+                break;
+            }
             let stack = match e.set_current_thread_engine_id(*engine_id) {
                 Err(error) => structured::HangThreadStack {
                     engine_id: *engine_id,
@@ -9349,32 +9467,6 @@ fn hang_triage(
                 },
             };
             stacks.stacks.push(stack);
-
-            match e.thread_basic_info(*engine_id) {
-                Ok(info) => match info.times {
-                    Some(times) => cpu.threads.push(structured::HangThreadCpu {
-                        engine_id: *engine_id,
-                        system_id: *system_id,
-                        create_time_100ns: times.create_time_100ns,
-                        exit_time_100ns: times.exit_time_100ns,
-                        kernel_time_100ns: times.kernel_time_100ns,
-                        user_time_100ns: times.user_time_100ns,
-                        total_time_100ns: times
-                            .kernel_time_100ns
-                            .saturating_add(times.user_time_100ns),
-                    }),
-                    None => cpu.errors.push(structured::HangThreadIssue {
-                        engine_id: *engine_id,
-                        system_id: *system_id,
-                        error: "the target did not record thread timing information".into(),
-                    }),
-                },
-                Err(error) => cpu.errors.push(structured::HangThreadIssue {
-                    engine_id: *engine_id,
-                    system_id: *system_id,
-                    error: error.to_string(),
-                }),
-            }
         }
 
         let stack_errors = stacks
@@ -9382,19 +9474,75 @@ fn hang_triage(
             .iter()
             .filter(|stack| stack.error.is_some())
             .count();
-        stacks.status = if stack_errors == stacks.stacks.len() {
+        stacks.status = if stacks.stacks.is_empty() && halted.is_some() {
+            structured::HangSectionStatus::NotStarted
+        } else if stack_errors == stacks.stacks.len() {
             structured::HangSectionStatus::Error
-        } else if stack_errors != 0 || threads.truncated {
+        } else if stack_errors != 0
+            || threads.truncated
+            || stacks.stacks.len() != selected_pairs.len()
+        {
             structured::HangSectionStatus::Partial
         } else {
             structured::HangSectionStatus::Ok
         };
-        stacks.note =
-            hang_coverage_note(threads.total, selected_pairs.len(), stack_errors, "stack");
+        let mut stack_notes = Vec::new();
+        if let Some(note) =
+            hang_coverage_note(threads.total, stacks.stacks.len(), stack_errors, "stack")
+        {
+            stack_notes.push(note);
+        }
+        if let Some(stop) = halted {
+            stack_notes.push(stop.note());
+        }
+        stacks.note = joined_errors(stack_notes);
 
-        cpu.status = if cpu.threads.is_empty() {
+        if halted.is_none() {
+            halted = clock.halt();
+        }
+        if halted.is_none() {
+            for (engine_id, system_id) in &selected_pairs {
+                if let Some(stop) = clock.halt() {
+                    halted = Some(stop);
+                    break;
+                }
+                match e.thread_basic_info(*engine_id) {
+                    Ok(info) => match info.times {
+                        Some(times) => cpu.threads.push(structured::HangThreadCpu {
+                            engine_id: *engine_id,
+                            system_id: *system_id,
+                            create_time_100ns: times.create_time_100ns,
+                            exit_time_100ns: times.exit_time_100ns,
+                            kernel_time_100ns: times.kernel_time_100ns,
+                            user_time_100ns: times.user_time_100ns,
+                            total_time_100ns: times
+                                .kernel_time_100ns
+                                .saturating_add(times.user_time_100ns),
+                        }),
+                        None => cpu.errors.push(structured::HangThreadIssue {
+                            engine_id: *engine_id,
+                            system_id: *system_id,
+                            error: "the target did not record thread timing information".into(),
+                        }),
+                    },
+                    Err(error) => cpu.errors.push(structured::HangThreadIssue {
+                        engine_id: *engine_id,
+                        system_id: *system_id,
+                        error: error.to_string(),
+                    }),
+                }
+            }
+        }
+
+        let cpu_inspected = cpu.threads.len() + cpu.errors.len();
+        cpu.status = if cpu_inspected == 0 && halted.is_some() {
+            structured::HangSectionStatus::NotStarted
+        } else if cpu.threads.is_empty() && halted.is_none() {
             structured::HangSectionStatus::Unavailable
-        } else if !cpu.errors.is_empty() || threads.truncated {
+        } else if !cpu.errors.is_empty()
+            || threads.truncated
+            || cpu_inspected != selected_pairs.len()
+        {
             structured::HangSectionStatus::Partial
         } else {
             structured::HangSectionStatus::Ok
@@ -9405,11 +9553,10 @@ fn hang_triage(
              surveys over a known interval before calling a thread hot."
                 .into(),
         );
-        if threads.truncated {
+        if cpu_inspected < threads.total {
             cpu_notes.push(format!(
                 "{} of {} thread rows were inspected",
-                selected_pairs.len(),
-                threads.total
+                cpu_inspected, threads.total
             ));
         }
         if !cpu.errors.is_empty() {
@@ -9418,15 +9565,27 @@ fn hang_triage(
                 cpu.errors.len()
             ));
         }
+        if let Some(stop) = halted {
+            cpu_notes.push(stop.note());
+        }
         cpu.note = joined_errors(cpu_notes);
 
-        waits = wait_section(
-            kernel,
-            selected_process_id,
-            &selected_pairs,
-            threads.total,
-            threads.truncated,
-        );
+        if halted.is_none() {
+            halted = clock.halt();
+        }
+        if let Some(stop) = halted {
+            waits.note = Some(stop.note());
+        } else {
+            waits = wait_section(
+                e,
+                clock,
+                kernel,
+                selected_process_id,
+                &selected_pairs,
+                threads.total,
+                threads.truncated,
+            );
+        }
     } else if threads.status == structured::HangSectionStatus::Unavailable {
         let note = "no thread rows were available, so no per-thread work was started".to_string();
         stacks.note = Some(note.clone());
@@ -9458,6 +9617,8 @@ fn hang_coverage_note(total: usize, selected: usize, errors: usize, noun: &str) 
 }
 
 fn wait_section(
+    e: &DebugEngine,
+    clock: HangClock,
     kernel: bool,
     process_id: Option<u32>,
     threads: &[(u32, u32)],
@@ -9495,6 +9656,48 @@ fn wait_section(
                 .into(),
         );
     };
+    // The opener's provenance is necessary but not sufficient: raw debugger commands can change
+    // DbgEng's current system after the opener ran. Re-read the current target immediately before
+    // joining any debugger TID to this host, and accept only DEBUG_USER_WINDOWS_PROCESS (2/0).
+    let kind = match e.debuggee_type() {
+        Ok(kind) => kind,
+        Err(error) => {
+            return unavailable(format!(
+                "Wait chains were not queried because the debugger would not identify its current \
+                 target: {error}. No host TID lookup was attempted."
+            ));
+        }
+    };
+    if !is_live_user_process(kind) {
+        return unavailable(format!(
+            "Wait chains were not queried because the debugger's current target is class {} / \
+             qualifier {}, not a live local user process. The opener's recorded provenance is \
+             not used after a command changes the current target, so no host TID lookup was \
+             attempted.",
+            kind.class, kind.qualifier
+        ));
+    }
+    match e.current_process_system_id() {
+        Ok(current) if current == process_id => {}
+        Ok(current) => {
+            return unavailable(format!(
+                "Wait chains were not queried because the debugger is currently on process PID \
+                 {current}, not the surveyed PID {process_id}; no host TID lookup was attempted."
+            ));
+        }
+        Err(error) => {
+            return unavailable(format!(
+                "Wait chains were not queried because the debugger would not confirm that its \
+                 current process is surveyed PID {process_id}: {error}. No host TID lookup was \
+                 attempted."
+            ));
+        }
+    }
+    if let Some(stop) = clock.halt() {
+        let mut section = unavailable(stop.note());
+        section.status = structured::HangSectionStatus::NotStarted;
+        return section;
+    }
     let mut reader = match crate::hang::WaitChainReader::open() {
         Ok(reader) => reader,
         Err(error) => {
@@ -9514,10 +9717,23 @@ fn wait_section(
     let mut edges = Vec::new();
     let mut cycles = Vec::new();
     // WCT's synchronous mode cannot be cancelled. The reader uses its asynchronous mode, and all
-    // selected threads share this one bound so a large inventory cannot multiply it.
+    // selected threads share both this cap and the caller-derived deadline so a large inventory
+    // cannot multiply either one.
     const WCT_SURVEY_BUDGET: Duration = Duration::from_secs(5);
-    let wct_deadline = Instant::now() + WCT_SURVEY_BUDGET;
+    let wct_deadline = Instant::now()
+        .checked_add(WCT_SURVEY_BUDGET)
+        .unwrap_or(clock.deadline)
+        .min(clock.deadline);
+    let mut halted = None;
     for (_, thread_id) in threads {
+        if let Some(stop) = clock.halt() {
+            halted = Some(stop);
+            break;
+        }
+        if Instant::now() >= wct_deadline {
+            halted = Some(HangHalt::WaitBudget);
+            break;
+        }
         let mut chain = reader.query(
             *thread_id,
             wct_deadline.saturating_duration_since(Instant::now()),
@@ -9561,12 +9777,22 @@ fn wait_section(
         }
         chains.push(chain);
     }
+    if halted.is_none() {
+        halted = clock.halt();
+    }
     let errors = chains.iter().filter(|chain| chain.error.is_some()).count();
     let shortened = chains.iter().filter(|chain| chain.truncated).count();
     let successful = chains.len().saturating_sub(errors);
-    let status = if successful == 0 {
+    let status = if chains.is_empty() && halted.is_some() {
+        structured::HangSectionStatus::NotStarted
+    } else if successful == 0 {
         structured::HangSectionStatus::Error
-    } else if errors != 0 || shortened != 0 || inventory_truncated {
+    } else if errors != 0
+        || shortened != 0
+        || inventory_truncated
+        || chains.len() != threads.len()
+        || halted.is_some()
+    {
         structured::HangSectionStatus::Partial
     } else {
         structured::HangSectionStatus::Ok
@@ -9575,13 +9801,13 @@ fn wait_section(
         "WCT covers supported waits in the selected local user-mode process. A single thread node \
          can mean running, not blocked, or an unsupported wait; absence of a cycle is not proof \
          that every possible deadlock class was ruled out. All selected threads share a five-second \
-         asynchronous WCT budget."
+         asynchronous WCT budget, capped sooner by the caller-derived deadline."
             .into(),
     ];
-    if inventory_truncated {
+    if inventory_truncated || chains.len() != threads.len() {
         notes.push(format!(
             "{} of {total_threads} thread rows were queried",
-            threads.len()
+            chains.len()
         ));
     }
     if errors != 0 {
@@ -9589,6 +9815,9 @@ fn wait_section(
     }
     if shortened != 0 {
         notes.push(format!("{shortened} wait chain(s) exceeded WCT's node cap"));
+    }
+    if let Some(stop) = halted {
+        notes.push(stop.note());
     }
     let deadlock_detected = !cycles.is_empty();
     structured::HangWaitSection {
@@ -9619,6 +9848,12 @@ fn render_hang_triage(report: &structured::HangTriage) -> String {
         report.cpu.status,
         report.waits.status,
     ));
+    if let Some(process) = &report.processes.selected {
+        out.push_str(&format!(
+            "Surveyed process: engine id {}, system PID {} ({:#x}).\n",
+            process.engine_id, process.system_id, process.system_id,
+        ));
+    }
 
     let mut rows =
         String::from("engine  system tid  state       cpu (100ns cumulative)  top frame\n");
@@ -23373,6 +23608,51 @@ mod tests {
             peb: Some(structured::addr(0x1000 + u64::from(engine_id))),
             inspection_error: None,
         }
+    }
+
+    #[test]
+    fn host_wait_chains_require_the_current_live_process_kind() {
+        assert!(super::is_live_user_process(
+            kind(DEBUG_CLASS_USER_WINDOWS, DEBUG_USER_WINDOWS_PROCESS).unwrap()
+        ));
+        assert!(!super::is_live_user_process(
+            kind(DEBUG_CLASS_USER_WINDOWS, DEBUG_USER_WINDOWS_SMALL_DUMP).unwrap()
+        ));
+        assert!(!super::is_live_user_process(
+            kind(DEBUG_CLASS_USER_WINDOWS, 1).unwrap()
+        ));
+        assert!(!super::is_live_user_process(
+            kind(DEBUG_CLASS_KERNEL, DEBUG_KERNEL_CONNECTION).unwrap()
+        ));
+    }
+
+    #[test]
+    fn hang_text_names_the_process_its_thread_rows_describe() {
+        let mut report = unstarted_hang("fixture".into());
+        report.processes.selected = Some(process_row(7, 5200, true));
+        let text = render_hang_triage(&report);
+        assert!(
+            text.contains("Surveyed process: engine id 7, system PID 5200"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_hang_with_no_caller_clock_starts_no_section() {
+        let report = unstarted_hang(HangHalt::Deadline.note());
+        for status in [
+            report.processes.status,
+            report.threads.status,
+            report.stacks.status,
+            report.cpu.status,
+            report.waits.status,
+        ] {
+            assert_eq!(status, structured::HangSectionStatus::NotStarted);
+        }
+        assert_eq!(
+            report.restoration.status,
+            structured::ContextRestorationStatus::NotNeeded
+        );
     }
 
     #[test]

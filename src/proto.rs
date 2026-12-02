@@ -318,6 +318,8 @@ pub enum EngineOp {
         process_limit: u32,
         thread_limit: u32,
         frames: u32,
+        /// Filled by the supervisor from the caller's remaining clock.
+        patience_ms: u32,
     },
     /// The target's registers, as text (`r`) *and* as values.
     ///
@@ -869,6 +871,7 @@ impl EngineOp {
             | Self::Pool { patience_ms, .. }
             | Self::Heap { patience_ms, .. }
             | Self::CrashTriage { patience_ms, .. }
+            | Self::HangTriage { patience_ms, .. }
             | Self::Walk(WalkOp { patience_ms, .. })
             | Self::Reachability(ReachabilityOp { patience_ms, .. })
             | Self::DriverHazards { patience_ms, .. }
@@ -1380,6 +1383,13 @@ mod tests {
             EngineOp::CrashTriage {
                 frames: 16,
                 analyze: true,
+                patience_ms: 0,
+            },
+            EngineOp::HangTriage {
+                process: None,
+                process_limit: 32,
+                thread_limit: 64,
+                frames: 16,
                 patience_ms: 0,
             },
             EngineOp::SkCallTraceArm {
