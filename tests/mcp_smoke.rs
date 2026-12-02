@@ -8668,6 +8668,9 @@ typedef struct W4_METADATA {
     ULONGLONG pipe_read;
     ULONGLONG invalid_handle;
     ULONGLONG process_id;
+    DWORD state[3];
+    DWORD protection[3];
+    DWORD kind[3];
 } W4_METADATA;
 
 static void publish(const char *path, const W4_METADATA *metadata)
@@ -8695,6 +8698,8 @@ int main(int argc, char **argv)
     HANDLE pipe_write;
     HANDLE invalid;
     W4_METADATA metadata;
+    MEMORY_BASIC_INFORMATION memory_info;
+    int page;
     static const char sentinel[] = "W4_SEARCH_SENTINEL";
 
     if (argc != 2) return 2;
@@ -8745,6 +8750,13 @@ int main(int argc, char **argv)
     metadata.pipe_read = (ULONGLONG)(uintptr_t)pipe_read;
     metadata.invalid_handle = (ULONGLONG)(uintptr_t)invalid;
     metadata.process_id = GetCurrentProcessId();
+    for (page = 0; page != 3; ++page) {
+        if (VirtualQuery(base + system_info.dwPageSize * page, &memory_info,
+                         sizeof(memory_info)) != sizeof(memory_info)) return 11;
+        metadata.state[page] = memory_info.State;
+        metadata.protection[page] = memory_info.Protect;
+        metadata.kind[page] = memory_info.Type;
+    }
     publish(argv[1], &metadata);
     Sleep(INFINITE);
     CloseHandle(pipe_write);
@@ -8841,6 +8853,9 @@ struct W4Metadata {
     pipe_read: u64,
     invalid_handle: u64,
     process_id: u64,
+    state: [u32; 3],
+    protection: [u32; 3],
+    kind: [u32; 3],
 }
 
 fn read_w4_metadata(path: &std::path::Path) -> Option<W4Metadata> {
@@ -8868,6 +8883,9 @@ fn read_w4_metadata(path: &std::path::Path) -> Option<W4Metadata> {
         pipe_read: quad(48)?,
         invalid_handle: quad(56)?,
         process_id: quad(64)?,
+        state: [word(72)?, word(76)?, word(80)?],
+        protection: [word(84)?, word(88)?, word(92)?],
+        kind: [word(96)?, word(100)?, word(104)?],
     })
 }
 
@@ -9001,6 +9019,12 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
             .enumerate()
         {
             assert_eq!(regions[index]["state"], "committed", "{map}");
+            assert_eq!(regions[index]["state_raw"], metadata.state[index], "{map}");
+            assert_eq!(
+                regions[index]["protection"]["raw"], metadata.protection[index],
+                "{map}"
+            );
+            assert_eq!(regions[index]["kind_raw"], metadata.kind[index], "{map}");
             assert!(
                 regions[index]["protection"]["flags"]
                     .as_array()
@@ -9032,11 +9056,19 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
             } else {
                 "PAGE_NOACCESS"
             };
-            assert!(
-                raw.contains("MEM_COMMIT") && raw.contains(expected),
-                "{} page {index} disagrees with !address:\n{raw}",
-                binary.architecture
-            );
+            if raw.contains("MEM_COMMIT") {
+                assert!(
+                    raw.contains(expected),
+                    "{} page {index} disagrees with !address:\n{raw}",
+                    binary.architecture
+                );
+            } else {
+                assert!(
+                    raw.contains("No export") || raw.contains("Failed to load extension ext"),
+                    "{} page {index}: !address failed unexpectedly:\n{raw}",
+                    binary.architecture
+                );
+            }
         }
 
         let search = server.tool_data(
