@@ -439,16 +439,29 @@ pub(crate) fn closed_cycle(chain: &ThreadWaitChain) -> Option<WaitCycle> {
         return None;
     }
     let edges = edges(chain);
-    let first = edges.first()?;
     let last = edges.last()?;
-    if first.waiter_process_id != last.owner_process_id
-        || first.waiter_thread_id != last.owner_thread_id
-    {
+    // WCT may put an acyclic prefix before the cycle: A -> B -> C -> B. Its final owner is the
+    // repeated node that closes the cycle, not necessarily the thread this query started from.
+    let start = edges.iter().rposition(|edge| {
+        edge.waiter_process_id == last.owner_process_id
+            && edge.waiter_thread_id == last.owner_thread_id
+    })?;
+    let cycle_edges = &edges[start..];
+    if !cycle_edges.windows(2).all(|pair| {
+        pair[0].owner_process_id == pair[1].waiter_process_id
+            && pair[0].owner_thread_id == pair[1].waiter_thread_id
+    }) {
         return None;
     }
-    let mut thread_ids: Vec<_> = edges.iter().map(|edge| edge.waiter_thread_id).collect();
+    let mut thread_ids: Vec<_> = cycle_edges
+        .iter()
+        .map(|edge| edge.waiter_thread_id)
+        .collect();
     thread_ids.push(last.owner_thread_id);
-    Some(WaitCycle { thread_ids, edges })
+    Some(WaitCycle {
+        thread_ids,
+        edges: cycle_edges.to_vec(),
+    })
 }
 
 #[cfg(test)]
@@ -519,6 +532,49 @@ mod tests {
             error: None,
         };
         assert_eq!(edges(&chain).len(), 1);
+        assert!(closed_cycle(&chain).is_none());
+    }
+
+    #[test]
+    fn an_acyclic_prefix_does_not_hide_the_closed_suffix() {
+        let chain = ThreadWaitChain {
+            thread_id: 5,
+            state: Some("blocked".into()),
+            wait_reason: Some("critical_section".into()),
+            nodes: vec![
+                thread(1, 5, "blocked"),
+                object("prefix"),
+                thread(1, 10, "blocked"),
+                object("B"),
+                thread(1, 20, "blocked"),
+                object("A"),
+                thread(1, 10, "blocked"),
+            ],
+            cycle_reported: true,
+            truncated: false,
+            error: None,
+        };
+        let found = closed_cycle(&chain).expect("the closed suffix is concrete");
+        assert_eq!(found.thread_ids, vec![10, 20, 10]);
+        assert_eq!(found.edges.len(), 2);
+        assert_eq!(found.edges[0].waiter_thread_id, 10);
+    }
+
+    #[test]
+    fn a_same_tid_from_another_process_does_not_close_the_cycle() {
+        let chain = ThreadWaitChain {
+            thread_id: 10,
+            state: Some("blocked".into()),
+            wait_reason: Some("critical_section".into()),
+            nodes: vec![
+                thread(1, 10, "blocked"),
+                object("held"),
+                thread(2, 10, "blocked"),
+            ],
+            cycle_reported: true,
+            truncated: false,
+            error: None,
+        };
         assert!(closed_cycle(&chain).is_none());
     }
 
