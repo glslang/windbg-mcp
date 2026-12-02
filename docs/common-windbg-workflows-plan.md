@@ -27,11 +27,11 @@ page-sized unreadable hole. The handle fixture resolves a named event, keeps an
 unnamed event distinct, and keeps both separate from an explicit invalid handle. A
 deterministic unit seam proves that a host-verified row whose DbgEng basic read
 fails reports its names `unreadable`, while an unverified invalid value has no name
-evidence. All 1,690 native unit tests pass; the protocol/debugger smoke run passes
+evidence. All 1,691 native unit tests pass; the protocol/debugger smoke run passes
 192 tests with 29 explicitly gated tests ignored. The focused W4 test passes for
 both fixture architectures. dbgscope passes 476 native tests with 13 live-only
 tests ignored and all four doctests. The tested executable reported
-`initialize.serverInfo.version` as `0.24.0+gb0d2a21c`; its full surface is 99
+`initialize.serverInfo.version` as `0.24.0+gcf8fa07f`; its full surface is 99
 tools, 163,500 model-visible bytes and a 494,875-byte payload.
 
 **W3 v1 remains complete in the current pin.** Its original dbgscope revision
