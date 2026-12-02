@@ -6899,7 +6899,7 @@ impl WindbgServer {
     /// Enumerate handles in one stopped live-local user process, or inspect one explicit handle.
     /// Enumeration joins a host `SystemExtendedHandleInformation` snapshot (handle value, object
     /// address and type index) to DbgEng's typed target-side access, reference-count, type-name and
-    /// object-name facts. An unnamed object, an unreadable advertised name and an invalid handle
+    /// object-name facts. An unnamed object, an unreadable name and an invalid handle
     /// are distinct. Dumps and remote targets decline enumeration; a caller-supplied handle can
     /// still be inspected when the target recorded its handle stream.
     #[rmcp::tool(

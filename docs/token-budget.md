@@ -353,17 +353,17 @@ None of these is a bug. They are recorded because they were invisible, and
    | `securekernel` | 23 | 35,972 | 22.0% |
    | `exec` | 10 | 15,087 | 9.2% |
    | `session` | 10 | 14,380 | 8.8% |
-   | `inspect` | 20 | 37,318 | 22.8% |
+   | `inspect` | 20 | 37,307 | 22.8% |
    | `batch` | 1 | 10,296 | 6.3% |
    | `crash` | 3 | 7,473 | 4.6% |
    | `ttd` | 9 | 7,090 | 4.3% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 76 | 127,539 |
-   | `all` | 99 | 163,511 |
-   | `session,inspect,exec,crash` | 43 | 73,337 |
-   | `session,inspect,crash` | 33 | 58,097 |
+   | *(absent)* | 76 | 127,528 |
+   | `all` | 99 | 163,500 |
+   | `session,inspect,exec,crash` | 43 | 73,326 |
+   | `session,inspect,crash` | 33 | 58,086 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -468,11 +468,11 @@ None of these is a bug. They are recorded because they were invisible, and
    2,245 B (1.4%) and 997 B (0.2%).
 
    W4 adds `virtual_memory`, `search_memory` and `handles`, moving the complete surface to **99
-   tools and 163,511 B**. Their model-visible contracts add 7,756 B: bounded region inventory,
+   tools and 163,500 B**. Their model-visible contracts add 7,745 B: bounded region inventory,
    explicit pattern encodings with hole-preserving coverage, and the live-local versus recorded
-   handle boundary. The wire payload moves **474,003 -> 494,886 B**; each tool owns its output
+   handle boundary. The wire payload moves **474,003 -> 494,875 B**; each tool owns its output
    closure, and no existing tool row moves. The ceilings deliberately move to **167,000 B** and
-   **505,000 B**, leaving 3,489 B (2.1%) and 10,114 B (2.0%).
+   **505,000 B**, leaving 3,500 B (2.1%) and 10,125 B (2.0%).
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

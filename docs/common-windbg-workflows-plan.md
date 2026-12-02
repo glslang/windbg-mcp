@@ -29,8 +29,8 @@ names `unreadable`, and keeps those separate from an explicit invalid handle.
 All 1,688 native unit tests pass; the protocol/debugger smoke run passes 192 tests
 with 29 explicitly gated tests ignored. The focused W4 test passes for both fixture
 architectures. dbgscope passes 476 native tests with 13 live-only tests ignored and
-all four doctests. The full surface is 99 tools, 163,511 model-visible bytes and a
-494,886-byte payload.
+all four doctests. The full surface is 99 tools, 163,500 model-visible bytes and a
+494,875-byte payload.
 
 **W3 v1 remains complete in the current pin.** Its original dbgscope revision
 `e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` added typed thread-basic timing

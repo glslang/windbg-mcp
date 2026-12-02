@@ -236,12 +236,12 @@
     },
     {
       "annotations": 114,
-      "description": 521,
+      "description": 510,
       "inputSchema": 1482,
-      "modelVisible": 2051,
+      "modelVisible": 2040,
       "name": "handles",
       "outputSchema": 4028,
-      "wire": 6224
+      "wire": 6213
     },
     {
       "annotations": 124,
@@ -894,14 +894,14 @@
   ],
   "totals": {
     "annotations": 11084,
-    "description": 55643,
+    "description": 55632,
     "inputSchema": 102543,
     "instructions": 2022,
-    "modelVisible": 163511,
+    "modelVisible": 163500,
     "outputSchema": 317336,
-    "payload": 494886,
+    "payload": 494875,
     "tools": 99,
-    "wire": 494776,
+    "wire": 494765,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
