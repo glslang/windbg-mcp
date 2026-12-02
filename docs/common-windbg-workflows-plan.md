@@ -467,6 +467,18 @@ re-enable a breakpoint by ID. Set an exception filter, read it back, trigger the
 event, and restore the prior filter. Close `FOLLOWUPS.md` item 2 only after both
 ordinary write primitives pass this tier.
 
+**Completed 2026-12-02:**
+`verified_writes_breakpoint_state_and_event_filters_restore_the_target` passes against
+native ARM64 and emulated x64 sacrificial processes on the Parallels ARM64 guest. It
+compare-writes, independently reads and restores memory and a full integer register;
+proves stale expected bytes and an invalid register leave state unchanged; disables,
+reads back and re-enables a breakpoint; and installs, observes, triggers and removes a
+first-chance exception filter. The native process reports DbgEng's ARM64EC effective
+processor type (`0xa641`) while exposing the ordinary ARM64 register bank, so that exact
+measured namespace is admitted without treating other unknown processor types as ARM64.
+The direct tools remain outside `debug_batch`; rollback semantics for typed writes are
+still the separate decision named above.
+
 ### W6 — Dump capture and richer live-session startup
 
 Make capture and repeatable startup first-class without turning the tool into a
