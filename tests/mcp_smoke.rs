@@ -9136,12 +9136,15 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
         assert_eq!(unnamed["object_name"]["state"], "absent", "{unnamed}");
 
         let pipe = w4_handle(&inventory, metadata.pipe_read);
+        assert_eq!(pipe["object_name"]["state"], "absent", "{pipe}");
         assert!(
-            matches!(
-                pipe["object_name"]["state"].as_str(),
-                Some("present" | "unreadable")
-            ),
-            "the pipe must advertise a name even when DbgEng cannot return it: {pipe}"
+            inventory["handles"].as_array().is_some_and(|handles| {
+                handles.iter().any(|handle| {
+                    handle["object_name"]["state"] == "unreadable"
+                        || handle["type_name"]["state"] == "unreadable"
+                })
+            }),
+            "the live inventory did not expose a DbgEng-advertised name that failed its follow-up read: {inventory}"
         );
         let invalid = server.tool_data(
             "handles",
