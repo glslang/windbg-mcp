@@ -9009,7 +9009,7 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
                 binary.architecture
             );
             let address = metadata.base + metadata.page_size * index as u64;
-            let raw = server.tool_text(
+            let mut raw = server.tool_text(
                 "execute",
                 json!({
                     "session_id": &session,
@@ -9017,6 +9017,16 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
                 }),
                 TARGET_STEP,
             );
+            if raw.contains("No export") {
+                raw = server.tool_text(
+                    "execute",
+                    json!({
+                        "session_id": &session,
+                        "command": format!("!ext.address {address:#x}")
+                    }),
+                    TARGET_STEP,
+                );
+            }
             let expected = if protection == "read_write" {
                 "PAGE_READWRITE"
             } else {
