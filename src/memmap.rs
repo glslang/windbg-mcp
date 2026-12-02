@@ -164,6 +164,18 @@ impl MatchScanner {
         self.tail.clear();
         self.next = None;
     }
+
+    /// Resume far enough back to rebuild the readable suffix retained for a cross-read match.
+    /// A gap clears that suffix, so a continuation never backs into unreadable memory.
+    pub(crate) fn continuation(&self, start: u64, cursor: u64) -> u64 {
+        cursor.saturating_sub(self.tail.len() as u64).max(start)
+    }
+}
+
+/// Accept either the zero-extended or canonical sign-extended spelling of a 32-bit pointer.
+pub(crate) fn pointer32(value: u64) -> Option<u32> {
+    let narrowed = value as u32;
+    (value == u64::from(narrowed) || value == (narrowed as i32 as i64 as u64)).then_some(narrowed)
 }
 
 pub(crate) fn protection_flags(raw: u32) -> Vec<String> {
@@ -203,11 +215,21 @@ mod tests {
     fn matching_crosses_reads_but_not_holes_and_keeps_overlaps() {
         let mut scan = MatchScanner::new(b"aba".to_vec());
         assert!(scan.feed(0x1000, b"xxab").is_empty());
+        assert_eq!(scan.continuation(0x1000, 0x1004), 0x1002);
         assert_eq!(scan.feed(0x1004, b"ababa"), vec![0x1002, 0x1004, 0x1006]);
 
         scan.gap();
+        assert_eq!(scan.continuation(0x1000, 0x2000), 0x2000);
         assert!(scan.feed(0x2000, b"ab").is_empty());
         assert!(scan.feed(0x3000, b"a").is_empty());
+    }
+
+    #[test]
+    fn x86_pointers_accept_canonical_extensions_only() {
+        assert_eq!(pointer32(0xffa8_fe54), Some(0xffa8_fe54));
+        assert_eq!(pointer32(0xffff_ffff_ffa8_fe54), Some(0xffa8_fe54));
+        assert_eq!(pointer32(0x0000_0001_ffa8_fe54), None);
+        assert_eq!(pointer32(0xffff_ffff_7fa8_fe54), None);
     }
 
     #[test]

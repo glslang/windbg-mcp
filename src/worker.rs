@@ -10254,7 +10254,10 @@ fn virtual_memory(
             }
             let raw = match e.virtual_region(cursor) {
                 Ok(region) => region,
-                Err(error) if end.is_none() && !rows.is_empty() && is_address_space_end(&error) => {
+                // QueryVirtual describes interior gaps as free regions. E_INVALIDARG therefore
+                // means the cursor is past the target's address-space boundary, including an
+                // empty page requested from a continuation that followed the final region.
+                Err(error) if end.is_none() && is_address_space_end(&error) => {
                     complete = true;
                     note = Some(format!(
                         "DbgEng reported the target address-space boundary at {}.",
@@ -10368,10 +10371,12 @@ fn encoded_memory_pattern(
         MemoryPattern::Bytes { kind, bytes } => Ok((kind, bytes)),
         MemoryPattern::Pointer { value } => match target_bitness(e) {
             fault::Bitness::Bits32 => {
-                let value = u32::try_from(value).map_err(|_| {
+                let value = memmap::pointer32(value).ok_or_else(|| {
                     Failed::categorised(
                         structured::ErrorCategory::InvalidArgument,
-                        format!("pointer value {value:#x} does not fit this 32-bit target"),
+                        format!(
+                            "pointer value {value:#x} is neither a zero-extended nor a sign-extended 32-bit pointer"
+                        ),
                     )
                 })?;
                 Ok(("pointer32".into(), value.to_le_bytes().to_vec()))
@@ -10475,16 +10480,69 @@ fn search_memory(
                     }
                 }
                 Err(error) => {
-                    scanner.gap();
-                    push_memory_hole(
-                        &mut holes,
-                        &mut holes_omitted,
-                        cursor,
-                        read_end,
-                        unread_kind,
-                        Some(error.to_string()),
-                    );
-                    bytes_unreadable = bytes_unreadable.saturating_add(read_end - cursor);
+                    let partial = match &error {
+                        DbgEngError::ShortRead {
+                            requested, actual, ..
+                        } if *actual > 0 && *actual < *requested => Some(*actual),
+                        _ => None,
+                    };
+                    if let Some(actual) = partial {
+                        if let Some(halt) = clock.halt() {
+                            stopped = Some(halt);
+                            break;
+                        }
+                        match e.read_memory(cursor, actual) {
+                            Ok(bytes) => {
+                                bytes_read = bytes_read.saturating_add(bytes.len() as u64);
+                                for address in scanner.feed(cursor, &bytes) {
+                                    matches_found += 1;
+                                    if matches.len() < limit {
+                                        matches.push(structured::MemorySearchMatch {
+                                            address: structured::addr(address),
+                                        });
+                                    }
+                                }
+                                let unreadable_start = cursor.saturating_add(bytes.len() as u64);
+                                scanner.gap();
+                                push_memory_hole(
+                                    &mut holes,
+                                    &mut holes_omitted,
+                                    unreadable_start,
+                                    read_end,
+                                    unread_kind,
+                                    Some(error.to_string()),
+                                );
+                                bytes_unreadable = bytes_unreadable
+                                    .saturating_add(read_end.saturating_sub(unreadable_start));
+                            }
+                            Err(retry) => {
+                                scanner.gap();
+                                push_memory_hole(
+                                    &mut holes,
+                                    &mut holes_omitted,
+                                    cursor,
+                                    read_end,
+                                    unread_kind,
+                                    Some(format!(
+                                        "{error}; retrying the {actual}-byte readable prefix failed: {retry}"
+                                    )),
+                                );
+                                bytes_unreadable =
+                                    bytes_unreadable.saturating_add(read_end - cursor);
+                            }
+                        }
+                    } else {
+                        scanner.gap();
+                        push_memory_hole(
+                            &mut holes,
+                            &mut holes_omitted,
+                            cursor,
+                            read_end,
+                            unread_kind,
+                            Some(error.to_string()),
+                        );
+                        bytes_unreadable = bytes_unreadable.saturating_add(read_end - cursor);
+                    }
                 }
             }
             cursor = read_end;
@@ -10502,7 +10560,7 @@ fn search_memory(
         } else if complete {
             None
         } else {
-            Some(structured::addr(cursor))
+            Some(structured::addr(scanner.continuation(start, cursor)))
         };
         Ok(structured::MemorySearch {
             process,
@@ -10592,26 +10650,31 @@ fn inspected_handle(
                 inspection_error: joined_errors(errors),
             }
         }
-        Err(error) => {
-            let error = error.to_string();
-            let unreadable = host.map(|_| structured::HandleName {
-                state: structured::HandleNameState::Unreadable,
-                value: None,
-                error: Some(error.clone()),
-            });
-            structured::HandleInfo {
-                handle: structured::addr(handle),
-                object: host.map(|host| structured::addr(host.object)),
-                object_type_index: host.map(|host| host.object_type_index),
-                attributes: host.map(|host| host.attributes),
-                granted_access: host.map(|host| host.granted_access),
-                handle_count: None,
-                pointer_count: None,
-                type_name: unreadable.clone(),
-                object_name: unreadable,
-                inspection_error: Some(error),
-            }
-        }
+        Err(error) => failed_handle(host, handle, error.to_string()),
+    }
+}
+
+fn failed_handle(
+    host: Option<memmap::HostHandle>,
+    handle: u64,
+    error: String,
+) -> structured::HandleInfo {
+    let unreadable = host.map(|_| structured::HandleName {
+        state: structured::HandleNameState::Unreadable,
+        value: None,
+        error: Some(error.clone()),
+    });
+    structured::HandleInfo {
+        handle: structured::addr(handle),
+        object: host.map(|host| structured::addr(host.object)),
+        object_type_index: host.map(|host| host.object_type_index),
+        attributes: host.map(|host| host.attributes),
+        granted_access: host.map(|host| host.granted_access),
+        handle_count: None,
+        pointer_count: None,
+        type_name: unreadable.clone(),
+        object_name: unreadable,
+        inspection_error: Some(error),
     }
 }
 
@@ -19135,6 +19198,39 @@ mod tests {
     };
 
     use super::TargetFingerprint;
+
+    #[test]
+    fn failed_handle_names_distinguish_host_evidence_from_an_invalid_value() {
+        let host = crate::memmap::HostHandle {
+            handle: 0x44,
+            object: 0xffff_8000_1234_0000,
+            object_type_index: 7,
+            attributes: 2,
+            granted_access: 0x1f_0003,
+        };
+        let unreadable = super::failed_handle(Some(host), host.handle, "name read failed".into());
+        assert_eq!(unreadable.object.as_deref(), Some("0xffff800012340000"));
+        assert_eq!(unreadable.object_type_index, Some(7));
+        assert_eq!(unreadable.attributes, Some(2));
+        assert_eq!(unreadable.granted_access, Some(0x1f_0003));
+        assert_eq!(
+            unreadable.type_name.as_ref().map(|name| name.state),
+            Some(crate::structured::HandleNameState::Unreadable)
+        );
+        assert_eq!(
+            unreadable
+                .object_name
+                .as_ref()
+                .and_then(|name| name.error.as_deref()),
+            Some("name read failed")
+        );
+
+        let invalid = super::failed_handle(None, 0xdead, "invalid handle".into());
+        assert!(invalid.object.is_none());
+        assert!(invalid.type_name.is_none());
+        assert!(invalid.object_name.is_none());
+        assert_eq!(invalid.inspection_error.as_deref(), Some("invalid handle"));
+    }
 
     #[test]
     fn managed_kd_summary_does_not_offer_terminal_break_in_as_a_stop() {
