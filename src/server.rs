@@ -609,6 +609,13 @@ const MAX_WALK_DEPTH: usize = 256;
 /// rather than from the caller, so clearing a larger user-mode inventory is still one call.
 const MAX_CLEAR_IDS: usize = 256;
 
+/// The most one typed write may change in a call.
+///
+/// `WriteVirtual` is one uninterruptible engine call. A page keeps that call bounded on a slow KD
+/// link and still covers the patch/configuration writes this tool is for; larger transfers can be
+/// split into independently verified calls.
+const MAX_WRITE_BYTES: usize = 4096;
+
 /// Parses a decimal or `0x`-prefixed hex integer.
 pub(crate) fn parse_u64(s: &str) -> Result<u64, String> {
     let t = s.trim();
@@ -618,6 +625,42 @@ pub(crate) fn parse_u64(s: &str) -> Result<u64, String> {
         t.parse::<u64>()
     };
     parsed.map_err(|_| format!("invalid number: {s}"))
+}
+
+fn decode_write_hex(name: &str, text: &str) -> Result<Vec<u8>, String> {
+    let compact: String = text
+        .chars()
+        .filter(|character| !character.is_ascii_whitespace() && *character != '-')
+        .collect();
+    if compact.is_empty() {
+        return Err(format!(
+            "`{name}` must contain at least one hexadecimal byte"
+        ));
+    }
+    if !compact.len().is_multiple_of(2) {
+        return Err(format!("`{name}` must contain whole hexadecimal bytes"));
+    }
+    if compact.len() / 2 > MAX_WRITE_BYTES {
+        return Err(format!(
+            "`{name}` contains {} bytes; at most {MAX_WRITE_BYTES} may be written in one call",
+            compact.len() / 2
+        ));
+    }
+    if !compact.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!("`{name}` contains a non-hexadecimal byte"));
+    }
+    compact
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair)
+                .map_err(|_| format!("`{name}` contains a non-hexadecimal byte"))?;
+            u8::from_str_radix(pair, 16)
+                .map_err(|_| format!("`{name}` contains a non-hexadecimal byte"))
+        })
+        .collect()
 }
 
 fn memory_pattern(arg: MemorySearchPatternArg) -> Result<MemoryPattern, String> {
@@ -1213,6 +1256,26 @@ pub struct RegistersArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct WriteRegisterArgs {
+    /// Full architecture register name: for example `rax`, `rip`, `x0`, `x30`, `sp`, or `pc`.
+    /// Subregisters and aliases such as `eax`, `w0`, `fp`, and `lr` are refused.
+    pub name: String,
+    /// Unsigned decimal or 0x-prefixed hexadecimal value.
+    pub value: String,
+    /// Optional compare-and-swap guard. The write is refused without mutation unless the register
+    /// currently equals this value.
+    #[serde(default)]
+    pub expected: Option<String>,
+    /// Temporary process/thread selection, restored after readback. A frame is refused because
+    /// writing a historical frame's unwind context has no defined target-side effect.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PathArgs {
     /// Filesystem path to the dump (.dmp) or TTD trace (.run) file.
     pub path: String,
@@ -1666,6 +1729,28 @@ pub struct ReadMemoryArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct WriteMemoryArgs {
+    /// Virtual address (decimal or 0x-hex).
+    #[serde(default)]
+    pub address: Option<String>,
+    /// Identity-guarded image location. Requires an explicit session and no other location.
+    #[serde(default)]
+    pub coordinate: Option<structured::ImageCoordinate>,
+    /// Bytes to write, as pairs of hexadecimal digits. Whitespace and `-` separators are allowed.
+    pub data: String,
+    /// Optional expected old bytes in the same format. A mismatch refuses the write without
+    /// mutation. This must be exactly the same length as `data`.
+    #[serde(default)]
+    pub expected: Option<String>,
+    /// Temporary process/thread selection, restored after bounded readback.
+    #[serde(default)]
+    pub context: Option<structured::ContextSelector>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WalkMemoryArgs {
     /// Walk these addresses exactly, in this order. The bulk read: pass the pointers you already
     /// have and get a value for each, with the unreadable ones marked instead of ending the walk.
@@ -1801,6 +1886,49 @@ pub struct ClearBreakpointsArgs {
     pub all: Option<bool>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetBreakpointEnabledArgs {
+    /// Breakpoint id from `breakpoints` or `set_breakpoint`.
+    pub id: u32,
+    /// `true` arms it; `false` keeps its parameters but prevents it from firing.
+    pub enabled: bool,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventFilterExecutionArg {
+    Break,
+    SecondChanceBreak,
+    Output,
+    Ignore,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EventFilterContinuationArg {
+    Handled,
+    NotHandled,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetEventFilterArgs {
+    /// Global index of a non-exception specific-event filter. Pass this or `exception_code`.
+    #[serde(default)]
+    pub event_index: Option<u32>,
+    /// Exception code (unsigned decimal or 0x-hex). Stable when arbitrary-filter indexes move.
+    #[serde(default)]
+    pub exception_code: Option<String>,
+    pub execution: EventFilterExecutionArg,
+    pub continuation: EventFilterContinuationArg,
     #[serde(default)]
     pub session_id: Option<String>,
 }
@@ -6269,6 +6397,70 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
+    /// Write one full integer register in the selected stopped context, then read it back before
+    /// restoring that context. Architecture aliases and subregisters are refused: use `rax`, not
+    /// `eax`; `x0`, not `w0`; `x29`/`x30`, not `fp`/`lr`. Pass `expected` for compare-and-swap
+    /// protection when the value came from an earlier read.
+    #[rmcp::tool(
+        annotations(
+            title = "Write register",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::RegisterWrite>>()
+    )]
+    async fn write_register(
+        &self,
+        Parameters(args): Parameters<WriteRegisterArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.name.trim().is_empty() || args.name.contains('\0') {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`name` must be non-empty and contain no NUL".to_string(),
+                args.session_id,
+            );
+        }
+        if args
+            .context
+            .as_ref()
+            .is_some_and(|context| context.frame.is_some())
+        {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`context.frame` is not valid for a register write: a stack frame is an unwind \
+                 view, not writable target state. Select only a process and/or thread."
+                    .to_string(),
+                args.session_id,
+            );
+        }
+        let value = match parse_u64(&args.value) {
+            Ok(value) => value,
+            Err(error) => {
+                return typed_error(ErrorCategory::InvalidArgument, error, args.session_id);
+            }
+        };
+        let expected = match args.expected.as_deref().map(parse_u64).transpose() {
+            Ok(expected) => expected,
+            Err(error) => {
+                return typed_error(ErrorCategory::InvalidArgument, error, args.session_id);
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::WriteRegister {
+                    name: args.name.trim().to_ascii_lowercase(),
+                    value,
+                    expected,
+                    context: args.context,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
     /// Read the selected instruction pointer, execution context, and containing PE coordinate.
     #[rmcp::tool(annotations(title = "Current location", read_only_hint = true,
         open_world_hint = true),
@@ -6501,6 +6693,91 @@ impl WindbgServer {
                     address: location,
                     coordinate: args.coordinate.map(Box::new),
                     size: args.size,
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Write up to one page of process/kernel virtual memory and read it back. `previous`,
+    /// `requested`, `observed`, and the engine's reported byte count are returned separately, so
+    /// a partial write cannot look complete. Pass `expected` to make the pre-read a compare-and-
+    /// swap guard; stale bytes refuse the call before `WriteVirtual` is reached.
+    #[rmcp::tool(
+        annotations(
+            title = "Write memory",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::MemoryWrite>>()
+    )]
+    async fn write_memory(
+        &self,
+        Parameters(args): Parameters<WriteMemoryArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let location =
+            match guarded_location(args.address, &args.coordinate, args.session_id.as_deref()) {
+                Ok(location) => location,
+                Err(message) => {
+                    return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+                }
+            };
+        if args
+            .context
+            .as_ref()
+            .is_some_and(|context| context.frame.is_some())
+        {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`context.frame` is not valid for a memory write; select only a process and/or \
+                 thread."
+                    .to_string(),
+                args.session_id,
+            );
+        }
+        let data = match decode_write_hex("data", &args.data) {
+            Ok(data) => data,
+            Err(error) => {
+                return typed_error(ErrorCategory::InvalidArgument, error, args.session_id);
+            }
+        };
+        let expected = match args
+            .expected
+            .as_deref()
+            .map(|text| decode_write_hex("expected", text))
+            .transpose()
+        {
+            Ok(expected) => expected,
+            Err(error) => {
+                return typed_error(ErrorCategory::InvalidArgument, error, args.session_id);
+            }
+        };
+        if let Some(expected) = &expected
+            && expected.len() != data.len()
+        {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                format!(
+                    "`expected` contains {} bytes but `data` contains {}; compare-and-swap \
+                     requires equal ranges",
+                    expected.len(),
+                    data.len()
+                ),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::WriteMemory {
+                    address: location,
+                    coordinate: args.coordinate.map(Box::new),
+                    data,
+                    expected,
+                    context: args.context,
                     patience_ms: 0,
                 },
             )
@@ -7255,6 +7532,147 @@ impl WindbgServer {
     ) -> Result<CallToolResult, ErrorData> {
         let out = self
             .run(args.session_id.as_deref(), EngineOp::Breakpoints)
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Enable or disable one existing breakpoint (`be` / `bd`) without discarding its location,
+    /// command, pass count, thread restriction, or watch parameters. The result reads the engine's
+    /// breakpoint inventory back; a missing readback is reported separately from the mutation.
+    #[rmcp::tool(
+        annotations(
+            title = "Enable or disable breakpoint",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::BreakpointStateChange>>()
+    )]
+    async fn set_breakpoint_enabled(
+        &self,
+        Parameters(args): Parameters<SetBreakpointEnabledArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::SetBreakpointEnabled {
+                    id: args.id,
+                    enabled: args.enabled,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// List DbgEng's non-exception events and its built-in and caller-added exception filters,
+    /// including first/second-chance break policy, continuation handling, and filter commands.
+    #[rmcp::tool(
+        annotations(
+            title = "List event filters",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::EventFilterList>>()
+    )]
+    async fn event_filters(
+        &self,
+        Parameters(args): Parameters<SessionArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(args.session_id.as_deref(), EngineOp::EventFilters)
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Change one debugger event filter and read it back. Non-exception events are selected by
+    /// their stable table index; exceptions are selected by code because removing a caller-added
+    /// exception renumbers the arbitrary-filter range. `remove` is valid only for an arbitrary
+    /// exception filter.
+    #[rmcp::tool(
+        annotations(
+            title = "Set event filter",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::EventFilterChange>>()
+    )]
+    async fn set_event_filter(
+        &self,
+        Parameters(args): Parameters<SetEventFilterArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let selector = match (args.event_index, args.exception_code.as_deref()) {
+            (Some(index), None) => crate::proto::EventFilterSelector::SpecificEvent { index },
+            (None, Some(code)) => {
+                let code = match parse_u64(code).and_then(|code| {
+                    u32::try_from(code)
+                        .map_err(|_| "`exception_code` does not fit in 32 bits".to_string())
+                }) {
+                    Ok(code) => code,
+                    Err(error) => {
+                        return typed_error(ErrorCategory::InvalidArgument, error, args.session_id);
+                    }
+                };
+                crate::proto::EventFilterSelector::Exception { code }
+            }
+            (Some(_), Some(_)) => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "pass `event_index` or `exception_code`, not both".to_string(),
+                    args.session_id,
+                );
+            }
+            (None, None) => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "pass `event_index` for a non-exception event or `exception_code` for an \
+                     exception"
+                        .to_string(),
+                    args.session_id,
+                );
+            }
+        };
+        if matches!(
+            (&selector, args.execution),
+            (
+                crate::proto::EventFilterSelector::SpecificEvent { .. },
+                EventFilterExecutionArg::Remove
+            )
+        ) {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`remove` is valid only for a caller-added exception filter".to_string(),
+                args.session_id,
+            );
+        }
+        let execution = match args.execution {
+            EventFilterExecutionArg::Break => crate::proto::EventFilterExecution::Break,
+            EventFilterExecutionArg::SecondChanceBreak => {
+                crate::proto::EventFilterExecution::SecondChanceBreak
+            }
+            EventFilterExecutionArg::Output => crate::proto::EventFilterExecution::Output,
+            EventFilterExecutionArg::Ignore => crate::proto::EventFilterExecution::Ignore,
+            EventFilterExecutionArg::Remove => crate::proto::EventFilterExecution::Remove,
+        };
+        let continuation = match args.continuation {
+            EventFilterContinuationArg::Handled => crate::proto::EventFilterContinuation::Handled,
+            EventFilterContinuationArg::NotHandled => {
+                crate::proto::EventFilterContinuation::NotHandled
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::SetEventFilter {
+                    selector,
+                    execution,
+                    continuation,
+                },
+            )
             .await;
         engine_result_for(args.session_id.as_deref(), out)
     }
@@ -9638,6 +10056,10 @@ mod tests {
             "end_session",
             "go",
             "debug_batch",
+            "write_register",
+            "write_memory",
+            "set_breakpoint_enabled",
+            "set_event_filter",
             "open_sk_kd",
             "open_sk_debugger",
         ] {
@@ -9651,6 +10073,7 @@ mod tests {
 
         for name in [
             "read_memory",
+            "event_filters",
             "walk_memory",
             "current_location",
             "evaluate",
@@ -9721,6 +10144,11 @@ mod tests {
 
         for name in [
             "read_memory",
+            "write_memory",
+            "write_register",
+            "set_breakpoint_enabled",
+            "event_filters",
+            "set_event_filter",
             "execute",
             "go",
             "end_session",
@@ -11552,6 +11980,24 @@ mod tests {
                 "unexpected error for {bad:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn write_bytes_accept_separators_and_mixed_case() {
+        assert_eq!(
+            decode_write_hex("data", "48 8B-01 ff"),
+            Ok(vec![0x48, 0x8b, 0x01, 0xff])
+        );
+    }
+
+    #[test]
+    fn write_bytes_refuse_empty_partial_non_hex_and_oversized_ranges() {
+        for bad in ["", "-  \t", "0", "0g", "é0"] {
+            assert!(decode_write_hex("data", bad).is_err(), "accepted {bad:?}");
+        }
+        let too_large = "00".repeat(MAX_WRITE_BYTES + 1);
+        let error = decode_write_hex("data", &too_large).unwrap_err();
+        assert!(error.contains("at most 4096"), "{error}");
     }
 
     #[test]

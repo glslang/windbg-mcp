@@ -5493,7 +5493,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 13 of 99 tools (session, crash)"),
+        log.contains("serving 13 of 104 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5515,7 +5515,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 13 of 99 tools (session, crash)",
+            "except bench serves 13 of 104 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5579,7 +5579,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 30 of 99 tools (session, inspect) — except bench serves 13 of 99 tools \
+            "serving 31 of 104 tools (session, inspect) — except bench serves 13 of 104 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -5603,7 +5603,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 30, "{by_local:?}");
+    assert_eq!(by_local.len(), 31, "{by_local:?}");
     assert_eq!(by_bench.len(), 13, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
@@ -8654,6 +8654,7 @@ const W4_NATIVE_FIXTURE: &str = r#"
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct W4_METADATA {
@@ -8702,7 +8703,7 @@ int main(int argc, char **argv)
     int page;
     static const char sentinel[] = "W4_SEARCH_SENTINEL";
 
-    if (argc != 2) return 2;
+    if (argc < 2 || argc > 3) return 2;
     GetSystemInfo(&system_info);
     base = (unsigned char *)VirtualAlloc(NULL, system_info.dwPageSize * 3,
                                         MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -8758,6 +8759,10 @@ int main(int argc, char **argv)
         metadata.kind[page] = memory_info.Type;
     }
     publish(argv[1], &metadata);
+    if (argc == 3) {
+        DWORD exception_code = (DWORD)strtoul(argv[2], NULL, 0);
+        RaiseException(exception_code, 0, 0, NULL);
+    }
     Sleep(INFINITE);
     CloseHandle(pipe_write);
     return 0;
@@ -9164,6 +9169,339 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
         );
         assert!(invalid["handles"][0]["object_name"].is_null(), "{invalid}");
 
+        server.call_tool(
+            "end_session",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+    }
+}
+
+/// W5's mutation gate against native ARM64 and emulated x64 processes. Every successful write is
+/// independently read and restored, and both refusal cases are independently read to prove that
+/// the rejected request reached no mutation. The fixture then raises a unique first-chance
+/// exception, proving the filter that was read back is the policy that actually handled an event.
+#[test]
+fn verified_writes_breakpoint_state_and_event_filters_restore_the_target() {
+    if !launch_tier() {
+        return;
+    }
+    let Some(fixtures) = w4_fixtures() else {
+        skip("native MSVC build tools are not installed");
+        return;
+    };
+    let mut server = Server::started();
+
+    let read_register = |server: &mut Server, session: &str, name: &str| -> u64 {
+        let registers =
+            server.tool_data("registers", json!({ "session_id": session }), TARGET_STEP);
+        let row = registers["registers"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["name"] == name))
+            .unwrap_or_else(|| panic!("register `{name}` is absent: {registers}"));
+        assert_eq!(row["kind"], "int", "{row}");
+        address_of(&row["value"])
+    };
+    let read_byte = |server: &mut Server, session: &str, address: u64| -> u8 {
+        let read = server.tool_data(
+            "read_memory",
+            json!({
+                "session_id": session,
+                "address": format!("{address:#x}"),
+                "size": 1
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(read["read_size"], 1, "{read}");
+        u8::from_str_radix(read["data"].as_str().expect("memory is hex"), 16)
+            .expect("one byte of hex")
+    };
+
+    for (ordinal, binary) in fixtures.binaries.iter().enumerate() {
+        let ready = fixtures
+            .root
+            .join(format!("w5-ready-{}.metadata", binary.architecture));
+        let _ = std::fs::remove_file(&ready);
+        let exception_code = 0xe100_0000
+            | ((std::process::id() & 0x0fff) << 4)
+            | u32::try_from(ordinal).unwrap_or_default();
+        let exception = format!("{exception_code:#010x}");
+        let session = server.open_session(
+            "launch",
+            json!({
+                "command_line": format!(
+                    "\"{}\" \"{}\" {exception}",
+                    binary.exe.display(),
+                    ready.display()
+                )
+            }),
+            TARGET_STEP,
+        );
+
+        let filters = server.tool_data(
+            "event_filters",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+        assert!(
+            filters["filters"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|row| row["exception_code"] != exception)),
+            "the supposedly unique exception already has a filter: {filters}"
+        );
+        let changed = server.tool_data(
+            "set_event_filter",
+            json!({
+                "session_id": &session,
+                "exception_code": &exception,
+                "execution": "break",
+                "continuation": "not_handled"
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(changed["filter"]["exception_code"], exception, "{changed}");
+        assert_eq!(
+            changed["filter"]["execution"]["state"], "break",
+            "{changed}"
+        );
+        assert_eq!(
+            changed["filter"]["continuation"]["state"], "not_handled",
+            "{changed}"
+        );
+        let listed = server.tool_data(
+            "event_filters",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+        assert!(
+            listed["filters"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| {
+                    row["exception_code"] == exception
+                        && row["execution"]["state"] == "break"
+                        && row["continuation"]["state"] == "not_handled"
+                })),
+            "the filter readback omitted the mutation: {listed}"
+        );
+
+        let set = server.tool_data(
+            "set_breakpoint",
+            json!({
+                "session_id": &session,
+                "expression": "ntdll!NtRaiseException"
+            }),
+            TARGET_STEP,
+        );
+        let breakpoint = set["breakpoint"]["id"].as_u64().expect("a breakpoint id");
+        let disabled = server.tool_data(
+            "set_breakpoint_enabled",
+            json!({
+                "session_id": &session,
+                "id": breakpoint,
+                "enabled": false
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(disabled["breakpoint"]["enabled"], false, "{disabled}");
+        let held = server.tool_data(
+            "breakpoints",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+        assert!(
+            held["breakpoints"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["id"] == breakpoint && row["enabled"] == false)),
+            "the disabled state was not independently read: {held}"
+        );
+        let enabled = server.tool_data(
+            "set_breakpoint_enabled",
+            json!({
+                "session_id": &session,
+                "id": breakpoint,
+                "enabled": true
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(enabled["breakpoint"]["enabled"], true, "{enabled}");
+        server.tool_data(
+            "clear_breakpoints",
+            json!({ "session_id": &session, "ids": [breakpoint] }),
+            TARGET_STEP,
+        );
+
+        let registers =
+            server.tool_data("registers", json!({ "session_id": &session }), TARGET_STEP);
+        let register = ["x0", "rax", "eax"]
+            .into_iter()
+            .find(|name| {
+                registers["registers"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["name"] == *name))
+            })
+            .unwrap_or_else(|| panic!("no W5 general-purpose register: {registers}"));
+        let original_register = read_register(&mut server, &session, register);
+        let changed_register = original_register ^ 1;
+        let written = server.tool_data(
+            "write_register",
+            json!({
+                "session_id": &session,
+                "name": register,
+                "value": format!("{changed_register:#x}"),
+                "expected": format!("{original_register:#x}")
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(written["verified"], true, "{written}");
+        assert_eq!(
+            read_register(&mut server, &session, register),
+            changed_register,
+            "the independent register read did not observe the write"
+        );
+        let stale = server.call_tool(
+            "write_register",
+            json!({
+                "session_id": &session,
+                "name": register,
+                "value": format!("{original_register:#x}"),
+                "expected": format!("{:#x}", changed_register ^ 2)
+            }),
+            TARGET_STEP,
+        );
+        assert!(
+            is_tool_error(&stale),
+            "a stale register guard was accepted: {stale}"
+        );
+        assert_eq!(
+            read_register(&mut server, &session, register),
+            changed_register
+        );
+        let invalid = server.call_tool(
+            "write_register",
+            json!({ "session_id": &session, "name": "w0", "value": "0x1" }),
+            TARGET_STEP,
+        );
+        assert!(
+            is_tool_error(&invalid),
+            "an ambiguous register was accepted: {invalid}"
+        );
+        assert_eq!(
+            read_register(&mut server, &session, register),
+            changed_register
+        );
+        let restored = server.tool_data(
+            "write_register",
+            json!({
+                "session_id": &session,
+                "name": register,
+                "value": format!("{original_register:#x}"),
+                "expected": format!("{changed_register:#x}")
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(restored["verified"], true, "{restored}");
+        assert_eq!(
+            read_register(&mut server, &session, register),
+            original_register
+        );
+
+        let mut triage = Value::Null;
+        for _ in 0..4 {
+            let stop = server.tool_data("go", json!({ "session_id": &session }), TARGET_STEP);
+            assert_ne!(
+                stop["target_gone"], true,
+                "fixture exited before its event: {stop}"
+            );
+            triage = server.tool_data(
+                "exception_triage",
+                json!({ "session_id": &session, "frames": 8, "scan_stack": false }),
+                TARGET_STEP,
+            );
+            if triage["exception"]["code"] == exception {
+                break;
+            }
+        }
+        assert_eq!(triage["exception"]["code"], exception, "{triage}");
+        assert_eq!(triage["exception"]["first_chance"], true, "{triage}");
+
+        let ready_deadline = Instant::now() + Duration::from_secs(5);
+        let metadata = loop {
+            if let Some(metadata) = read_w4_metadata(&ready) {
+                break metadata;
+            }
+            assert!(
+                Instant::now() < ready_deadline,
+                "fixture published no W5 metadata"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(metadata.machine, binary.machine);
+        let address = metadata.base + 128;
+        let original_byte = read_byte(&mut server, &session, address);
+        let changed_byte = original_byte ^ 0xff;
+        let written = server.tool_data(
+            "write_memory",
+            json!({
+                "session_id": &session,
+                "address": format!("{address:#x}"),
+                "data": format!("{changed_byte:02x}"),
+                "expected": format!("{original_byte:02x}")
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(written["reported_written"], 1, "{written}");
+        assert_eq!(written["verification"], "confirmed", "{written}");
+        assert_eq!(read_byte(&mut server, &session, address), changed_byte);
+        let stale = server.call_tool(
+            "write_memory",
+            json!({
+                "session_id": &session,
+                "address": format!("{address:#x}"),
+                "data": format!("{original_byte:02x}"),
+                "expected": format!("{:02x}", changed_byte ^ 1)
+            }),
+            TARGET_STEP,
+        );
+        assert!(
+            is_tool_error(&stale),
+            "a stale memory guard was accepted: {stale}"
+        );
+        assert_eq!(read_byte(&mut server, &session, address), changed_byte);
+        let restored = server.tool_data(
+            "write_memory",
+            json!({
+                "session_id": &session,
+                "address": format!("{address:#x}"),
+                "data": format!("{original_byte:02x}"),
+                "expected": format!("{changed_byte:02x}")
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(restored["verification"], "confirmed", "{restored}");
+        assert_eq!(read_byte(&mut server, &session, address), original_byte);
+
+        let removed = server.tool_data(
+            "set_event_filter",
+            json!({
+                "session_id": &session,
+                "exception_code": &exception,
+                "execution": "remove",
+                "continuation": "not_handled"
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(removed["removed"], true, "{removed}");
+        let restored_filters = server.tool_data(
+            "event_filters",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+        assert!(
+            restored_filters["filters"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|row| row["exception_code"] != exception)),
+            "the arbitrary filter was not restored to absent: {restored_filters}"
+        );
         server.call_tool(
             "end_session",
             json!({ "session_id": &session }),

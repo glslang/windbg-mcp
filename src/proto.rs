@@ -47,6 +47,30 @@ pub enum MemoryPattern {
     Pointer { value: u64 },
 }
 
+/// The stable key used to mutate one DbgEng event filter.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum EventFilterSelector {
+    /// A non-exception event. These occupy the stable first range of the filter table.
+    SpecificEvent { index: u32 },
+    /// An exception, keyed by code because arbitrary-filter indexes move after removal.
+    Exception { code: u32 },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum EventFilterExecution {
+    Break,
+    SecondChanceBreak,
+    Output,
+    Ignore,
+    Remove,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum EventFilterContinuation {
+    Handled,
+    NotHandled,
+}
+
 /// One unit of debugger work, as it crosses the process boundary.
 ///
 /// The variants are deliberately **tool-shaped, not DbgEng-shaped**. Several tools are more than
@@ -369,6 +393,15 @@ pub enum EngineOp {
     Registers {
         all: bool,
     },
+    /// Change one full integer register in an explicitly selected debugger context.
+    WriteRegister {
+        name: String,
+        value: u64,
+        #[serde(default)]
+        expected: Option<u64>,
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
+    },
     /// The loaded modules, as values *and* as the listing rendered from them.
     ///
     /// `filter` is a module-name pattern, refused by the supervisor only when it is blank and
@@ -531,6 +564,11 @@ pub enum EngineOp {
     /// [`Self::SetBreakpoint`] carries one because resolving a *location* can block; the ops
     /// around it carry none for this reason, and this is one of them.
     Breakpoints,
+    /// Arm or disarm one existing breakpoint and read its state back.
+    SetBreakpointEnabled {
+        id: u32,
+        enabled: bool,
+    },
     /// Remove breakpoints by id, or every one the session holds — `bc`.
     ///
     /// `None` is all of them, and the tool never leaves that to a default: `clear_breakpoints`
@@ -565,6 +603,26 @@ pub enum EngineOp {
         address: String,
         size: u32,
         patience_ms: u32,
+    },
+    /// Compare, write and read back one bounded virtual-memory range.
+    WriteMemory {
+        #[serde(default)]
+        coordinate: Option<Box<crate::structured::ImageCoordinate>>,
+        address: String,
+        data: Vec<u8>,
+        #[serde(default)]
+        expected: Option<Vec<u8>>,
+        #[serde(default)]
+        context: Option<crate::structured::ContextSelector>,
+        patience_ms: u32,
+    },
+    /// DbgEng's specific-event and exception-filter table.
+    EventFilters,
+    /// Change one event filter and return its readback.
+    SetEventFilter {
+        selector: EventFilterSelector,
+        execution: EventFilterExecution,
+        continuation: EventFilterContinuation,
     },
     /// A structure traversal: a list of addresses, an array, or a pointer chain, with named
     /// fields read out of every node ([`crate::walk`]).
@@ -906,6 +964,7 @@ impl EngineOp {
             | Self::Disassemble { patience_ms, .. }
             | Self::SetBreakpoint { patience_ms, .. }
             | Self::ReadMemory { patience_ms, .. }
+            | Self::WriteMemory { patience_ms, .. }
             | Self::Modules { patience_ms, .. }
             | Self::Pool { patience_ms, .. }
             | Self::Heap { patience_ms, .. }
@@ -1411,6 +1470,14 @@ mod tests {
                 coordinate: None,
                 address: "0x1000".into(),
                 size: 1024 * 1024,
+                patience_ms: 0,
+            },
+            EngineOp::WriteMemory {
+                coordinate: None,
+                address: "0x1000".into(),
+                data: vec![0x90],
+                expected: Some(vec![0xcc]),
+                context: None,
                 patience_ms: 0,
             },
             EngineOp::modules(None, None, true),
