@@ -6,7 +6,7 @@ tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
 Implementation status, 2026-12-01: **W2 is complete.** dbgscope revision
-`3c86c0501a947e90dfbfb64a880cf49046343971` supplies bounded expression, symbol,
+`d14871fa17c9f38d361079280b4b4bd949bb6fa0` supplies bounded expression, symbol,
 type, typed-data, scope and source primitives; this repository pins that exact
 revision and exposes `evaluate`, `symbols`, `inspect_type`, `locals` and
 `set_source_path`. `current_location` always carries source attribution, while
