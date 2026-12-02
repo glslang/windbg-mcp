@@ -10592,18 +10592,26 @@ fn inspected_handle(
                 inspection_error: joined_errors(errors),
             }
         }
-        Err(error) => structured::HandleInfo {
-            handle: structured::addr(handle),
-            object: host.map(|host| structured::addr(host.object)),
-            object_type_index: host.map(|host| host.object_type_index),
-            attributes: host.map(|host| host.attributes),
-            granted_access: host.map(|host| host.granted_access),
-            handle_count: None,
-            pointer_count: None,
-            type_name: None,
-            object_name: None,
-            inspection_error: Some(error.to_string()),
-        },
+        Err(error) => {
+            let error = error.to_string();
+            let unreadable = host.map(|_| structured::HandleName {
+                state: structured::HandleNameState::Unreadable,
+                value: None,
+                error: Some(error.clone()),
+            });
+            structured::HandleInfo {
+                handle: structured::addr(handle),
+                object: host.map(|host| structured::addr(host.object)),
+                object_type_index: host.map(|host| host.object_type_index),
+                attributes: host.map(|host| host.attributes),
+                granted_access: host.map(|host| host.granted_access),
+                handle_count: None,
+                pointer_count: None,
+                type_name: unreadable.clone(),
+                object_name: unreadable,
+                inspection_error: Some(error),
+            }
+        }
     }
 }
 
