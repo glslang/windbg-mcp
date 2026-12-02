@@ -789,8 +789,8 @@
       "inputSchema": 2283,
       "modelVisible": 2603,
       "name": "symbols",
-      "outputSchema": 4463,
-      "wire": 7163
+      "outputSchema": 4506,
+      "wire": 7206
     },
     {
       "annotations": 111,
@@ -862,10 +862,10 @@
     "inputSchema": 94688,
     "instructions": 2022,
     "modelVisible": 153239,
-    "outputSchema": 295391,
-    "payload": 462054,
+    "outputSchema": 295434,
+    "payload": 462097,
     "tools": 95,
-    "wire": 461948,
+    "wire": 461991,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

@@ -16,16 +16,18 @@ an empty DbgEng scope is unavailable rather than a false claim that the function
 has no variables: the engine's zero count cannot distinguish a genuinely empty
 function from a public/stripped PDB that omitted its locals.
 
-The W2 acceptance passed natively on the Parallels Windows ARM64 guest. One MSVC
-fixture built with a matching private PDB resolved an ARM64 register and function,
+The W2 acceptance passed natively on the Parallels Windows ARM64 guest with the
+executable reporting `initialize.serverInfo.version` as
+`0.24.0+g9ccb74d5`. One MSVC fixture built with a matching private PDB
+resolved an ARM64 register and function,
 exact and wildcard symbols, structure layout and known instance bytes, a non-top
 frame's local, and source on its frame and instructions while preserving the
 original context. The same source built without a PDB retained its native stack,
 module+RVA coordinates and numeric disassembly, while symbols, types, locals and
-source each reported unavailable. All 1,666 native unit tests pass; the focused
+source each reported unavailable. All 1,671 native unit tests pass; the focused
 native acceptance, output-schema coverage, per-client surface, golden wire surface,
 documented surface and token-budget checks pass. The full surface remains 95 tools,
-153,239 model-visible bytes and 462,054 payload bytes, inside the deliberately
+153,239 model-visible bytes and 462,097 payload bytes, inside the deliberately
 raised W2 ceilings. W3 is the next delivery gate.
 
 W1 completed on 2026-11-30. The dependency audit first
