@@ -22,8 +22,8 @@ use crate::engine::{
 };
 use crate::kdconn;
 use crate::proto::{
-    EngineOp, HeapBackendFilter, HeapOp, HeapStateFilter, Output, PoolOp, ReachabilityOp,
-    SymbolPathSetting, SymbolQuery,
+    EngineOp, HeapBackendFilter, HeapOp, HeapStateFilter, MemoryPattern, Output, PoolOp,
+    ReachabilityOp, SymbolPathSetting, SymbolQuery,
 };
 use crate::schema::constraints_of;
 use crate::structured::{self, ErrorCategory, Outcome, TargetCreated};
@@ -620,6 +620,75 @@ pub(crate) fn parse_u64(s: &str) -> Result<u64, String> {
     parsed.map_err(|_| format!("invalid number: {s}"))
 }
 
+fn memory_pattern(arg: MemorySearchPatternArg) -> Result<MemoryPattern, String> {
+    let (kind, bytes) = match arg {
+        MemorySearchPatternArg::Bytes { hex } => ("bytes".to_string(), decode_pattern_hex(&hex)?),
+        MemorySearchPatternArg::Integer { value, width } => {
+            if !matches!(width, 1 | 2 | 4 | 8) {
+                return Err("integer `width` must be 1, 2, 4 or 8 bytes".into());
+            }
+            let value = parse_u64(&value)?;
+            let bits = u32::from(width) * 8;
+            if bits < 64 && value >= (1u64 << bits) {
+                return Err(format!("integer value does not fit in {width} bytes"));
+            }
+            (
+                format!("integer_u{bits}"),
+                value.to_le_bytes()[..usize::from(width)].to_vec(),
+            )
+        }
+        MemorySearchPatternArg::Pointer { value } => {
+            return Ok(MemoryPattern::Pointer {
+                value: parse_u64(&value)?,
+            });
+        }
+        MemorySearchPatternArg::Ascii { text } => {
+            if !text.is_ascii() {
+                return Err(
+                    "an `ascii` pattern contains non-ASCII text; use `utf8` instead".into(),
+                );
+            }
+            ("ascii".to_string(), text.into_bytes())
+        }
+        MemorySearchPatternArg::Utf8 { text } => ("utf8".to_string(), text.into_bytes()),
+        MemorySearchPatternArg::Utf16 { text } => (
+            "utf16".to_string(),
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        ),
+    };
+    if bytes.is_empty() {
+        return Err("the encoded search pattern is empty".into());
+    }
+    if bytes.len() > MAX_MEMORY_PATTERN_BYTES {
+        return Err(format!(
+            "the encoded search pattern is {} bytes; the maximum is {MAX_MEMORY_PATTERN_BYTES}",
+            bytes.len()
+        ));
+    }
+    Ok(MemoryPattern::Bytes { kind, bytes })
+}
+
+fn decode_pattern_hex(encoded: &str) -> Result<Vec<u8>, String> {
+    if encoded.is_empty() || !encoded.len().is_multiple_of(2) {
+        return Err(
+            "a byte pattern must contain a non-empty even number of hexadecimal digits".into(),
+        );
+    }
+    encoded
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let text = std::str::from_utf8(pair).expect("hexadecimal input is ASCII");
+            u8::from_str_radix(text, 16)
+                .map_err(|_| format!("invalid hexadecimal byte `{text}` in pattern"))
+        })
+        .collect()
+}
+
 /// An error-reporting value as a caller actually writes one.
 ///
 /// [`parse_u64`] first, so `0x80070005` and `2147942405` are unchanged, and a **signed** decimal
@@ -1033,6 +1102,91 @@ pub struct HangTriageArgs {
     /// Stack frames per selected thread (default 16, maximum 128).
     #[serde(default)]
     pub frames: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Parameters for `virtual_memory`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VirtualMemoryArgs {
+    /// Select a user-mode process in DbgEng's engine-id or the OS PID namespace. Omit for the
+    /// selected process.
+    #[serde(default)]
+    pub process: Option<structured::ContextIdSelector>,
+    /// Query only the region containing this address. Mutually exclusive with `start` and `end`.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// First address for a region listing (default 0). Use `continuation` from a previous result.
+    #[serde(default)]
+    pub start: Option<String>,
+    /// Exclusive end of a region listing. Omit to continue to the target address-space boundary.
+    #[serde(default)]
+    pub end: Option<String>,
+    /// Maximum region rows (default 128, maximum 2000). A truncated result returns a continuation.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MemorySearchPatternArg {
+    /// Exact hexadecimal bytes, with no separators (for example `41424300`).
+    Bytes { hex: String },
+    /// A little-endian unsigned integer of width 1, 2, 4 or 8 bytes.
+    Integer { value: String, width: u8 },
+    /// A little-endian value using the selected target process's pointer width.
+    Pointer { value: String },
+    /// Seven-bit ASCII text. Non-ASCII input is refused rather than silently encoded as UTF-8.
+    Ascii { text: String },
+    /// UTF-8 text, without an implicit terminator.
+    Utf8 { text: String },
+    /// Little-endian UTF-16 text, without an implicit terminator.
+    Utf16 { text: String },
+}
+
+/// Parameters for `search_memory`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SearchMemoryArgs {
+    /// Select a user-mode process. Omit for the selected process.
+    #[serde(default)]
+    pub process: Option<structured::ContextIdSelector>,
+    /// First address of the bounded search.
+    pub start: String,
+    /// Number of bytes to attempt (1 to 64 MiB). Holes remain visible and do not end the search.
+    pub size: u64,
+    pub pattern: MemorySearchPatternArg,
+    /// Maximum match rows returned (default 64, maximum 1000). The scan still counts omitted
+    /// matches and returns a continuation after the final included match.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Parameters for `handles`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HandlesArgs {
+    /// Select a user-mode process. Omit for the selected process.
+    #[serde(default)]
+    pub process: Option<structured::ContextIdSelector>,
+    /// Inspect this one handle value instead of enumerating. This can work on a recorded target
+    /// when its dump carries handle data; object addresses are live-host evidence and stay absent.
+    #[serde(default)]
+    pub handle: Option<String>,
+    /// For enumeration, return handles strictly above this value (the previous continuation).
+    #[serde(default)]
+    pub after: Option<String>,
+    /// Maximum rows returned (default 128, maximum 2000).
+    #[serde(default)]
+    pub limit: Option<u32>,
     /// Which session to act on. Omit for the current one.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -2136,6 +2290,14 @@ const DEFAULT_HANG_THREADS: u32 = 64;
 const MAX_HANG_THREADS: u32 = 256;
 const DEFAULT_HANG_FRAMES: u32 = 16;
 const MAX_HANG_FRAMES: u32 = 128;
+const DEFAULT_MEMORY_REGIONS: u32 = 128;
+const MAX_MEMORY_REGIONS: u32 = 2_000;
+const DEFAULT_MEMORY_MATCHES: u32 = 64;
+const MAX_MEMORY_MATCHES: u32 = 1_000;
+const MAX_MEMORY_SEARCH_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MEMORY_PATTERN_BYTES: usize = 1_024;
+const DEFAULT_HANDLES: u32 = 128;
+const MAX_HANDLES: u32 = 2_000;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -6592,6 +6754,199 @@ impl WindbgServer {
                         .unwrap_or(DEFAULT_HANG_FRAMES)
                         .clamp(1, MAX_HANG_FRAMES),
                     // Filled in by the supervisor's pump from the caller's remaining clock.
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Query one user-mode virtual-memory region or list regions from a bounded point. Each row
+    /// comes from DbgEng's typed `QueryVirtual` result and keeps allocation base/protection,
+    /// current state/protection, backing kind, and an available loaded-module identity. Free and
+    /// reserved address space remain rows rather than disappearing. A listing capped by `limit`
+    /// returns the exact continuation address; an engine failure after valid rows makes the result
+    /// incomplete instead of pretending the address space ended.
+    #[rmcp::tool(
+        annotations(
+            title = "Inspect virtual memory regions",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::VirtualMemoryMap>>()
+    )]
+    async fn virtual_memory(
+        &self,
+        Parameters(args): Parameters<VirtualMemoryArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.address.is_some() && (args.start.is_some() || args.end.is_some()) {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`address` is mutually exclusive with listing `start` and `end`".into(),
+                args.session_id,
+            );
+        }
+        let address = match args.address.as_deref().map(parse_u64).transpose() {
+            Ok(value) => value,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let start = match args.start.as_deref().map(parse_u64).transpose() {
+            Ok(value) => value.unwrap_or(0),
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let end = match args.end.as_deref().map(parse_u64).transpose() {
+            Ok(value) => value,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        if address.is_none() && end.is_some_and(|end| end <= start) {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "listing `end` must be greater than `start`".into(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::VirtualMemory {
+                    process: args.process,
+                    address,
+                    start: address.unwrap_or(start),
+                    end,
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_MEMORY_REGIONS)
+                        .clamp(1, MAX_MEMORY_REGIONS),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Search an explicit user-mode virtual range for exact bytes, an integer/pointer, ASCII,
+    /// UTF-8 or UTF-16. The worker reads one page at a time, continues after free, reserved and
+    /// unreadable holes, and never matches across one. The result reports bytes read/skipped,
+    /// retained hole rows, omitted matches, deadline/interruption state, and a continuation that
+    /// does not lose overlapping matches.
+    #[rmcp::tool(
+        annotations(
+            title = "Search virtual memory",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::MemorySearch>>()
+    )]
+    async fn search_memory(
+        &self,
+        Parameters(args): Parameters<SearchMemoryArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let start = match parse_u64(&args.start) {
+            Ok(value) => value,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        if args.size == 0 || args.size > MAX_MEMORY_SEARCH_BYTES {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                format!("`size` must be from 1 through {MAX_MEMORY_SEARCH_BYTES} bytes (64 MiB)"),
+                args.session_id,
+            );
+        }
+        if start.checked_add(args.size).is_none() {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "the requested search range overflows the address space".into(),
+                args.session_id,
+            );
+        }
+        let pattern = match memory_pattern(args.pattern) {
+            Ok(pattern) => pattern,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::SearchMemory {
+                    process: args.process,
+                    start,
+                    size: args.size,
+                    pattern,
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_MEMORY_MATCHES)
+                        .clamp(1, MAX_MEMORY_MATCHES),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Enumerate handles in one stopped live-local user process, or inspect one explicit handle.
+    /// Enumeration joins a host `SystemExtendedHandleInformation` snapshot (handle value, object
+    /// address and type index) to DbgEng's typed target-side access, reference-count, type-name and
+    /// object-name facts. An unnamed object, an unreadable advertised name and an invalid handle
+    /// are distinct. Dumps and remote targets decline enumeration; a caller-supplied handle can
+    /// still be inspected when the target recorded its handle stream.
+    #[rmcp::tool(
+        annotations(
+            title = "Inspect handles",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::HandleList>>()
+    )]
+    async fn handles(
+        &self,
+        Parameters(args): Parameters<HandlesArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.handle.is_some() && args.after.is_some() {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`after` applies to enumeration and cannot accompany `handle`".into(),
+                args.session_id,
+            );
+        }
+        let handle = match args.handle.as_deref().map(parse_u64).transpose() {
+            Ok(value) => value,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let after = match args.after.as_deref().map(parse_u64).transpose() {
+            Ok(value) => value,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::Handles {
+                    process: args.process,
+                    handle,
+                    after,
+                    limit: if handle.is_some() {
+                        1
+                    } else {
+                        args.limit.unwrap_or(DEFAULT_HANDLES).clamp(1, MAX_HANDLES)
+                    },
                     patience_ms: 0,
                 },
             )
@@ -11193,6 +11548,57 @@ mod tests {
                 "unexpected error for {bad:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn memory_patterns_keep_encoding_and_bounds_explicit() {
+        assert!(matches!(
+            memory_pattern(MemorySearchPatternArg::Bytes {
+                hex: "00aBff".into()
+            }),
+            Ok(MemoryPattern::Bytes { kind, bytes })
+                if kind == "bytes" && bytes == [0x00, 0xab, 0xff]
+        ));
+        assert!(matches!(
+            memory_pattern(MemorySearchPatternArg::Integer {
+                value: "0x1234".into(),
+                width: 4,
+            }),
+            Ok(MemoryPattern::Bytes { kind, bytes })
+                if kind == "integer_u32" && bytes == [0x34, 0x12, 0, 0]
+        ));
+        assert!(matches!(
+            memory_pattern(MemorySearchPatternArg::Utf16 { text: "A€".into() }),
+            Ok(MemoryPattern::Bytes { kind, bytes })
+                if kind == "utf16" && bytes == [0x41, 0, 0xac, 0x20]
+        ));
+        assert!(matches!(
+            memory_pattern(MemorySearchPatternArg::Pointer {
+                value: "0x1234".into()
+            }),
+            Ok(MemoryPattern::Pointer { value: 0x1234 })
+        ));
+
+        assert!(memory_pattern(MemorySearchPatternArg::Bytes { hex: "0".into() }).is_err());
+        assert!(
+            memory_pattern(MemorySearchPatternArg::Ascii {
+                text: "café".into()
+            })
+            .is_err()
+        );
+        assert!(
+            memory_pattern(MemorySearchPatternArg::Integer {
+                value: "256".into(),
+                width: 1,
+            })
+            .is_err()
+        );
+        assert!(
+            memory_pattern(MemorySearchPatternArg::Utf8 {
+                text: "x".repeat(MAX_MEMORY_PATTERN_BYTES + 1)
+            })
+            .is_err()
+        );
     }
 
     #[test]

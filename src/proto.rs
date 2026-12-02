@@ -41,6 +41,12 @@ pub enum SymbolQuery {
     Pattern { pattern: String, limit: u32 },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MemoryPattern {
+    Bytes { kind: String, bytes: Vec<u8> },
+    Pointer { value: u64 },
+}
+
 /// One unit of debugger work, as it crosses the process boundary.
 ///
 /// The variants are deliberately **tool-shaped, not DbgEng-shaped**. Several tools are more than
@@ -319,6 +325,39 @@ pub enum EngineOp {
         thread_limit: u32,
         frames: u32,
         /// Filled by the supervisor from the caller's remaining clock.
+        patience_ms: u32,
+    },
+    /// Query one user-mode virtual-memory region or list a bounded address range.
+    VirtualMemory {
+        #[serde(default)]
+        process: Option<crate::structured::ContextIdSelector>,
+        #[serde(default)]
+        address: Option<u64>,
+        start: u64,
+        #[serde(default)]
+        end: Option<u64>,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// Search a bounded user-mode address range while retaining unreadable and uncommitted holes.
+    SearchMemory {
+        #[serde(default)]
+        process: Option<crate::structured::ContextIdSelector>,
+        start: u64,
+        size: u64,
+        pattern: MemoryPattern,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// Enumerate a stopped live-local process's handles, or inspect one caller-supplied handle.
+    Handles {
+        #[serde(default)]
+        process: Option<crate::structured::ContextIdSelector>,
+        #[serde(default)]
+        handle: Option<u64>,
+        #[serde(default)]
+        after: Option<u64>,
+        limit: u32,
         patience_ms: u32,
     },
     /// The target's registers, as text (`r`) *and* as values.
@@ -872,6 +911,9 @@ impl EngineOp {
             | Self::Heap { patience_ms, .. }
             | Self::CrashTriage { patience_ms, .. }
             | Self::HangTriage { patience_ms, .. }
+            | Self::VirtualMemory { patience_ms, .. }
+            | Self::SearchMemory { patience_ms, .. }
+            | Self::Handles { patience_ms, .. }
             | Self::Walk(WalkOp { patience_ms, .. })
             | Self::Reachability(ReachabilityOp { patience_ms, .. })
             | Self::DriverHazards { patience_ms, .. }
@@ -1390,6 +1432,32 @@ mod tests {
                 process_limit: 32,
                 thread_limit: 64,
                 frames: 16,
+                patience_ms: 0,
+            },
+            EngineOp::VirtualMemory {
+                process: None,
+                address: None,
+                start: 0,
+                end: None,
+                limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::SearchMemory {
+                process: None,
+                start: 0x1000,
+                size: 0x1000,
+                pattern: MemoryPattern::Bytes {
+                    kind: "bytes".into(),
+                    bytes: vec![0x41],
+                },
+                limit: 64,
+                patience_ms: 0,
+            },
+            EngineOp::Handles {
+                process: None,
+                handle: None,
+                after: None,
+                limit: 128,
                 patience_ms: 0,
             },
             EngineOp::SkCallTraceArm {
