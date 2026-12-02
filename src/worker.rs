@@ -10197,8 +10197,13 @@ fn virtual_memory_row(
 fn is_address_space_end(error: &DbgEngError) -> bool {
     matches!(
         error,
-        DbgEngError::Context { source, .. } if source.code().0 as u32 == 0x8007_0057
+        DbgEngError::Context { source, .. }
+            if is_address_space_end_code(source.code().0 as u32)
     )
+}
+
+fn is_address_space_end_code(code: u32) -> bool {
+    matches!(code, 0x8007_0057 | 0x8000_4002)
 }
 
 fn virtual_memory(
@@ -10254,9 +10259,9 @@ fn virtual_memory(
             }
             let raw = match e.virtual_region(cursor) {
                 Ok(region) => region,
-                // QueryVirtual describes interior gaps as free regions. E_INVALIDARG therefore
-                // means the cursor is past the target's address-space boundary, including an
-                // empty page requested from a continuation that followed the final region.
+                // QueryVirtual describes interior gaps as free regions. The ARM64 inbox engine
+                // reports E_INVALIDARG past the address space, while x64 reports E_NOINTERFACE;
+                // either can therefore complete an empty page after the final region.
                 Err(error) if end.is_none() && is_address_space_end(&error) => {
                     complete = true;
                     note = Some(format!(
@@ -19230,6 +19235,13 @@ mod tests {
         assert!(invalid.type_name.is_none());
         assert!(invalid.object_name.is_none());
         assert_eq!(invalid.inspection_error.as_deref(), Some("invalid handle"));
+    }
+
+    #[test]
+    fn address_space_end_keeps_the_two_measured_query_virtual_answers_narrow() {
+        assert!(super::is_address_space_end_code(0x8007_0057));
+        assert!(super::is_address_space_end_code(0x8000_4002));
+        assert!(!super::is_address_space_end_code(0x8007_0005));
     }
 
     #[test]
