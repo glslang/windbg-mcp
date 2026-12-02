@@ -343,27 +343,27 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-01**; they move with any edit to a description. The `securekernel` row is an extra
+   on **2026-12-02**; they move with any edit to a description. The `securekernel` row is an extra
    group: the absent spec omits it, while `all` includes it.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 12.9% |
-   | `ioctl` | 11 | 16,088 | 10.5% |
-   | `securekernel` | 23 | 35,972 | 23.5% |
-   | `exec` | 10 | 15,087 | 9.8% |
-   | `session` | 10 | 14,380 | 9.4% |
-   | `inspect` | 16 | 27,046 | 17.6% |
-   | `batch` | 1 | 10,296 | 6.7% |
-   | `crash` | 3 | 7,473 | 4.9% |
+   | `allocator` | 12 | 19,807 | 12.7% |
+   | `ioctl` | 11 | 16,088 | 10.3% |
+   | `securekernel` | 23 | 35,972 | 23.1% |
+   | `exec` | 10 | 15,087 | 9.7% |
+   | `session` | 10 | 14,380 | 9.2% |
+   | `inspect` | 17 | 29,562 | 19.0% |
+   | `batch` | 1 | 10,296 | 6.6% |
+   | `crash` | 3 | 7,473 | 4.8% |
    | `ttd` | 9 | 7,090 | 4.6% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 72 | 117,267 |
-   | `all` | 95 | 153,239 |
-   | `session,inspect,exec,crash` | 39 | 63,065 |
-   | `session,inspect,crash` | 29 | 47,825 |
+   | *(absent)* | 73 | 119,783 |
+   | `all` | 96 | 155,755 |
+   | `session,inspect,exec,crash` | 40 | 65,581 |
+   | `session,inspect,crash` | 30 | 50,341 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -459,6 +459,13 @@ None of these is a bug. They are recorded because they were invisible, and
    **475,000 B**, leaving 4,761 B (3.1%) and 12,903 B (2.7%). Source attribution is independently
    inlined into `current_location`, `backtrace` and `disassemble`, because each address must say
    resolved, unavailable or stopped without depending on another tool's answer.
+
+   W3 adds `hang_triage`, moving the complete surface to **96 tools and 155,755 B**. Its 2,516 B
+   model-visible contract buys bounded process/thread/frame inputs and explains that CPU time is
+   cumulative rather than sampled. The wire payload moves **462,097 -> 474,003 B**: an 11,905 B
+   tool row plus one array comma, of which 9,234 B is the independent process, thread, stack, CPU
+   and wait output schema. The existing 158,000 B and 475,000 B ceilings remain fixed, leaving
+   2,245 B (1.4%) and 997 B (0.2%).
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

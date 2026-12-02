@@ -86,6 +86,32 @@ all, so ending the session takes it; `attach_process` is the route that is.
 5. **Anything else.** `execute { "command": "..." }` for raw commands (e.g. `!peb`,
    `dt nt!_EPROCESS`), or `dx {...}` for data-model queries.
 
+## Triage a hang
+
+Use `hang_triage` for an all-thread survey instead of looping over `threads`, changing the selected
+thread, and trying to restore it by hand. If a live process is still running, use
+`continue_async`, reproduce the hang, then `break_in` and `wait_for_stop` before calling it. Keep
+the calls sequential and carry both the session id and execution handle.
+
+Start with the defaults:
+
+```json
+{ "session_id": "<session>", "process_limit": 32, "thread_limit": 64, "frames": 16 }
+```
+
+Read each section's status independently. Stacks and cumulative CPU accounting may be useful when
+wait ownership is unavailable. `cpu.signal: cumulative_thread_time_100ns` is lifetime accounting,
+not a utilization sample; compare two surveys over a known interval before calling a thread hot.
+Treat `waits.deadlock_detected: true` as a positive finding: WCT reported a cycle and its concrete
+waiter→object→owner edges close. Treat `false` only as “none found in this coverage.” WCT covers a
+subset of Windows waits and, on the measured stopped ARM64 target, mutex ownership remained visible
+while critical-section ownership did not.
+
+Host WCT is used only for a live local user process whose PID/TIDs match the selected debuggee.
+Dumps, traces, remote processes and kernels report the wait section unavailable rather than joining
+their thread numbers to unrelated host threads. Kernel v1 still returns bounded processor stacks;
+its process and lock sections are unavailable. See [the full walkthrough](../../docs/hang-triage.md).
+
 ## Pitfalls
 
 - **Store-app PID gotcha:** on Windows 11 `notepad` is a Store app, so attaching to the PID

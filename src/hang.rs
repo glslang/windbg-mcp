@@ -4,10 +4,14 @@
 //! machine or kernel target must never be looked up on this host, where it may name an unrelated
 //! live thread. The worker enforces that provenance gate before constructing [`WaitChainReader`].
 
+use std::cell::UnsafeCell;
 use std::ffi::c_void;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError,
+    CloseHandle, ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_NOT_ALL_ASSIGNED, ERROR_SUCCESS,
+    ERROR_TOO_MANY_THREADS, GetLastError, HANDLE, SetLastError,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_DEBUG_NAME,
@@ -15,89 +19,230 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CloseThreadWaitChainSession, GetThreadWaitChain, OpenThreadWaitChainSession,
-    WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG,
-    WctAlpcType as WCT_ALPC_TYPE, WctComActivationType as WCT_COM_ACTIVATION_TYPE,
-    WctComType as WCT_COM_TYPE, WctCriticalSectionType as WCT_CRITICAL_SECTION_TYPE,
-    WctMutexType as WCT_MUTEX_TYPE, WctProcessWaitType as WCT_PROCESS_WAIT_TYPE,
-    WctSendMessageType as WCT_SEND_MESSAGE_TYPE, WctSmbIoType as WCT_SMB_IO_TYPE,
-    WctSocketIoType as WCT_SOCKET_IO_TYPE, WctStatusAbandoned as WCT_STATUS_ABANDONED,
-    WctStatusBlocked as WCT_STATUS_BLOCKED, WctStatusError as WCT_STATUS_ERROR,
-    WctStatusNoAccess as WCT_STATUS_NO_ACCESS, WctStatusNotOwned as WCT_STATUS_NOT_OWNED,
-    WctStatusOwned as WCT_STATUS_OWNED, WctStatusPidOnly as WCT_STATUS_PID_ONLY,
-    WctStatusPidOnlyRpcss as WCT_STATUS_PID_ONLY_RPCSS, WctStatusRunning as WCT_STATUS_RUNNING,
-    WctStatusUnknown as WCT_STATUS_UNKNOWN, WctThreadType as WCT_THREAD_TYPE,
-    WctThreadWaitType as WCT_THREAD_WAIT_TYPE, WctUnknownType as WCT_UNKNOWN_TYPE,
+    WAITCHAIN_NODE_INFO, WCT_ASYNC_OPEN_FLAG, WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_CS_FLAG,
+    WCT_OUT_OF_PROC_FLAG, WctAlpcType as WCT_ALPC_TYPE,
+    WctComActivationType as WCT_COM_ACTIVATION_TYPE, WctComType as WCT_COM_TYPE,
+    WctCriticalSectionType as WCT_CRITICAL_SECTION_TYPE, WctMutexType as WCT_MUTEX_TYPE,
+    WctProcessWaitType as WCT_PROCESS_WAIT_TYPE, WctSendMessageType as WCT_SEND_MESSAGE_TYPE,
+    WctSmbIoType as WCT_SMB_IO_TYPE, WctSocketIoType as WCT_SOCKET_IO_TYPE,
+    WctStatusAbandoned as WCT_STATUS_ABANDONED, WctStatusBlocked as WCT_STATUS_BLOCKED,
+    WctStatusError as WCT_STATUS_ERROR, WctStatusNoAccess as WCT_STATUS_NO_ACCESS,
+    WctStatusNotOwned as WCT_STATUS_NOT_OWNED, WctStatusOwned as WCT_STATUS_OWNED,
+    WctStatusPidOnly as WCT_STATUS_PID_ONLY, WctStatusPidOnlyRpcss as WCT_STATUS_PID_ONLY_RPCSS,
+    WctStatusRunning as WCT_STATUS_RUNNING, WctStatusUnknown as WCT_STATUS_UNKNOWN,
+    WctThreadType as WCT_THREAD_TYPE, WctThreadWaitType as WCT_THREAD_WAIT_TYPE,
+    WctUnknownType as WCT_UNKNOWN_TYPE,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::structured::{ThreadWaitChain, WaitChainNode, WaitCycle, WaitEdge};
 
-/// One synchronous WCT session reused across every selected thread in a local debuggee.
+/// One cancellable WCT session reused across every selected thread in a local debuggee.
 pub(crate) struct WaitChainReader(*mut c_void);
+
+struct QueryState {
+    count: UnsafeCell<u32>,
+    nodes: UnsafeCell<[WAITCHAIN_NODE_INFO; WCT_MAX_NODE_COUNT as usize]>,
+    is_cycle: UnsafeCell<i32>,
+    complete: Mutex<Option<mpsc::Sender<RawWaitChain>>>,
+}
+
+// SAFETY: Windows owns the three UnsafeCell values from the accepted GetThreadWaitChain call
+// through its one callback. Rust never reads them: the callback copies from the pointers Windows
+// passes back, and the querying thread waits on the channel. The mutex is the only Rust-shared
+// mutable value.
+unsafe impl Send for QueryState {}
+// SAFETY: the ownership protocol above permits one Windows writer and no Rust reader.
+unsafe impl Sync for QueryState {}
+
+struct RawWaitChain {
+    status: u32,
+    count: u32,
+    nodes: Vec<WAITCHAIN_NODE_INFO>,
+    is_cycle: bool,
+}
+
+unsafe extern "system" fn wait_chain_callback(
+    _handle: *mut c_void,
+    context: usize,
+    status: u32,
+    count: *mut u32,
+    nodes: *mut WAITCHAIN_NODE_INFO,
+    is_cycle: *mut i32,
+) {
+    // SAFETY: query() created exactly one callback-owned strong reference for this accepted WCT
+    // call. WCT invokes its callback once; consuming that reference keeps the buffers and sender
+    // live throughout this function.
+    let query = unsafe { Arc::from_raw(context as *const QueryState) };
+    let count_value = if count.is_null() {
+        0
+    } else {
+        // SAFETY: WCT supplies the same live out pointer accepted by GetThreadWaitChain.
+        unsafe { *count }
+    };
+    let available = count_value.min(WCT_MAX_NODE_COUNT) as usize;
+    let copied = if nodes.is_null() || available == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the query buffer holds WCT_MAX_NODE_COUNT records and remains owned by `query`.
+        unsafe { std::slice::from_raw_parts(nodes, available) }.to_vec()
+    };
+    let cycle = if is_cycle.is_null() {
+        false
+    } else {
+        // SAFETY: WCT supplies the live BOOL out pointer accepted by GetThreadWaitChain.
+        unsafe { *is_cycle != 0 }
+    };
+    if let Some(sender) = query.complete.lock().expect("WCT callback mutex").take() {
+        let _ = sender.send(RawWaitChain {
+            status,
+            count: count_value,
+            nodes: copied,
+            is_cycle: cycle,
+        });
+    }
+}
 
 impl WaitChainReader {
     pub(crate) fn open() -> Result<Self, String> {
         enable_debug_privilege()?;
-        // SAFETY: flag zero requests a synchronous session, so no callback is required or retained.
-        let handle = unsafe { OpenThreadWaitChainSession(0, None) };
+        // SAFETY: the callback obeys WCT's system ABI and every query gives it an Arc-owned context.
+        let handle =
+            unsafe { OpenThreadWaitChainSession(WCT_ASYNC_OPEN_FLAG, Some(wait_chain_callback)) };
         if handle.is_null() {
             return Err(last_error("opening the Windows wait-chain session"));
         }
         Ok(Self(handle))
     }
 
-    pub(crate) fn query(&self, thread_id: u32) -> ThreadWaitChain {
-        let mut raw = vec![WAITCHAIN_NODE_INFO::default(); WCT_MAX_NODE_COUNT as usize];
-        let mut count = WCT_MAX_NODE_COUNT;
-        let mut is_cycle = 0;
-        // SAFETY: the handle remains live for this reader, `raw` has `count` writable records,
-        // and every out pointer is valid for the duration of this synchronous call.
+    pub(crate) fn query(&mut self, thread_id: u32, within: Duration) -> ThreadWaitChain {
+        if self.0.is_null() {
+            return failed_chain(
+                thread_id,
+                "the Windows wait-chain session was cancelled after an earlier timeout".into(),
+            );
+        }
+        if within.is_zero() {
+            return failed_chain(
+                thread_id,
+                "the wait-chain survey budget was exhausted".into(),
+            );
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        let query = Arc::new(QueryState {
+            count: UnsafeCell::new(WCT_MAX_NODE_COUNT),
+            nodes: UnsafeCell::new([WAITCHAIN_NODE_INFO::default(); WCT_MAX_NODE_COUNT as usize]),
+            is_cycle: UnsafeCell::new(0),
+            complete: Mutex::new(Some(sender)),
+        });
+        // One reference belongs to the callback. On cancellation WCT may never call it, so that
+        // reference is deliberately leaked: retaining a few kilobytes in this disposable worker
+        // is safer than freeing an out buffer Windows may still complete against.
+        let callback_context = Arc::into_raw(Arc::clone(&query)) as usize;
+        unsafe { SetLastError(ERROR_SUCCESS) };
+        // SAFETY: the handle remains live, the Arc pins all out buffers through the callback, and
+        // callback_context is one callback-owned strong reference.
         let ok = unsafe {
             GetThreadWaitChain(
                 self.0,
-                0,
+                callback_context,
                 // The engine worker and its debuggee are different processes by design. Follow
                 // waits into that local process, including its critical sections, only after the
                 // caller has proved this is not a dump, trace, remote process or kernel target.
                 WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_CS_FLAG,
                 thread_id,
-                &raw mut count,
-                raw.as_mut_ptr(),
-                &raw mut is_cycle,
+                query.count.get(),
+                (*query.nodes.get()).as_mut_ptr(),
+                query.is_cycle.get(),
             )
         };
-        if ok == 0 {
-            return ThreadWaitChain {
+        // An accepted async call returns FALSE/ERROR_IO_PENDING. Any other immediate result has no
+        // documented callback, so reclaim its callback reference before returning.
+        let error = unsafe { GetLastError() };
+        if ok != 0 || error != ERROR_IO_PENDING {
+            // SAFETY: WCT did not accept the asynchronous call, so the callback cannot consume it.
+            drop(unsafe { Arc::from_raw(callback_context as *const QueryState) });
+            return failed_chain(
                 thread_id,
-                state: None,
-                wait_reason: None,
-                nodes: Vec::new(),
-                cycle_reported: false,
-                truncated: false,
-                error: Some(last_error("querying the Windows wait chain")),
-            };
+                if ok != 0 {
+                    "an asynchronous Windows wait-chain query completed without its callback".into()
+                } else {
+                    format!(
+                        "querying the Windows wait chain failed with Windows error {error} \
+                         ({error:#x})"
+                    )
+                },
+            );
         }
 
-        let truncated = count > WCT_MAX_NODE_COUNT;
-        raw.truncate((count.min(WCT_MAX_NODE_COUNT)) as usize);
-        let nodes: Vec<_> = raw.into_iter().map(node).collect();
-        let state = match nodes.first() {
-            Some(WaitChainNode::Thread { status, .. }) => Some(status.clone()),
-            _ => None,
-        };
-        let wait_reason = match nodes.get(1) {
-            Some(WaitChainNode::Object { object_type, .. }) => Some(object_type.clone()),
-            _ => None,
-        };
-        ThreadWaitChain {
-            thread_id,
-            state,
-            wait_reason,
-            nodes,
-            cycle_reported: is_cycle != 0,
-            truncated,
-            error: None,
+        match receiver.recv_timeout(within) {
+            Ok(raw) => completed_chain(thread_id, raw),
+            Err(mpsc::RecvTimeoutError::Disconnected) => failed_chain(
+                thread_id,
+                "the Windows wait-chain callback ended without a result".into(),
+            ),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // SAFETY: closing an async WCT session is the documented cancellation operation.
+                unsafe { CloseThreadWaitChainSession(self.0) };
+                self.0 = std::ptr::null_mut();
+                failed_chain(
+                    thread_id,
+                    format!(
+                        "the Windows wait-chain query exceeded its {} ms survey bound and was \
+                         cancelled",
+                        within.as_millis()
+                    ),
+                )
+            }
         }
+    }
+}
+
+fn completed_chain(thread_id: u32, raw: RawWaitChain) -> ThreadWaitChain {
+    let truncated = raw.count > WCT_MAX_NODE_COUNT
+        || matches!(raw.status, ERROR_MORE_DATA | ERROR_TOO_MANY_THREADS);
+    if !matches!(
+        raw.status,
+        ERROR_SUCCESS | ERROR_MORE_DATA | ERROR_TOO_MANY_THREADS
+    ) {
+        return failed_chain(
+            thread_id,
+            format!(
+                "the Windows wait-chain callback failed with Windows error {} ({:#x})",
+                raw.status, raw.status
+            ),
+        );
+    }
+    let nodes: Vec<_> = raw.nodes.into_iter().map(node).collect();
+    let state = match nodes.first() {
+        Some(WaitChainNode::Thread { status, .. }) => Some(status.clone()),
+        _ => None,
+    };
+    let wait_reason = match nodes.get(1) {
+        Some(WaitChainNode::Object { object_type, .. }) => Some(object_type.clone()),
+        _ => None,
+    };
+    ThreadWaitChain {
+        thread_id,
+        state,
+        wait_reason,
+        nodes,
+        cycle_reported: raw.is_cycle,
+        truncated,
+        error: None,
+    }
+}
+
+fn failed_chain(thread_id: u32, error: String) -> ThreadWaitChain {
+    ThreadWaitChain {
+        thread_id,
+        state: None,
+        wait_reason: None,
+        nodes: Vec::new(),
+        cycle_reported: false,
+        truncated: false,
+        error: Some(error),
     }
 }
 
@@ -170,8 +315,11 @@ fn enable_debug_privilege() -> Result<(), String> {
 
 impl Drop for WaitChainReader {
     fn drop(&mut self) {
-        // SAFETY: this is the non-null handle returned by OpenThreadWaitChainSession, closed once.
-        unsafe { CloseThreadWaitChainSession(self.0) };
+        if !self.0.is_null() {
+            // SAFETY: this is the non-null handle returned by OpenThreadWaitChainSession, closed
+            // once here or on timeout.
+            unsafe { CloseThreadWaitChainSession(self.0) };
+        }
     }
 }
 
