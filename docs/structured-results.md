@@ -87,6 +87,9 @@ One caveat about "also", measured rather than assumed: a client that understands
 `structuredContent` generally forwards **it** to the model and drops the text block, rather than
 sending both. So for the tools above, the typed answer is what a model reads and the rendering is
 what a program-with-a-terminal reads — they are two audiences, not one audience twice.
+That makes the rows part of both contracts: `symbols`, `inspect_type`, and `locals` render their
+bounded symbol rows, field layout and instance bytes, or variable rows in the text block as well
+as carrying them as values. A count in the text is not a substitute for the answer.
 [`token-budget.md`](token-budget.md) has the measurements, and what they cost.
 
 ## Inventory refresh against symbol reload

@@ -8220,6 +8220,12 @@ fn finish_symbol_query(
     result.restoration = guard
         .map(|guard| restore_context(e, guard, kernel))
         .unwrap_or_else(no_restoration);
+    let text = render_symbol_query(&result);
+    Ok(Output::typed(text, result))
+}
+
+/// The bounded symbol rows a text-only client reads, built from the records beside them.
+fn render_symbol_query(result: &structured::SymbolQueryResult) -> String {
     let mut text = format!(
         "{:?} symbol query for {}: {:?}, {} row(s){}\n",
         result.query,
@@ -8228,11 +8234,42 @@ fn finish_symbol_query(
         result.symbols.len(),
         if result.truncated { " (truncated)" } else { "" },
     );
+    if !result.symbols.is_empty() {
+        let mut rows = String::new();
+        for symbol in &result.symbols {
+            rows.push_str(&format!(
+                "{}  {}",
+                symbol.address,
+                structured::renderable(&symbol.name)
+            ));
+            if let Some(coordinate) = &symbol.coordinate {
+                rows.push_str(&format!(
+                    "  [{}+{}]",
+                    structured::renderable(&coordinate.module),
+                    coordinate.rva
+                ));
+            }
+            if let Some(displacement) = &symbol.displacement {
+                rows.push_str(&format!("  query displacement {displacement}"));
+            }
+            if symbol.ambiguous {
+                rows.push_str("  ambiguous");
+            }
+            if let Some(error) = &symbol.attribution_error {
+                rows.push_str(&format!(
+                    "  module attribution failed: {}",
+                    structured::renderable(error)
+                ));
+            }
+            rows.push('\n');
+        }
+        text.push_str(&fenced(&rows));
+    }
     if let Some(error) = &result.error {
         text.push_str(&format!("{}\n", structured::renderable(error)));
     }
     render_restoration(&mut text, &result.restoration);
-    Ok(Output::typed(text, result))
+    text
 }
 
 #[derive(Clone, Copy)]
@@ -8382,10 +8419,16 @@ fn inspect_type(
         context,
         restoration,
     };
+    let text = render_type_inspection(&report, &module_name);
+    Ok(Output::typed(text, report))
+}
+
+/// The field layout and optional instance bytes for clients that consume only MCP text.
+fn render_type_inspection(report: &structured::TypeInspection, module_name: &str) -> String {
     let mut text = format!(
         "Type {} in {}: {:?}{}\n",
         structured::renderable(&report.requested_type),
-        structured::renderable(&module_name),
+        structured::renderable(module_name),
         report.state,
         report
             .layout
@@ -8393,11 +8436,76 @@ fn inspect_type(
             .map(|layout| format!(", {} bytes, {} field(s)", layout.size, layout.fields.len()))
             .unwrap_or_default(),
     );
+    if let Some(layout) = &report.layout
+        && !layout.fields.is_empty()
+    {
+        let mut rows = String::new();
+        for field in &layout.fields {
+            let offset = field
+                .offset
+                .map(|offset| format!("0x{offset:x}"))
+                .unwrap_or_else(|| "?".to_string());
+            let size = field
+                .size
+                .map(|size| size.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let field_type = match (&field.type_name, field.type_id) {
+                (Some(name), Some(id)) => {
+                    format!("{} (type id {id})", structured::renderable(name))
+                }
+                (Some(name), None) => structured::renderable(name).into_owned(),
+                (None, Some(id)) => format!("type id {id}"),
+                (None, None) => "unknown type".to_string(),
+            };
+            rows.push_str(&format!(
+                "+{offset}  {size} byte(s)  {field_type}  {}",
+                structured::renderable(&field.name)
+            ));
+            if let Some(error) = &field.inspection_error {
+                rows.push_str(&format!(
+                    "  inspection failed: {}",
+                    structured::renderable(error)
+                ));
+            }
+            rows.push('\n');
+        }
+        text.push_str(&fenced(&rows));
+    }
+    if let Some(instance) = &report.instance {
+        text.push_str(&format!(
+            "Instance {}: {:?}, read {} of {} byte(s){}\n",
+            structured::renderable(&instance.address),
+            instance.state,
+            instance.read_size,
+            instance.type_size,
+            if instance.truncated {
+                " (truncated)"
+            } else {
+                ""
+            },
+        ));
+        if let Some(data) = &instance.data {
+            text.push_str(&format!(
+                "Bytes: {}\n",
+                if data.is_empty() {
+                    "<empty>".into()
+                } else {
+                    structured::renderable(data)
+                }
+            ));
+        }
+        if let Some(error) = &instance.error {
+            text.push_str(&format!(
+                "Instance read failed: {}\n",
+                structured::renderable(error)
+            ));
+        }
+    }
     if let Some(error) = &report.error {
         text.push_str(&format!("{}\n", structured::renderable(error)));
     }
     render_restoration(&mut text, &report.restoration);
-    Ok(Output::typed(text, report))
+    text
 }
 
 fn run_type_followup<T>(
@@ -8607,6 +8715,12 @@ fn locals(
         context,
         restoration,
     };
+    let text = render_locals(&report);
+    Ok(Output::typed(text, report))
+}
+
+/// The bounded argument/local rows for clients that consume only MCP text.
+fn render_locals(report: &structured::Locals) -> String {
     let mut text = format!(
         "Arguments and locals in frame {}: {:?}, {} of {} row(s){}\n",
         report.context.frame.unwrap_or(0),
@@ -8615,11 +8729,47 @@ fn locals(
         report.total,
         if report.truncated { " (truncated)" } else { "" },
     );
+    if !report.variables.is_empty() {
+        let mut rows = String::new();
+        for variable in &report.variables {
+            let kind = match (variable.is_argument, variable.is_local) {
+                (true, true) => "argument/local",
+                (true, false) => "argument",
+                (false, true) => "local",
+                (false, false) => "scope",
+            };
+            rows.push_str(&format!(
+                "{kind} {:?} {}",
+                variable.state,
+                structured::renderable(&variable.name)
+            ));
+            if let Some(type_name) = &variable.type_name {
+                rows.push_str(&format!(": {}", structured::renderable(type_name)));
+            }
+            if let Some(size) = variable.size {
+                rows.push_str(&format!(" ({size} byte(s))"));
+            }
+            if let Some(address) = &variable.address {
+                rows.push_str(&format!(" @ {address}"));
+            }
+            if let Some(register) = variable.register {
+                rows.push_str(&format!(" in register {register}"));
+            }
+            if let Some(value) = &variable.value {
+                rows.push_str(&format!(" = {}", structured::renderable(value)));
+            }
+            if let Some(error) = &variable.error {
+                rows.push_str(&format!("  read failed: {}", structured::renderable(error)));
+            }
+            rows.push('\n');
+        }
+        text.push_str(&fenced(&rows));
+    }
     if let Some(error) = &report.error {
         text.push_str(&format!("{}\n", structured::renderable(error)));
     }
     render_restoration(&mut text, &report.restoration);
-    Ok(Output::typed(text, report))
+    text
 }
 
 fn completed_scope_state(total: usize) -> structured::LookupState {
@@ -24011,6 +24161,101 @@ mod tests {
             structured::LookupState::Unavailable
         );
         assert_eq!(completed_scope_state(1), structured::LookupState::Resolved);
+    }
+
+    #[test]
+    fn symbol_text_carries_the_resolved_rows() {
+        let report = structured::SymbolQueryResult {
+            query: structured::SymbolQueryKind::Nearest,
+            requested: "driver!Dispatch+4".into(),
+            state: structured::LookupState::Resolved,
+            symbols: vec![structured::SymbolRecord {
+                name: "driver!Dispatch".into(),
+                address: "0xfffff80100001230".into(),
+                ambiguous: false,
+                displacement: Some("0x4".into()),
+                coordinate: None,
+                attribution_error: None,
+            }],
+            truncated: false,
+            complete: true,
+            error: None,
+            stopped: None,
+            context: test_context(),
+            restoration: test_restoration(),
+        };
+
+        let text = render_symbol_query(&report);
+        assert!(text.contains("driver!Dispatch"), "{text}");
+        assert!(text.contains("0xfffff80100001230"), "{text}");
+        assert!(text.contains("query displacement 0x4"), "{text}");
+    }
+
+    #[test]
+    fn type_text_carries_fields_and_instance_bytes() {
+        let module = serde_json::from_value(serde_json::json!({
+            "name": "driver", "image_name": "driver.sys",
+            "start": "0xfffff80100000000", "end": "0xfffff80100010000",
+            "size": 65536, "timestamp": 123, "checksum": 0,
+            "symbols": "pdb", "user_mode": false
+        }))
+        .expect("module fixture");
+        let report = structured::TypeInspection {
+            requested_type: "_REQUEST".into(),
+            module,
+            state: structured::LookupState::Resolved,
+            layout: Some(structured::TypeLayoutInfo {
+                type_id: 7,
+                name: "_REQUEST".into(),
+                size: 8,
+                fields: vec![structured::TypeFieldInfo {
+                    name: "Length".into(),
+                    type_id: Some(3),
+                    type_name: Some("unsigned long".into()),
+                    offset: Some(4),
+                    size: Some(4),
+                    inspection_error: None,
+                }],
+            }),
+            instance: Some(structured::TypeInstance {
+                state: structured::LookupState::Resolved,
+                address: "0xffffa00100002000".into(),
+                type_size: 8,
+                read_size: 8,
+                truncated: false,
+                data: Some("010000002a000000".into()),
+                error: None,
+                stopped: None,
+            }),
+            error: None,
+            stopped: None,
+            context: test_context(),
+            restoration: test_restoration(),
+        };
+
+        let text = render_type_inspection(&report, "driver");
+        assert!(text.contains("Length") && text.contains("+0x4"), "{text}");
+        assert!(text.contains("unsigned long"), "{text}");
+        assert!(text.contains("010000002a000000"), "{text}");
+    }
+
+    #[test]
+    fn locals_text_carries_variable_rows_and_values() {
+        let report = structured::Locals {
+            state: structured::LookupState::Resolved,
+            variables: vec![scope_variable(scope_symbol(Some("0n42"), None))],
+            total: 1,
+            truncated: false,
+            error: None,
+            stopped: None,
+            context: test_context(),
+            restoration: test_restoration(),
+        };
+
+        let text = render_locals(&report);
+        assert!(text.contains("local Available value"), "{text}");
+        assert!(text.contains("unsigned __int64"), "{text}");
+        assert!(text.contains("0n42"), "{text}");
     }
 
     // ---- rendering a disassembly -------------------------------------------
