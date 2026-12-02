@@ -8240,7 +8240,19 @@ const W3_NATIVE_FIXTURE: &str = r#"
 static HANDLE mutex_a;
 static HANDLE mutex_b;
 static volatile LONG ready = 0;
+static volatile LONG entering_deadlock = 0;
 static volatile unsigned __int64 spin_sink = 1;
+static const char *ready_path;
+
+static void signal_ready(void)
+{
+    DWORD written = 0;
+    HANDLE file = CreateFileA(ready_path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) ExitProcess(12);
+    if (!WriteFile(file, "ready", 5, &written, NULL) || written != 5) ExitProcess(13);
+    CloseHandle(file);
+}
 
 static DWORD WINAPI deadlock_a(void *unused)
 {
@@ -8248,6 +8260,8 @@ static DWORD WINAPI deadlock_a(void *unused)
     if (WaitForSingleObject(mutex_a, INFINITE) != WAIT_OBJECT_0) return 10;
     InterlockedIncrement(&ready);
     while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
+    if (WaitForSingleObject(mutex_b, 0) != WAIT_TIMEOUT) return 16;
+    InterlockedIncrement(&entering_deadlock);
     WaitForSingleObject(mutex_b, INFINITE);
     return 0;
 }
@@ -8258,6 +8272,8 @@ static DWORD WINAPI deadlock_b(void *unused)
     if (WaitForSingleObject(mutex_b, INFINITE) != WAIT_OBJECT_0) return 11;
     InterlockedIncrement(&ready);
     while (InterlockedCompareExchange(&ready, 0, 0) != 2) Sleep(0);
+    if (WaitForSingleObject(mutex_a, 0) != WAIT_TIMEOUT) return 17;
+    InterlockedIncrement(&entering_deadlock);
     WaitForSingleObject(mutex_a, INFINITE);
     return 0;
 }
@@ -8265,25 +8281,50 @@ static DWORD WINAPI deadlock_b(void *unused)
 __declspec(noinline) static DWORD WINAPI spin_worker(void *unused)
 {
     (void)unused;
-    for (;;) spin_sink = spin_sink * 6364136223846793005ui64 + 1;
+    FILETIME created, exited, kernel, user;
+    ULARGE_INTEGER baseline_kernel, baseline_user, now_kernel, now_user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 14;
+    baseline_kernel.LowPart = kernel.dwLowDateTime;
+    baseline_kernel.HighPart = kernel.dwHighDateTime;
+    baseline_user.LowPart = user.dwLowDateTime;
+    baseline_user.HighPart = user.dwHighDateTime;
+    for (;;) {
+        spin_sink = spin_sink * 6364136223846793005ui64 + 1;
+        if ((spin_sink & 0xfffff) == 0) {
+            if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 15;
+            now_kernel.LowPart = kernel.dwLowDateTime;
+            now_kernel.HighPart = kernel.dwHighDateTime;
+            now_user.LowPart = user.dwLowDateTime;
+            now_user.HighPart = user.dwHighDateTime;
+            if ((now_kernel.QuadPart - baseline_kernel.QuadPart) +
+                (now_user.QuadPart - baseline_user.QuadPart) >= 5000000ui64) {
+                signal_ready();
+                for (;;) spin_sink = spin_sink * 6364136223846793005ui64 + 1;
+            }
+        }
+    }
 }
 
 __declspec(noinline) static DWORD WINAPI sleep_worker(void *unused)
 {
     (void)unused;
+    signal_ready();
     Sleep(INFINITE);
     return 0;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc != 2) return 2;
+    if (argc != 3) return 2;
+    ready_path = argv[2];
     if (strcmp(argv[1], "deadlock") == 0) {
         mutex_a = CreateMutexW(NULL, FALSE, NULL);
         mutex_b = CreateMutexW(NULL, FALSE, NULL);
         if (!mutex_a || !mutex_b) return 8;
         if (!CreateThread(NULL, 0, deadlock_a, NULL, 0, NULL)) return 3;
         if (!CreateThread(NULL, 0, deadlock_b, NULL, 0, NULL)) return 4;
+        while (InterlockedCompareExchange(&entering_deadlock, 0, 0) != 2) Sleep(0);
+        signal_ready();
     } else if (strcmp(argv[1], "spin") == 0) {
         if (!CreateThread(NULL, 0, spin_worker, NULL, 0, NULL)) return 5;
     } else if (strcmp(argv[1], "sleep") == 0) {
@@ -8345,10 +8386,16 @@ fn w3_fixture() -> Option<W3Fixture> {
 }
 
 fn stop_w3_fixture(server: &mut Server, fixture: &W3Fixture, mode: &str) -> String {
+    let ready = fixture.root.join(format!("ready-{mode}.signal"));
+    let _ = std::fs::remove_file(&ready);
     let session = server.open_session(
         "launch",
         json!({
-            "command_line": format!("\"{}\" {mode}", fixture.exe.display())
+            "command_line": format!(
+                "\"{}\" {mode} \"{}\"",
+                fixture.exe.display(),
+                ready.display()
+            )
         }),
         TARGET_STEP,
     );
@@ -8361,7 +8408,11 @@ fn stop_w3_fixture(server: &mut Server, fixture: &W3Fixture, mode: &str) -> Stri
         .as_str()
         .expect("a fixture run mints an execution handle")
         .to_string();
-    std::thread::sleep(Duration::from_secs(2));
+    let ready_deadline = Instant::now() + Duration::from_secs(15);
+    while !ready.is_file() && Instant::now() < ready_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let became_ready = ready.is_file();
     server.tool_data(
         "break_in",
         json!({ "session_id": &session, "execution": &execution }),
@@ -8377,6 +8428,10 @@ fn stop_w3_fixture(server: &mut Server, fixture: &W3Fixture, mode: &str) -> Stri
         TARGET_STEP,
     );
     assert!(stopped["stop"].is_object(), "{stopped}");
+    assert!(
+        became_ready,
+        "the {mode} fixture did not publish readiness within 15 seconds"
+    );
     session
 }
 
@@ -8486,6 +8541,11 @@ fn hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target() {
         json!({ "session_id": &spinning, "thread_limit": 32, "frames": 16 }),
         TARGET_STEP,
     );
+    assert_eq!(spin["waits"]["status"], "ok", "{spin}");
+    assert_eq!(
+        spin["waits"]["source"], "windows_wct_local_process",
+        "{spin}"
+    );
     assert_eq!(spin["waits"]["deadlock_detected"], false, "{spin}");
     assert_eq!(
         spin["cpu"]["signal"], "cumulative_thread_time_100ns",
@@ -8540,6 +8600,11 @@ fn hang_triage_distinguishes_deadlock_spin_sleep_and_a_recorded_target() {
         "hang_triage",
         json!({ "session_id": &sleeping, "thread_limit": 32, "frames": 16 }),
         TARGET_STEP,
+    );
+    assert_eq!(sleep["waits"]["status"], "ok", "{sleep}");
+    assert_eq!(
+        sleep["waits"]["source"], "windows_wct_local_process",
+        "{sleep}"
     );
     assert_eq!(sleep["waits"]["deadlock_detected"], false, "{sleep}");
     assert!(
