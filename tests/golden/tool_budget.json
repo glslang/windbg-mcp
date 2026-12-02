@@ -235,6 +235,15 @@
       "wire": 743
     },
     {
+      "annotations": 114,
+      "description": 521,
+      "inputSchema": 1482,
+      "modelVisible": 2051,
+      "name": "handles",
+      "outputSchema": 4028,
+      "wire": 6224
+    },
+    {
       "annotations": 124,
       "description": 784,
       "inputSchema": 1680,
@@ -559,6 +568,15 @@
       "wire": 4396
     },
     {
+      "annotations": 120,
+      "description": 393,
+      "inputSchema": 3056,
+      "modelVisible": 3503,
+      "name": "search_memory",
+      "outputSchema": 4447,
+      "wire": 8101
+    },
+    {
       "annotations": 75,
       "description": 940,
       "inputSchema": 1637,
@@ -838,6 +856,15 @@
       "wire": 1077
     },
     {
+      "annotations": 129,
+      "description": 510,
+      "inputSchema": 1637,
+      "modelVisible": 2202,
+      "name": "virtual_memory",
+      "outputSchema": 4193,
+      "wire": 6555
+    },
+    {
       "annotations": 75,
       "description": 655,
       "inputSchema": 850,
@@ -866,15 +893,15 @@
     }
   ],
   "totals": {
-    "annotations": 10721,
-    "description": 54219,
-    "inputSchema": 96368,
+    "annotations": 11084,
+    "description": 55643,
+    "inputSchema": 102543,
     "instructions": 2022,
-    "modelVisible": 155755,
-    "outputSchema": 304668,
-    "payload": 474003,
-    "tools": 96,
-    "wire": 473896,
+    "modelVisible": 163511,
+    "outputSchema": 317336,
+    "payload": 494886,
+    "tools": 99,
+    "wire": 494776,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
