@@ -23,11 +23,11 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         21   37,307  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         21   37,882  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         10   14,380  opening a target, ending it, and watching this server
-//!   exec            14   15,087  breakpoints, state mutation and execution control
+//!   exec            14   22,706  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
 //!   ttd              9    7,090  recording, indexing and querying a Time Travel trace
@@ -64,8 +64,8 @@
 //!
 //! A listener names its clients already ([`crate::client`]), and they do not have one budget
 //! between them: the arrangement this exists for is a local model that can hold thirty tools
-//! and a hosted client that can hold the full surface, pointed at the same Windows box and the same debug
-//! sessions and told apart by their bearer tokens. So a client may be configured with a spec of
+//! and a hosted client that can hold the full surface, pointed at the same Windows box and the
+//! same debug sessions and told apart by their bearer tokens. So a client may be configured with a spec of
 //! its own — `WINDBG_MCP_TOOLS_<NAME>`, or a `tools` field in the credential file — and is served
 //! that instead of the run's. The run's `--tools` is the **default**, not a ceiling: a client's
 //! own spec replaces it rather than intersecting with it, because an intersection can produce a
