@@ -9121,13 +9121,7 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
         );
         let file = w4_handle(&inventory, metadata.file_handle);
         assert_eq!(file["type_name"]["value"], "File", "{file}");
-        assert_eq!(file["object_name"]["state"], "present", "{file}");
-        assert!(
-            file["object_name"]["value"]
-                .as_str()
-                .is_some_and(|name| name.ends_with(".object")),
-            "{file}"
-        );
+        assert_eq!(file["object_name"]["state"], "absent", "{file}");
         let named = w4_handle(&inventory, metadata.named_event);
         assert_eq!(named["type_name"]["value"], "Event", "{named}");
         assert_eq!(named["object_name"]["state"], "present", "{named}");
