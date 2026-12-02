@@ -6,7 +6,7 @@ tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
 Implementation status, 2026-12-02: **W4 v1 is complete.** dbgscope revision
-`182a26ef4db133f6d6fd6f048b60bb36fb12b1c9` adds typed virtual-region and
+`53c3065522bc661bb7eeca5be1abb7e19ff46ae9` adds typed virtual-region and
 handle-data primitives; this repository pins that exact revision. `virtual_memory`
 queries one address or lists bounded regions with continuation, raw and decoded
 state/protection/type, allocation identity and available image attribution.
@@ -24,13 +24,15 @@ protection and type, while the raw `!address` comparison runs when WinDbg's
 extension pack is installed (the inbox engine on this guest has no `ext.dll`). An
 ASCII sentinel on both readable sides produces exactly two matches and one
 page-sized unreadable hole. The handle fixture resolves a named event, keeps an
-unnamed event distinct, reports host-verified rows whose DbgEng basic read fails as
-names `unreadable`, and keeps those separate from an explicit invalid handle.
-All 1,688 native unit tests pass; the protocol/debugger smoke run passes 192 tests
-with 29 explicitly gated tests ignored. The focused W4 test passes for both fixture
-architectures. dbgscope passes 476 native tests with 13 live-only tests ignored and
-all four doctests. The full surface is 99 tools, 163,500 model-visible bytes and a
-494,875-byte payload.
+unnamed event distinct, and keeps both separate from an explicit invalid handle. A
+deterministic unit seam proves that a host-verified row whose DbgEng basic read
+fails reports its names `unreadable`, while an unverified invalid value has no name
+evidence. All 1,690 native unit tests pass; the protocol/debugger smoke run passes
+192 tests with 29 explicitly gated tests ignored. The focused W4 test passes for
+both fixture architectures. dbgscope passes 476 native tests with 13 live-only
+tests ignored and all four doctests. The tested executable reported
+`initialize.serverInfo.version` as `0.24.0+gb0d2a21c`; its full surface is 99
+tools, 163,500 model-visible bytes and a 494,875-byte payload.
 
 **W3 v1 remains complete in the current pin.** Its original dbgscope revision
 `e4e2ad5914df6d433e59f2bdf9e515af19e9daf1` added typed thread-basic timing
@@ -428,7 +430,9 @@ The guest has inbox DbgEng but no WinDbg extension pack, so raw `!address` is tr
 and its missing `ext.dll` is recorded; the authoritative independent comparison is
 the fixture's Win32 `VirtualQuery` snapshot. All three raw region words agree, the
 search crosses the no-access page without matching through it, and the handle rows
-separate present, absent, unreadable and invalid evidence as required.
+separate present, absent and invalid evidence. The engine-free handle failure seam
+separately proves that host-verified unreadable names do not collapse into the
+invalid-handle state.
 
 ### W5 — Verified writes, breakpoint state and event filters
 
