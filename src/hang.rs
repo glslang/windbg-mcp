@@ -9,23 +9,23 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CloseThreadWaitChainSession, GetThreadWaitChain, OpenThreadWaitChainSession,
-    WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WctAlpcType as WCT_ALPC_TYPE,
-    WctComActivationType as WCT_COM_ACTIVATION_TYPE, WctComType as WCT_COM_TYPE,
-    WctCriticalSectionType as WCT_CRITICAL_SECTION_TYPE, WctMutexType as WCT_MUTEX_TYPE,
-    WctProcessWaitType as WCT_PROCESS_WAIT_TYPE, WctSendMessageType as WCT_SEND_MESSAGE_TYPE,
-    WctSmbIoType as WCT_SMB_IO_TYPE, WctSocketIoType as WCT_SOCKET_IO_TYPE,
-    WctStatusAbandoned as WCT_STATUS_ABANDONED, WctStatusBlocked as WCT_STATUS_BLOCKED,
-    WctStatusError as WCT_STATUS_ERROR, WctStatusNoAccess as WCT_STATUS_NO_ACCESS,
-    WctStatusNotOwned as WCT_STATUS_NOT_OWNED, WctStatusOwned as WCT_STATUS_OWNED,
-    WctStatusPidOnly as WCT_STATUS_PID_ONLY, WctStatusPidOnlyRpcss as WCT_STATUS_PID_ONLY_RPCSS,
-    WctStatusRunning as WCT_STATUS_RUNNING, WctStatusUnknown as WCT_STATUS_UNKNOWN,
-    WctThreadType as WCT_THREAD_TYPE, WctThreadWaitType as WCT_THREAD_WAIT_TYPE,
-    WctUnknownType as WCT_UNKNOWN_TYPE,
+    WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WCT_OUT_OF_PROC_CS_FLAG, WCT_OUT_OF_PROC_FLAG,
+    WctAlpcType as WCT_ALPC_TYPE, WctComActivationType as WCT_COM_ACTIVATION_TYPE,
+    WctComType as WCT_COM_TYPE, WctCriticalSectionType as WCT_CRITICAL_SECTION_TYPE,
+    WctMutexType as WCT_MUTEX_TYPE, WctProcessWaitType as WCT_PROCESS_WAIT_TYPE,
+    WctSendMessageType as WCT_SEND_MESSAGE_TYPE, WctSmbIoType as WCT_SMB_IO_TYPE,
+    WctSocketIoType as WCT_SOCKET_IO_TYPE, WctStatusAbandoned as WCT_STATUS_ABANDONED,
+    WctStatusBlocked as WCT_STATUS_BLOCKED, WctStatusError as WCT_STATUS_ERROR,
+    WctStatusNoAccess as WCT_STATUS_NO_ACCESS, WctStatusNotOwned as WCT_STATUS_NOT_OWNED,
+    WctStatusOwned as WCT_STATUS_OWNED, WctStatusPidOnly as WCT_STATUS_PID_ONLY,
+    WctStatusPidOnlyRpcss as WCT_STATUS_PID_ONLY_RPCSS, WctStatusRunning as WCT_STATUS_RUNNING,
+    WctStatusUnknown as WCT_STATUS_UNKNOWN, WctThreadType as WCT_THREAD_TYPE,
+    WctThreadWaitType as WCT_THREAD_WAIT_TYPE, WctUnknownType as WCT_UNKNOWN_TYPE,
 };
 
 use crate::structured::{ThreadWaitChain, WaitChainNode, WaitCycle, WaitEdge};
 
-/// One synchronous, in-process WCT session reused across every selected thread.
+/// One synchronous WCT session reused across every selected thread in a local debuggee.
 pub(crate) struct WaitChainReader(*mut c_void);
 
 impl WaitChainReader {
@@ -48,7 +48,10 @@ impl WaitChainReader {
             GetThreadWaitChain(
                 self.0,
                 0,
-                0, // in-process only; following another process would widen the provenance claim
+                // The engine worker and its debuggee are different processes by design. Follow
+                // waits into that local process, including its critical sections, only after the
+                // caller has proved this is not a dump, trace, remote process or kernel target.
+                WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_CS_FLAG,
                 thread_id,
                 &raw mut count,
                 raw.as_mut_ptr(),

@@ -1625,8 +1625,8 @@ pub struct HangWaitSection {
     pub status: HangSectionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// `windows_wct_in_process` when queried. Empty when this target cannot safely be joined to
-    /// the host OS (a dump, trace, remote process, or kernel target).
+    /// `windows_wct_local_process` when queried. Empty when this target cannot safely be joined
+    /// to the host OS (a dump, trace, remote process, or kernel target).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub chains: Vec<ThreadWaitChain>,
