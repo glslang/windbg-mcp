@@ -40,6 +40,7 @@ mod fault;
 mod framework;
 mod h3probe;
 mod h3provider;
+mod hang;
 mod hazards;
 mod hostclock;
 mod hvtransition;

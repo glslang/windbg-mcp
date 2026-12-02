@@ -138,6 +138,7 @@ const GROUPS: &[Group] = &[
             "modules",
             "processes",
             "threads",
+            "hang_triage",
             "execute",
             "dx",
             "set_symbol_path",

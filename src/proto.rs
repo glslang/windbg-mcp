@@ -308,6 +308,17 @@ pub enum EngineOp {
         /// How many rows to return. Bounded by the supervisor before it gets here.
         limit: u32,
     },
+    /// A bounded, sectioned hang/deadlock survey over one user process or a kernel target's
+    /// processor rows. Thread stacks, target-recorded CPU accounting and host wait chains fail
+    /// independently; only a concrete closed WCT owner chain is called a deadlock.
+    HangTriage {
+        /// User-mode process to inspect. Omit for the selected process. Refused on kernel targets.
+        #[serde(default)]
+        process: Option<crate::structured::ContextIdSelector>,
+        process_limit: u32,
+        thread_limit: u32,
+        frames: u32,
+    },
     /// The target's registers, as text (`r`) *and* as values.
     ///
     /// `all` is the caller's choice between the integer registers — which is what `r` prints, and

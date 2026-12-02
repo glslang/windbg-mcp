@@ -1014,6 +1014,30 @@ pub struct ThreadsArgs {
     pub session_id: Option<String>,
 }
 
+/// Parameters for `hang_triage`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HangTriageArgs {
+    /// User-mode process to survey, in an explicit id namespace. Omit for the selected process;
+    /// omit on a kernel target, whose rows are debugger processors.
+    #[serde(default)]
+    pub process: Option<structured::ContextIdSelector>,
+    /// Maximum process-inventory rows returned (default 32, maximum 256). The selected process is
+    /// retained separately even when its row lies beyond the cap.
+    #[serde(default)]
+    pub process_limit: Option<u32>,
+    /// Maximum threads/processors to inspect (default 64, maximum 256). Every per-thread section
+    /// reports partial coverage when this omits rows.
+    #[serde(default)]
+    pub thread_limit: Option<u32>,
+    /// Stack frames per selected thread (default 16, maximum 128).
+    #[serde(default)]
+    pub frames: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
 /// Parameters for `registers`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2106,6 +2130,12 @@ const MAX_PROCESSES: u32 = 2_000;
 const DEFAULT_PROCESSES: u32 = 64;
 const MAX_THREADS: u32 = 2_000;
 const DEFAULT_THREADS: u32 = 128;
+const DEFAULT_HANG_PROCESSES: u32 = 32;
+const MAX_HANG_PROCESSES: u32 = 256;
+const DEFAULT_HANG_THREADS: u32 = 64;
+const MAX_HANG_THREADS: u32 = 256;
+const DEFAULT_HANG_FRAMES: u32 = 16;
+const MAX_HANG_FRAMES: u32 = 128;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -6514,6 +6544,53 @@ impl WindbgServer {
                 EngineOp::Threads {
                     process: args.process,
                     limit: args.limit.unwrap_or(DEFAULT_THREADS).clamp(1, MAX_THREADS),
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Survey a hung target in one bounded call: process and thread inventory, a capped stack for
+    /// every selected thread, target-recorded cumulative CPU time, and wait ownership where
+    /// Windows Wait Chain Traversal can safely query this exact live local process.
+    ///
+    /// Each section has its own `ok` / `partial` / `unavailable` / `error` / `not_started`
+    /// status. A dump can therefore return useful stacks while explicitly declining host wait
+    /// chains, and one unreadable thread does not discard the others. CPU time is cumulative
+    /// 100-nanosecond accounting, never a utilization percentage. `deadlock_detected` is true only
+    /// when WCT reports a cycle and its returned waiter/object/owner nodes close concretely; a
+    /// blocked thread, unsupported wait, or incomplete chain is not promoted to a deadlock.
+    #[rmcp::tool(
+        annotations(
+            title = "Triage a hang or deadlock",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::HangTriage>>()
+    )]
+    async fn hang_triage(
+        &self,
+        Parameters(args): Parameters<HangTriageArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::HangTriage {
+                    process: args.process,
+                    process_limit: args
+                        .process_limit
+                        .unwrap_or(DEFAULT_HANG_PROCESSES)
+                        .clamp(1, MAX_HANG_PROCESSES),
+                    thread_limit: args
+                        .thread_limit
+                        .unwrap_or(DEFAULT_HANG_THREADS)
+                        .clamp(1, MAX_HANG_THREADS),
+                    frames: args
+                        .frames
+                        .unwrap_or(DEFAULT_HANG_FRAMES)
+                        .clamp(1, MAX_HANG_FRAMES),
                 },
             )
             .await;

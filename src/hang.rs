@@ -1,0 +1,316 @@
+//! Host-side wait-chain evidence for `hang_triage`.
+//!
+//! WCT is deliberately narrower than the debugger inventory: a TID from a dump, trace, remote
+//! machine or kernel target must never be looked up on this host, where it may name an unrelated
+//! live thread. The worker enforces that provenance gate before constructing [`WaitChainReader`].
+
+use std::ffi::c_void;
+
+use windows_sys::Win32::Foundation::GetLastError;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CloseThreadWaitChainSession, GetThreadWaitChain, OpenThreadWaitChainSession,
+    WAITCHAIN_NODE_INFO, WCT_MAX_NODE_COUNT, WctAlpcType as WCT_ALPC_TYPE,
+    WctComActivationType as WCT_COM_ACTIVATION_TYPE, WctComType as WCT_COM_TYPE,
+    WctCriticalSectionType as WCT_CRITICAL_SECTION_TYPE, WctMutexType as WCT_MUTEX_TYPE,
+    WctProcessWaitType as WCT_PROCESS_WAIT_TYPE, WctSendMessageType as WCT_SEND_MESSAGE_TYPE,
+    WctSmbIoType as WCT_SMB_IO_TYPE, WctSocketIoType as WCT_SOCKET_IO_TYPE,
+    WctStatusAbandoned as WCT_STATUS_ABANDONED, WctStatusBlocked as WCT_STATUS_BLOCKED,
+    WctStatusError as WCT_STATUS_ERROR, WctStatusNoAccess as WCT_STATUS_NO_ACCESS,
+    WctStatusNotOwned as WCT_STATUS_NOT_OWNED, WctStatusOwned as WCT_STATUS_OWNED,
+    WctStatusPidOnly as WCT_STATUS_PID_ONLY, WctStatusPidOnlyRpcss as WCT_STATUS_PID_ONLY_RPCSS,
+    WctStatusRunning as WCT_STATUS_RUNNING, WctStatusUnknown as WCT_STATUS_UNKNOWN,
+    WctThreadType as WCT_THREAD_TYPE, WctThreadWaitType as WCT_THREAD_WAIT_TYPE,
+    WctUnknownType as WCT_UNKNOWN_TYPE,
+};
+
+use crate::structured::{ThreadWaitChain, WaitChainNode, WaitCycle, WaitEdge};
+
+/// One synchronous, in-process WCT session reused across every selected thread.
+pub(crate) struct WaitChainReader(*mut c_void);
+
+impl WaitChainReader {
+    pub(crate) fn open() -> Result<Self, String> {
+        // SAFETY: flag zero requests a synchronous session, so no callback is required or retained.
+        let handle = unsafe { OpenThreadWaitChainSession(0, None) };
+        if handle.is_null() {
+            return Err(last_error("opening the Windows wait-chain session"));
+        }
+        Ok(Self(handle))
+    }
+
+    pub(crate) fn query(&self, thread_id: u32) -> ThreadWaitChain {
+        let mut raw = vec![WAITCHAIN_NODE_INFO::default(); WCT_MAX_NODE_COUNT as usize];
+        let mut count = WCT_MAX_NODE_COUNT;
+        let mut is_cycle = 0;
+        // SAFETY: the handle remains live for this reader, `raw` has `count` writable records,
+        // and every out pointer is valid for the duration of this synchronous call.
+        let ok = unsafe {
+            GetThreadWaitChain(
+                self.0,
+                0,
+                0, // in-process only; following another process would widen the provenance claim
+                thread_id,
+                &raw mut count,
+                raw.as_mut_ptr(),
+                &raw mut is_cycle,
+            )
+        };
+        if ok == 0 {
+            return ThreadWaitChain {
+                thread_id,
+                state: None,
+                wait_reason: None,
+                nodes: Vec::new(),
+                cycle_reported: false,
+                truncated: false,
+                error: Some(last_error("querying the Windows wait chain")),
+            };
+        }
+
+        let truncated = count > WCT_MAX_NODE_COUNT;
+        raw.truncate((count.min(WCT_MAX_NODE_COUNT)) as usize);
+        let nodes: Vec<_> = raw.into_iter().map(node).collect();
+        let state = match nodes.first() {
+            Some(WaitChainNode::Thread { status, .. }) => Some(status.clone()),
+            _ => None,
+        };
+        let wait_reason = match nodes.get(1) {
+            Some(WaitChainNode::Object { object_type, .. }) => Some(object_type.clone()),
+            _ => None,
+        };
+        ThreadWaitChain {
+            thread_id,
+            state,
+            wait_reason,
+            nodes,
+            cycle_reported: is_cycle != 0,
+            truncated,
+            error: None,
+        }
+    }
+}
+
+impl Drop for WaitChainReader {
+    fn drop(&mut self) {
+        // SAFETY: this is the non-null handle returned by OpenThreadWaitChainSession, closed once.
+        unsafe { CloseThreadWaitChainSession(self.0) };
+    }
+}
+
+fn last_error(action: &str) -> String {
+    // Read immediately after the failing WCT call, before formatting can make another host call.
+    let code = unsafe { GetLastError() };
+    format!("{action} failed with Windows error {code} ({code:#x})")
+}
+
+fn node(raw: WAITCHAIN_NODE_INFO) -> WaitChainNode {
+    if raw.ObjectType == WCT_THREAD_TYPE {
+        // SAFETY: WCT selects ThreadObject for WctThreadType.
+        let thread = unsafe { raw.Anonymous.ThreadObject };
+        WaitChainNode::Thread {
+            process_id: thread.ProcessId,
+            thread_id: thread.ThreadId,
+            status: status_name(raw.ObjectStatus).to_string(),
+            status_code: raw.ObjectStatus,
+            wait_time_ms: thread.WaitTime,
+            context_switches: thread.ContextSwitches,
+        }
+    } else {
+        // SAFETY: every non-thread WCT node selects LockObject.
+        let object = unsafe { raw.Anonymous.LockObject };
+        let end = object
+            .ObjectName
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(object.ObjectName.len());
+        let name = (end != 0).then(|| String::from_utf16_lossy(&object.ObjectName[..end]));
+        WaitChainNode::Object {
+            object_type: object_type_name(raw.ObjectType).to_string(),
+            object_type_code: raw.ObjectType,
+            status: status_name(raw.ObjectStatus).to_string(),
+            status_code: raw.ObjectStatus,
+            name,
+            alertable: object.Alertable != 0,
+        }
+    }
+}
+
+fn object_type_name(value: i32) -> &'static str {
+    match value {
+        WCT_CRITICAL_SECTION_TYPE => "critical_section",
+        WCT_SEND_MESSAGE_TYPE => "send_message",
+        WCT_MUTEX_TYPE => "mutex",
+        WCT_ALPC_TYPE => "alpc",
+        WCT_COM_TYPE => "com",
+        WCT_THREAD_WAIT_TYPE => "thread_wait",
+        WCT_PROCESS_WAIT_TYPE => "process_wait",
+        WCT_THREAD_TYPE => "thread",
+        WCT_COM_ACTIVATION_TYPE => "com_activation",
+        WCT_UNKNOWN_TYPE => "unknown",
+        WCT_SOCKET_IO_TYPE => "socket_io",
+        WCT_SMB_IO_TYPE => "smb_io",
+        _ => "unrecognized",
+    }
+}
+
+fn status_name(value: i32) -> &'static str {
+    match value {
+        WCT_STATUS_NO_ACCESS => "no_access",
+        WCT_STATUS_RUNNING => "running",
+        WCT_STATUS_BLOCKED => "blocked",
+        WCT_STATUS_PID_ONLY => "pid_only",
+        WCT_STATUS_PID_ONLY_RPCSS => "pid_only_rpcss",
+        WCT_STATUS_OWNED => "owned",
+        WCT_STATUS_NOT_OWNED => "not_owned",
+        WCT_STATUS_ABANDONED => "abandoned",
+        WCT_STATUS_UNKNOWN => "unknown",
+        WCT_STATUS_ERROR => "error",
+        _ => "unrecognized",
+    }
+}
+
+/// Concrete waiter -> object -> owner triples in one alternating WCT chain.
+pub(crate) fn edges(chain: &ThreadWaitChain) -> Vec<WaitEdge> {
+    chain
+        .nodes
+        .windows(3)
+        .step_by(2)
+        .filter_map(|nodes| match (&nodes[0], &nodes[1], &nodes[2]) {
+            (
+                WaitChainNode::Thread {
+                    process_id: waiter_process_id,
+                    thread_id: waiter_thread_id,
+                    ..
+                },
+                WaitChainNode::Object {
+                    object_type,
+                    object_type_code,
+                    name,
+                    ..
+                },
+                WaitChainNode::Thread {
+                    process_id: owner_process_id,
+                    thread_id: owner_thread_id,
+                    ..
+                },
+            ) => Some(WaitEdge {
+                waiter_process_id: *waiter_process_id,
+                waiter_thread_id: *waiter_thread_id,
+                owner_process_id: *owner_process_id,
+                owner_thread_id: *owner_thread_id,
+                object_type: object_type.clone(),
+                object_type_code: *object_type_code,
+                object_name: name.clone(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A deadlock only when WCT reported a cycle and the concrete owner edges close it.
+pub(crate) fn closed_cycle(chain: &ThreadWaitChain) -> Option<WaitCycle> {
+    if !chain.cycle_reported || chain.truncated || chain.error.is_some() {
+        return None;
+    }
+    let edges = edges(chain);
+    let first = edges.first()?;
+    let last = edges.last()?;
+    if first.waiter_process_id != last.owner_process_id
+        || first.waiter_thread_id != last.owner_thread_id
+    {
+        return None;
+    }
+    let mut thread_ids: Vec<_> = edges.iter().map(|edge| edge.waiter_thread_id).collect();
+    thread_ids.push(last.owner_thread_id);
+    Some(WaitCycle { thread_ids, edges })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(pid: u32, tid: u32, status: &str) -> WaitChainNode {
+        WaitChainNode::Thread {
+            process_id: pid,
+            thread_id: tid,
+            status: status.into(),
+            status_code: 0,
+            wait_time_ms: 0,
+            context_switches: 0,
+        }
+    }
+
+    fn object(name: &str) -> WaitChainNode {
+        WaitChainNode::Object {
+            object_type: "critical_section".into(),
+            object_type_code: WCT_CRITICAL_SECTION_TYPE,
+            status: "owned".into(),
+            status_code: WCT_STATUS_OWNED,
+            name: Some(name.into()),
+            alertable: false,
+        }
+    }
+
+    #[test]
+    fn two_thread_deadlock_becomes_two_edges_and_one_closed_cycle() {
+        let chain = ThreadWaitChain {
+            thread_id: 10,
+            state: Some("blocked".into()),
+            wait_reason: Some("critical_section".into()),
+            nodes: vec![
+                thread(1, 10, "blocked"),
+                object("B"),
+                thread(1, 20, "blocked"),
+                object("A"),
+                thread(1, 10, "blocked"),
+            ],
+            cycle_reported: true,
+            truncated: false,
+            error: None,
+        };
+        let found = closed_cycle(&chain).expect("the concrete owner chain closes");
+        assert_eq!(found.thread_ids, vec![10, 20, 10]);
+        assert_eq!(found.edges.len(), 2);
+        assert_eq!(found.edges[0].waiter_thread_id, 10);
+        assert_eq!(found.edges[0].owner_thread_id, 20);
+        assert_eq!(found.edges[1].waiter_thread_id, 20);
+        assert_eq!(found.edges[1].owner_thread_id, 10);
+    }
+
+    #[test]
+    fn blocked_chain_without_a_cycle_is_not_a_deadlock() {
+        let chain = ThreadWaitChain {
+            thread_id: 10,
+            state: Some("blocked".into()),
+            wait_reason: Some("critical_section".into()),
+            nodes: vec![
+                thread(1, 10, "blocked"),
+                object("held"),
+                thread(1, 20, "running"),
+            ],
+            cycle_reported: false,
+            truncated: false,
+            error: None,
+        };
+        assert_eq!(edges(&chain).len(), 1);
+        assert!(closed_cycle(&chain).is_none());
+    }
+
+    #[test]
+    fn a_cycle_flag_without_a_closed_owner_chain_is_only_a_candidate() {
+        let chain = ThreadWaitChain {
+            thread_id: 10,
+            state: Some("blocked".into()),
+            wait_reason: Some("critical_section".into()),
+            nodes: vec![
+                thread(1, 10, "blocked"),
+                object("held"),
+                thread(1, 20, "blocked"),
+            ],
+            cycle_reported: true,
+            truncated: false,
+            error: None,
+        };
+        assert!(closed_cycle(&chain).is_none());
+    }
+}

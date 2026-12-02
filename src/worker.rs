@@ -4070,6 +4070,18 @@ fn execute(
         EngineOp::SetSourcePath { path, append } => set_source_path(e, path, append),
         EngineOp::Processes { limit } => processes(e, limit as usize),
         EngineOp::Threads { process, limit } => threads(e, process, limit as usize),
+        EngineOp::HangTriage {
+            process,
+            process_limit,
+            thread_limit,
+            frames,
+        } => hang_triage(
+            e,
+            process,
+            process_limit as usize,
+            thread_limit as usize,
+            frames as usize,
+        ),
         EngineOp::Registers { all } => registers(e, all),
         EngineOp::Modules {
             filter,
@@ -9066,6 +9078,622 @@ fn render_threads(list: &structured::ThreadList) -> String {
         _ => out.push_str("Selected thread unavailable. The inventory above is still valid.\n"),
     }
     render_restoration(&mut out, &list.restoration);
+    out
+}
+
+/// One bounded hang survey. Every source keeps its own status: a WCT refusal cannot erase stacks,
+/// and a missing dump timing stream cannot turn a wait cycle into an error for the whole call.
+fn hang_triage(
+    e: &DebugEngine,
+    process: Option<structured::ContextIdSelector>,
+    process_limit: usize,
+    thread_limit: usize,
+    frames: usize,
+) -> Result<Output, Failed> {
+    let kernel = e.is_kernel_target().map_err(failed)?;
+    if kernel && process.is_some() {
+        return Err(Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "a kernel hang survey has no user-mode `process` selector; its thread rows are the \
+             debugger's processors",
+        ));
+    }
+    let guard = e.debugger_context_guard().map_err(failed)?;
+    let mut prerequisite_error = None;
+    let mut selected_process_id = None;
+
+    let processes = if kernel {
+        structured::HangProcessSection {
+            status: structured::HangSectionStatus::Unavailable,
+            note: Some(
+                "Kernel process inventory requires an EPROCESS walk and is not part of W3 v1; \
+                 the thread section below surveys the debugger's processor rows."
+                    .into(),
+            ),
+            processes: Vec::new(),
+            total: 0,
+            truncated: false,
+            selected: None,
+        }
+    } else {
+        match e.session_processes() {
+            Err(error) => {
+                let note = format!("the debugger process inventory failed: {error}");
+                prerequisite_error = Some(note.clone());
+                structured::HangProcessSection {
+                    status: structured::HangSectionStatus::Error,
+                    note: Some(note),
+                    processes: Vec::new(),
+                    total: 0,
+                    truncated: false,
+                    selected: None,
+                }
+            }
+            Ok(inventory) => {
+                let chosen = match process {
+                    Some(selector) => match resolve_context_id(selector, &inventory, "process") {
+                        Ok(chosen) => chosen,
+                        Err(error) => {
+                            return Err(restore_failed_operation(e, &guard, kernel, error));
+                        }
+                    },
+                    None => {
+                        let engine_id = guard.saved().process_engine_id();
+                        match inventory
+                            .iter()
+                            .copied()
+                            .find(|(candidate, _)| *candidate == engine_id)
+                        {
+                            Some(chosen) => chosen,
+                            None => {
+                                let note = format!(
+                                    "the selected process engine id {engine_id} was absent from \
+                                     the debugger inventory"
+                                );
+                                prerequisite_error = Some(note.clone());
+                                (engine_id, 0)
+                            }
+                        }
+                    }
+                };
+                let total = inventory.len();
+                let mut rows: Vec<_> = inventory
+                    .iter()
+                    .take(process_limit)
+                    .map(|(engine_id, system_id)| {
+                        inspect_process(e, *engine_id, *system_id, *engine_id == chosen.0)
+                    })
+                    .collect();
+                let selected = if prerequisite_error.is_none() {
+                    match e.set_current_process_engine_id(chosen.0) {
+                        Err(error) => {
+                            let note = format!(
+                                "process engine id {} could not be selected: {error}",
+                                chosen.0
+                            );
+                            prerequisite_error = Some(note);
+                            None
+                        }
+                        Ok(()) => {
+                            let mut errors = Vec::new();
+                            verify_selected_process(e, chosen.0, chosen.1, &mut errors);
+                            if let Some(error) = joined_errors(errors) {
+                                prerequisite_error =
+                                    Some(format!("process selection did not verify: {error}"));
+                                None
+                            } else {
+                                selected_process_id = Some(chosen.1);
+                                let selected = rows
+                                    .iter()
+                                    .find(|row| row.engine_id == chosen.0)
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+                                        inspect_process(e, chosen.0, chosen.1, true)
+                                    });
+                                // `inspect_process` above reselects the chosen process when the row
+                                // was outside the cap. Keep the visible copy selected too.
+                                if let Some(row) =
+                                    rows.iter_mut().find(|row| row.engine_id == chosen.0)
+                                {
+                                    row.selected = true;
+                                }
+                                Some(selected)
+                            }
+                        }
+                    }
+                } else {
+                    None
+                };
+                let truncated = total > process_limit;
+                let incomplete_rows = rows.iter().any(|row| row.inspection_error.is_some());
+                let mut notes = Vec::new();
+                if truncated {
+                    notes.push(format!(
+                        "{total} processes exist; {process_limit} rows were requested"
+                    ));
+                }
+                if incomplete_rows {
+                    notes.push("one or more process-specific fields were unavailable".into());
+                }
+                if let Some(error) = &prerequisite_error {
+                    notes.push(error.clone());
+                }
+                structured::HangProcessSection {
+                    status: if prerequisite_error.is_some() {
+                        structured::HangSectionStatus::Error
+                    } else if truncated || incomplete_rows {
+                        structured::HangSectionStatus::Partial
+                    } else {
+                        structured::HangSectionStatus::Ok
+                    },
+                    note: joined_errors(notes),
+                    processes: rows,
+                    total,
+                    truncated,
+                    selected,
+                }
+            }
+        }
+    };
+
+    let mut threads = structured::HangThreadSection {
+        status: structured::HangSectionStatus::NotStarted,
+        note: prerequisite_error.clone(),
+        threads: Vec::new(),
+        total: 0,
+        truncated: false,
+    };
+    let mut stacks = structured::HangStackSection {
+        status: structured::HangSectionStatus::NotStarted,
+        note: prerequisite_error.clone(),
+        stacks: Vec::new(),
+    };
+    let mut cpu = structured::HangCpuSection {
+        status: structured::HangSectionStatus::NotStarted,
+        note: prerequisite_error.clone(),
+        signal: "cumulative_thread_time_100ns".into(),
+        threads: Vec::new(),
+        errors: Vec::new(),
+    };
+    let mut waits = structured::HangWaitSection {
+        status: structured::HangSectionStatus::NotStarted,
+        note: prerequisite_error.clone(),
+        source: None,
+        chains: Vec::new(),
+        edges: Vec::new(),
+        cycles: Vec::new(),
+        deadlock_detected: false,
+    };
+
+    let mut selected_pairs = Vec::new();
+    if prerequisite_error.is_none() {
+        match e.session_threads() {
+            Err(error) => {
+                let note = format!("the debugger thread inventory failed: {error}");
+                threads.status = structured::HangSectionStatus::Error;
+                threads.note = Some(note.clone());
+                stacks.note = Some(note.clone());
+                cpu.note = Some(note.clone());
+                waits.note = Some(note);
+            }
+            Ok(inventory) => {
+                threads.total = inventory.len();
+                threads.truncated = inventory.len() > thread_limit;
+                selected_pairs.extend(inventory.iter().take(thread_limit).copied());
+                let selected = e.current_thread_engine_id().ok();
+                threads.threads = selected_pairs
+                    .iter()
+                    .map(|(engine_id, system_id)| {
+                        inspect_thread(
+                            e,
+                            *engine_id,
+                            *system_id,
+                            selected == Some(*engine_id),
+                            kernel,
+                        )
+                    })
+                    .collect();
+                let incomplete = threads
+                    .threads
+                    .iter()
+                    .any(|thread| thread.inspection_error.is_some());
+                let mut notes = Vec::new();
+                if threads.truncated {
+                    notes.push(format!(
+                        "{} thread rows exist; {} were selected by `thread_limit`",
+                        threads.total,
+                        selected_pairs.len()
+                    ));
+                }
+                if incomplete {
+                    notes.push("one or more thread-specific fields were unavailable".into());
+                }
+                if selected_pairs.is_empty() {
+                    threads.status = structured::HangSectionStatus::Unavailable;
+                    notes.push("the debugger returned no thread rows".into());
+                } else if threads.truncated || incomplete {
+                    threads.status = structured::HangSectionStatus::Partial;
+                } else {
+                    threads.status = structured::HangSectionStatus::Ok;
+                }
+                threads.note = joined_errors(notes);
+            }
+        }
+    }
+
+    if !selected_pairs.is_empty() {
+        for (engine_id, system_id) in &selected_pairs {
+            let stack = match e.set_current_thread_engine_id(*engine_id) {
+                Err(error) => structured::HangThreadStack {
+                    engine_id: *engine_id,
+                    system_id: *system_id,
+                    frames: Vec::new(),
+                    frames_truncated: false,
+                    error: Some(format!("thread selection failed: {error}")),
+                },
+                Ok(()) => match walk_attributed(e, frames, "hang_triage") {
+                    Err(error) => structured::HangThreadStack {
+                        engine_id: *engine_id,
+                        system_id: *system_id,
+                        frames: Vec::new(),
+                        frames_truncated: false,
+                        error: Some(error),
+                    },
+                    Ok((attributed, frames_truncated)) => structured::HangThreadStack {
+                        engine_id: *engine_id,
+                        system_id: *system_id,
+                        frames: attributed.iter().map(triage::frame_info).collect(),
+                        frames_truncated,
+                        error: None,
+                    },
+                },
+            };
+            stacks.stacks.push(stack);
+
+            match e.thread_basic_info(*engine_id) {
+                Ok(info) => match info.times {
+                    Some(times) => cpu.threads.push(structured::HangThreadCpu {
+                        engine_id: *engine_id,
+                        system_id: *system_id,
+                        create_time_100ns: times.create_time_100ns,
+                        exit_time_100ns: times.exit_time_100ns,
+                        kernel_time_100ns: times.kernel_time_100ns,
+                        user_time_100ns: times.user_time_100ns,
+                        total_time_100ns: times
+                            .kernel_time_100ns
+                            .saturating_add(times.user_time_100ns),
+                    }),
+                    None => cpu.errors.push(structured::HangThreadIssue {
+                        engine_id: *engine_id,
+                        system_id: *system_id,
+                        error: "the target did not record thread timing information".into(),
+                    }),
+                },
+                Err(error) => cpu.errors.push(structured::HangThreadIssue {
+                    engine_id: *engine_id,
+                    system_id: *system_id,
+                    error: error.to_string(),
+                }),
+            }
+        }
+
+        let stack_errors = stacks
+            .stacks
+            .iter()
+            .filter(|stack| stack.error.is_some())
+            .count();
+        stacks.status = if stack_errors == stacks.stacks.len() {
+            structured::HangSectionStatus::Error
+        } else if stack_errors != 0 || threads.truncated {
+            structured::HangSectionStatus::Partial
+        } else {
+            structured::HangSectionStatus::Ok
+        };
+        stacks.note =
+            hang_coverage_note(threads.total, selected_pairs.len(), stack_errors, "stack");
+
+        cpu.status = if cpu.threads.is_empty() {
+            structured::HangSectionStatus::Unavailable
+        } else if !cpu.errors.is_empty() || threads.truncated {
+            structured::HangSectionStatus::Partial
+        } else {
+            structured::HangSectionStatus::Ok
+        };
+        let mut cpu_notes = Vec::new();
+        cpu_notes.push(
+            "This is cumulative target-recorded CPU time, not sampled utilization; compare two \
+             surveys over a known interval before calling a thread hot."
+                .into(),
+        );
+        if threads.truncated {
+            cpu_notes.push(format!(
+                "{} of {} thread rows were inspected",
+                selected_pairs.len(),
+                threads.total
+            ));
+        }
+        if !cpu.errors.is_empty() {
+            cpu_notes.push(format!(
+                "timing was unavailable for {} selected thread(s)",
+                cpu.errors.len()
+            ));
+        }
+        cpu.note = joined_errors(cpu_notes);
+
+        waits = wait_section(
+            kernel,
+            selected_process_id,
+            &selected_pairs,
+            threads.total,
+            threads.truncated,
+        );
+    } else if threads.status == structured::HangSectionStatus::Unavailable {
+        let note = "no thread rows were available, so no per-thread work was started".to_string();
+        stacks.note = Some(note.clone());
+        cpu.note = Some(note.clone());
+        waits.note = Some(note);
+    }
+
+    let restoration = restore_context(e, &guard, kernel);
+    let report = structured::HangTriage {
+        processes,
+        threads,
+        stacks,
+        cpu,
+        waits,
+        restoration,
+    };
+    Ok(Output::typed(render_hang_triage(&report), report))
+}
+
+fn hang_coverage_note(total: usize, selected: usize, errors: usize, noun: &str) -> Option<String> {
+    let mut notes = Vec::new();
+    if selected < total {
+        notes.push(format!("{selected} of {total} thread rows were inspected"));
+    }
+    if errors != 0 {
+        notes.push(format!("{errors} selected thread {noun} read(s) failed"));
+    }
+    joined_errors(notes)
+}
+
+fn wait_section(
+    kernel: bool,
+    process_id: Option<u32>,
+    threads: &[(u32, u32)],
+    total_threads: usize,
+    inventory_truncated: bool,
+) -> structured::HangWaitSection {
+    let unavailable = |note: String| structured::HangWaitSection {
+        status: structured::HangSectionStatus::Unavailable,
+        note: Some(note),
+        source: None,
+        chains: Vec::new(),
+        edges: Vec::new(),
+        cycles: Vec::new(),
+        deadlock_detected: false,
+    };
+    if kernel {
+        return unavailable(
+            "Windows WCT describes live user-mode waits. Kernel resources, queued spin locks, \
+             WDF locks and verifier evidence are W3 v2; no deadlock verdict was made."
+                .into(),
+        );
+    }
+    if !matches!(TARGET_ORIGIN.get(), Some(TargetOrigin::LocalProcess)) {
+        return unavailable(
+            "Wait chains were not queried: only a process opened on this host may be joined to \
+             host TIDs. Dumps, traces and remote targets can reuse those numbers for unrelated \
+             live threads, so no deadlock verdict was made."
+                .into(),
+        );
+    }
+    let Some(process_id) = process_id else {
+        return unavailable(
+            "Wait chains were not queried because the selected process PID was unavailable; no \
+             host TID lookup was attempted."
+                .into(),
+        );
+    };
+    let reader = match crate::hang::WaitChainReader::open() {
+        Ok(reader) => reader,
+        Err(error) => {
+            return structured::HangWaitSection {
+                status: structured::HangSectionStatus::Error,
+                note: Some(error),
+                source: Some("windows_wct_in_process".into()),
+                chains: Vec::new(),
+                edges: Vec::new(),
+                cycles: Vec::new(),
+                deadlock_detected: false,
+            };
+        }
+    };
+
+    let mut chains = Vec::new();
+    let mut edges = Vec::new();
+    let mut cycles = Vec::new();
+    for (_, thread_id) in threads {
+        let mut chain = reader.query(*thread_id);
+        let belongs = matches!(
+            chain.nodes.first(),
+            Some(structured::WaitChainNode::Thread {
+                process_id: found_process,
+                thread_id: found_thread,
+                ..
+            }) if *found_process == process_id && *found_thread == *thread_id
+        );
+        if chain.error.is_none() && !belongs {
+            chain.error = Some(format!(
+                "WCT did not identify the queried TID {thread_id} as process {process_id}; the \
+                 number may have been reused, so its nodes were discarded"
+            ));
+            chain.nodes.clear();
+            chain.state = None;
+            chain.wait_reason = None;
+            chain.cycle_reported = false;
+        }
+        for edge in crate::hang::edges(&chain) {
+            if !edges.contains(&edge) {
+                edges.push(edge);
+            }
+        }
+        if let Some(cycle) = crate::hang::closed_cycle(&chain) {
+            let mut key = cycle.thread_ids.clone();
+            key.sort_unstable();
+            key.dedup();
+            let duplicate = cycles.iter().any(|existing: &structured::WaitCycle| {
+                let mut existing_key = existing.thread_ids.clone();
+                existing_key.sort_unstable();
+                existing_key.dedup();
+                existing_key == key
+            });
+            if !duplicate {
+                cycles.push(cycle);
+            }
+        }
+        chains.push(chain);
+    }
+    let errors = chains.iter().filter(|chain| chain.error.is_some()).count();
+    let shortened = chains.iter().filter(|chain| chain.truncated).count();
+    let successful = chains.len().saturating_sub(errors);
+    let status = if successful == 0 {
+        structured::HangSectionStatus::Error
+    } else if errors != 0 || shortened != 0 || inventory_truncated {
+        structured::HangSectionStatus::Partial
+    } else {
+        structured::HangSectionStatus::Ok
+    };
+    let mut notes = vec![
+        "WCT covers supported in-process user-mode waits. A single thread node can mean running, \
+         not blocked, or an unsupported wait; absence of a cycle is not proof that every possible \
+         deadlock class was ruled out."
+            .into(),
+    ];
+    if inventory_truncated {
+        notes.push(format!(
+            "{} of {total_threads} thread rows were queried",
+            threads.len()
+        ));
+    }
+    if errors != 0 {
+        notes.push(format!("{errors} WCT query or identity check(s) failed"));
+    }
+    if shortened != 0 {
+        notes.push(format!("{shortened} wait chain(s) exceeded WCT's node cap"));
+    }
+    let deadlock_detected = !cycles.is_empty();
+    structured::HangWaitSection {
+        status,
+        note: joined_errors(notes),
+        source: Some("windows_wct_in_process".into()),
+        chains,
+        edges,
+        cycles,
+        deadlock_detected,
+    }
+}
+
+fn render_hang_triage(report: &structured::HangTriage) -> String {
+    let mut out = if report.waits.deadlock_detected {
+        format!(
+            "DEADLOCK DETECTED: {} concrete closed wait-for cycle(s).\n",
+            report.waits.cycles.len()
+        )
+    } else {
+        "No concrete closed wait-for cycle was detected in the available coverage.\n".into()
+    };
+    out.push_str(&format!(
+        "Sections: processes={:?}, threads={:?}, stacks={:?}, cpu={:?}, waits={:?}.\n",
+        report.processes.status,
+        report.threads.status,
+        report.stacks.status,
+        report.cpu.status,
+        report.waits.status,
+    ));
+
+    let mut rows =
+        String::from("engine  system tid  state       cpu (100ns cumulative)  top frame\n");
+    for thread in &report.threads.threads {
+        let chain = report
+            .waits
+            .chains
+            .iter()
+            .find(|chain| chain.thread_id == thread.system_id);
+        let state = chain
+            .and_then(|chain| chain.state.as_deref())
+            .unwrap_or("-");
+        let reason = chain
+            .and_then(|chain| chain.wait_reason.as_deref())
+            .map(|reason| format!("/{reason}"))
+            .unwrap_or_default();
+        let cpu = report
+            .cpu
+            .threads
+            .iter()
+            .find(|cpu| cpu.system_id == thread.system_id)
+            .map(|cpu| cpu.total_time_100ns.to_string())
+            .unwrap_or_else(|| "-".into());
+        let top = report
+            .stacks
+            .stacks
+            .iter()
+            .find(|stack| stack.system_id == thread.system_id)
+            .and_then(|stack| stack.frames.first())
+            .map(triage::describe)
+            .unwrap_or_else(|| "-".into());
+        rows.push_str(&format!(
+            "{:>6}  {:>10}  {:<11} {:>22}  {}\n",
+            thread.engine_id,
+            thread.system_id,
+            format!("{state}{reason}"),
+            cpu,
+            structured::renderable(&top),
+        ));
+    }
+    out.push_str(&fenced(&rows));
+    out.push('\n');
+    if !report.waits.edges.is_empty() {
+        out.push_str("Wait-for edges:\n");
+        for edge in &report.waits.edges {
+            let name = edge
+                .object_name
+                .as_deref()
+                .map(|name| format!(" `{}`", structured::renderable(name)))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- TID {} waits on {}{} owned by TID {}\n",
+                edge.waiter_thread_id, edge.object_type, name, edge.owner_thread_id,
+            ));
+        }
+    }
+    for (name, status, note) in [
+        (
+            "processes",
+            report.processes.status,
+            report.processes.note.as_deref(),
+        ),
+        (
+            "threads",
+            report.threads.status,
+            report.threads.note.as_deref(),
+        ),
+        (
+            "stacks",
+            report.stacks.status,
+            report.stacks.note.as_deref(),
+        ),
+        ("cpu", report.cpu.status, report.cpu.note.as_deref()),
+        ("waits", report.waits.status, report.waits.note.as_deref()),
+    ] {
+        if let Some(note) = note {
+            out.push_str(&format!(
+                "{name} ({status:?}): {}\n",
+                structured::renderable(note)
+            ));
+        }
+    }
+    render_restoration(&mut out, &report.restoration);
     out
 }
 
