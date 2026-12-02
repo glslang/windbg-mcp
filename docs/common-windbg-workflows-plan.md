@@ -18,7 +18,7 @@ function from a public/stripped PDB that omitted its locals.
 
 The W2 acceptance passed natively on the Parallels Windows ARM64 guest with the
 executable reporting `initialize.serverInfo.version` as
-`0.24.0+gb0289b07`. One MSVC fixture built with a matching private PDB
+`0.24.0+g042861ab`. One MSVC fixture built with a matching private PDB
 resolved an ARM64 register and function,
 exact and wildcard symbols, structure layout and known instance bytes, a non-top
 frame's local, and source on its frame and instructions while preserving the

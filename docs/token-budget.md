@@ -453,7 +453,7 @@ None of these is a bug. They are recorded because they were invisible, and
 
    W2 adds five typed inspection tools and optional source attribution on stacks and disassembly.
    These W2 acceptance and surface measurements came from the executable reporting
-   `initialize.serverInfo.version` as `0.24.0+gb0289b07`.
+   `initialize.serverInfo.version` as `0.24.0+g042861ab`.
    The model-visible surface moves **143,550 -> 153,239 B** across **90 -> 95 tools**; the wire
    payload moves **429,923 -> 462,097 B**. The ceilings deliberately move to **158,000 B** and
    **475,000 B**, leaving 4,761 B (3.1%) and 12,903 B (2.7%). Source attribution is independently
