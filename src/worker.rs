@@ -10761,7 +10761,7 @@ fn render_memory_search(report: &structured::MemorySearch) -> String {
         out.push('\n');
     }
     out.push_str(&format!(
-        "Found {} match(es); returned {}, omitted {}. Read {} bytes; {} uncommitted and {} unreadable bytes across {} retained hole(s){} .\n",
+        "Found {} match(es); returned {}, omitted {}. Read {} bytes; {} uncommitted and {} unreadable bytes across {} retained hole(s){}.\n",
         report.matches_found,
         report.matches.len(),
         report.matches_omitted,
@@ -10827,7 +10827,7 @@ fn render_handles(report: &structured::HandleList) -> String {
     }
     let mut out = fenced(&table);
     out.push_str(&format!(
-        "\nReturned {} of {} handle(s){} .\n",
+        "\nReturned {} of {} handle(s){}.\n",
         report.handles.len(),
         report.total,
         if report.truncated { " (partial)" } else { "" }
