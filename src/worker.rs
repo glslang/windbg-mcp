@@ -4109,6 +4109,7 @@ fn execute(
             patience_ms,
         } => backtrace(
             e,
+            id,
             frames as usize,
             context,
             source,
@@ -4123,6 +4124,7 @@ fn execute(
             patience_ms,
         } => disassemble(
             e,
+            id,
             address.as_deref(),
             count as usize,
             source,
@@ -6854,6 +6856,7 @@ fn walk_attributed_from(
 /// no frames" — a claim about the target — when what happened was that a read failed.
 fn backtrace(
     e: &DebugEngine,
+    job: u64,
     frames: usize,
     selector: Option<structured::ContextSelector>,
     source: bool,
@@ -6886,8 +6889,9 @@ fn backtrace(
         .map(|attributed| {
             let mut frame = triage::frame_info(attributed);
             if source {
-                frame.source = Some(source_at(
+                frame.source = Some(source_at_for_job(
                     e,
+                    job,
                     attributed.frame.instruction_offset,
                     source_deadline,
                 ));
@@ -7008,6 +7012,7 @@ fn plain_addresses(text: &str) -> String {
 /// current instruction pointer, which is what a bare `u` does.
 fn disassemble(
     e: &DebugEngine,
+    job: u64,
     address: Option<&str>,
     count: usize,
     source: bool,
@@ -7069,7 +7074,7 @@ fn disassemble(
             rva: named
                 .map(|module| triage::offset(instruction.address.saturating_sub(module.base))),
             attribution_failed,
-            source: source.then(|| source_at(e, instruction.address, source_deadline)),
+            source: source.then(|| source_at_for_job(e, job, instruction.address, source_deadline)),
             bytes: instruction.bytes.clone(),
             text: plain_addresses(&instruction.text),
         });
@@ -7984,6 +7989,7 @@ fn symbol_record(
     name: String,
     address: u64,
     displacement: Option<u64>,
+    ambiguous: bool,
 ) -> structured::SymbolRecord {
     let (coordinate, attribution_error) = match coordinate_at(e, address) {
         Ok(coordinate) => (coordinate, None),
@@ -7992,10 +7998,38 @@ fn symbol_record(
     structured::SymbolRecord {
         name,
         address: structured::addr(address),
+        ambiguous,
         displacement: displacement.map(triage::offset),
         coordinate,
         attribution_error,
     }
+}
+
+fn exact_query_outcome(
+    requested: &str,
+    symbol: dbgscope::dbgeng::ExactSymbol,
+) -> (structured::LookupState, bool, Option<String>) {
+    if symbol.ambiguous {
+        (
+            structured::LookupState::Unavailable,
+            false,
+            Some(format!(
+                "exact symbol name `{requested}` is ambiguous; qualify it with a module or use a \
+                 pattern query"
+            )),
+        )
+    } else {
+        (structured::LookupState::Resolved, true, None)
+    }
+}
+
+fn nearest_symbol_start(address: u64, displacement: u64) -> Result<u64, String> {
+    address.checked_sub(displacement).ok_or_else(|| {
+        format!(
+            "nearest-symbol displacement {displacement:#x} exceeds the queried address \
+             {address:#x}"
+        )
+    })
 }
 
 fn symbols(
@@ -8031,16 +8065,34 @@ fn symbols(
             match e.symbol_offset_bounded(&name, budget) {
                 Ok(read) => {
                     result.stopped = read.cut_short.map(halt_of);
-                    if let Some(address) = read.value {
-                        result.symbols.push(symbol_record(e, name, address, None));
+                    if let Some(symbol) = read.value {
+                        let (state, complete, error) = exact_query_outcome(&name, symbol);
+                        result.state = state;
+                        result.complete = complete;
+                        result.error = error;
+                        result.symbols.push(symbol_record(
+                            e,
+                            name,
+                            symbol.offset,
+                            None,
+                            symbol.ambiguous,
+                        ));
                     }
-                    if result.stopped.is_some() || result.symbols.is_empty() {
+                    if result.stopped.is_some() {
                         result.state = structured::LookupState::Stopped;
                         result.complete = false;
+                    } else if result.symbols.is_empty() {
+                        result.state = structured::LookupState::Unavailable;
+                        result.complete = false;
+                        result.error = Some(
+                            "the exact-symbol lookup returned neither a value nor a stop reason"
+                                .to_string(),
+                        );
                     }
                 }
                 Err(error) => {
                     result.state = structured::LookupState::Unavailable;
+                    result.complete = false;
                     result.error = Some(error.to_string());
                 }
             }
@@ -8060,6 +8112,7 @@ fn symbols(
                     }
                     Err(error) => {
                         result.state = structured::LookupState::Unavailable;
+                        result.complete = false;
                         result.error = Some(error.to_string());
                         None
                     }
@@ -8076,20 +8129,39 @@ fn symbols(
                         Ok(read) => {
                             result.stopped = read.cut_short.map(halt_of);
                             if let Some(symbol) = read.value {
-                                result.symbols.push(symbol_record(
-                                    e,
-                                    symbol.name,
-                                    address,
-                                    Some(symbol.displacement),
-                                ));
+                                match nearest_symbol_start(address, symbol.displacement) {
+                                    Ok(start) => result.symbols.push(symbol_record(
+                                        e,
+                                        symbol.name,
+                                        start,
+                                        Some(symbol.displacement),
+                                        false,
+                                    )),
+                                    Err(error) => {
+                                        result.state = structured::LookupState::Unavailable;
+                                        result.complete = false;
+                                        result.error = Some(error);
+                                    }
+                                }
                             }
-                            if result.stopped.is_some() || result.symbols.is_empty() {
+                            if result.stopped.is_some() {
                                 result.state = structured::LookupState::Stopped;
                                 result.complete = false;
+                            } else if result.symbols.is_empty()
+                                && result.state == structured::LookupState::Resolved
+                            {
+                                result.state = structured::LookupState::Unavailable;
+                                result.complete = false;
+                                result.error = Some(
+                                    "the nearest-symbol lookup returned neither a value nor a stop \
+                                     reason"
+                                        .to_string(),
+                                );
                             }
                         }
                         Err(error) => {
                             result.state = structured::LookupState::Unavailable;
+                            result.complete = false;
                             result.error = Some(error.to_string());
                         }
                     },
@@ -8117,7 +8189,7 @@ fn symbols(
                         result.symbols = matches
                             .matches
                             .into_iter()
-                            .map(|symbol| symbol_record(e, symbol.name, symbol.offset, None))
+                            .map(|symbol| symbol_record(e, symbol.name, symbol.offset, None, false))
                             .collect();
                     }
                     result.complete = result.stopped.is_none() && !result.truncated;
@@ -8127,6 +8199,7 @@ fn symbols(
                 }
                 Err(error) => {
                     result.state = structured::LookupState::Unavailable;
+                    result.complete = false;
                     result.error = Some(error.to_string());
                 }
             }
@@ -8171,18 +8244,29 @@ fn inspect_type(
     let kernel = e.is_kernel_target().map_err(failed)?;
     let guard = scoped_context(e, selector, kernel)?;
     let context = current_context_identity(e, kernel);
-    let module = e.module(&module_name).map_err(|error| {
+    let module_error = |error| {
         Failed::categorised(
             structured::ErrorCategory::InvalidArgument,
             format!("module `{module_name}` could not be resolved: {error}"),
         )
-    })?;
+    };
+    let mut module = match e.module(&module_name) {
+        Ok(module) => module,
+        Err(error) => {
+            let error = module_error(error);
+            return match guard.as_ref() {
+                Some(guard) => Err(restore_failed_operation(e, guard, kernel, error)),
+                None => Err(error),
+            };
+        }
+    };
     let mut state = structured::LookupState::Resolved;
     let mut error = None;
     let mut stopped = None;
     let mut layout = None;
     let mut instance = None;
-    match symbol_budget(deadline) {
+    let budget = symbol_budget(deadline);
+    match budget {
         None => {
             state = structured::LookupState::Stopped;
             stopped = Some(structured::WalkHalt::Deadline);
@@ -8231,6 +8315,21 @@ fn inspect_type(
                 }
             }
         },
+    }
+    if budget.is_some() {
+        match e.module(&module_name) {
+            Ok(refreshed) => module = refreshed,
+            Err(why) => {
+                let provenance = format!(
+                    "the type query completed, but module symbol provenance could not be \
+                     refreshed: {why}"
+                );
+                error = Some(match error {
+                    Some(error) => format!("{error}; {provenance}"),
+                    None => provenance,
+                });
+            }
+        }
     }
     let module = with_pdb_identity(e, &module, structured::ModuleInfo::from(&module));
     let restoration = guard
@@ -8469,15 +8568,18 @@ fn completed_scope_state(total: usize) -> structured::LookupState {
 }
 
 fn scope_variable(symbol: dbgscope::dbgeng::ScopeSymbol) -> structured::ScopeVariable {
-    let lower = symbol.value.as_deref().unwrap_or("").to_ascii_lowercase();
-    let state = if lower.contains("optimized") {
-        structured::VariableState::OptimizedAway
-    } else if lower.contains("unavailable") || lower.contains("not available") {
-        structured::VariableState::Unavailable
-    } else if symbol.value.is_some() {
-        structured::VariableState::Available
-    } else {
-        structured::VariableState::Unreadable
+    let state = match symbol.value.as_deref().map(str::trim) {
+        Some(value) if value.eq_ignore_ascii_case("<value optimized away>") => {
+            structured::VariableState::OptimizedAway
+        }
+        Some(value)
+            if value.eq_ignore_ascii_case("<value unavailable>")
+                || value.eq_ignore_ascii_case("<value not available>") =>
+        {
+            structured::VariableState::Unavailable
+        }
+        Some(_) => structured::VariableState::Available,
+        None => structured::VariableState::Unreadable,
     };
     structured::ScopeVariable {
         name: symbol.name,
@@ -8493,13 +8595,31 @@ fn scope_variable(symbol: dbgscope::dbgeng::ScopeSymbol) -> structured::ScopeVar
     }
 }
 
+fn source_path_readback_failure(append: bool, error: impl std::fmt::Display) -> Failed {
+    let mutation = if append { "append" } else { "replacement" };
+    let retry = if append {
+        "Repeating the request may append the same entry twice."
+    } else {
+        "Repeating the request will replace the path again."
+    };
+    Failed::categorised(
+        structured::ErrorCategory::Debugger,
+        format!(
+            "The source-path {mutation} succeeded, but reading back the effective path failed: \
+             {error}. {retry}"
+        ),
+    )
+}
+
 fn set_source_path(e: &DebugEngine, path: String, append: bool) -> Result<Output, Failed> {
     if append {
         e.append_source_path(&path).map_err(failed)?;
     } else {
         e.set_source_path(&path).map_err(failed)?;
     }
-    let path = e.source_path().map_err(failed)?;
+    let path = e
+        .source_path()
+        .map_err(|error| source_path_readback_failure(append, error))?;
     Ok(Output::typed(
         format!("Source path: {}", structured::renderable(&path)),
         structured::SourcePath { path },
@@ -9229,6 +9349,41 @@ fn coordinate_at(
     location_coordinate(Some(address), Ok(module))
         .map(|(_, coordinate)| coordinate)
         .map_err(|error| error.message)
+}
+
+/// One row in a multi-row source walk, stopped before another DbgEng lookup once this job's
+/// interrupt has been recorded.
+///
+/// A bounded lookup drains the engine's Ctrl+Break after reporting `OnRequest`; the worker's job
+/// record deliberately remains until [`release`]. Reading that record between rows is therefore
+/// what prevents an interrupted first lookup from being followed by a fresh second one.
+fn source_at_for_job(
+    e: &DebugEngine,
+    job: u64,
+    address: u64,
+    deadline: Option<Instant>,
+) -> structured::SourceAttribution {
+    source_unless_stopped(
+        interrupt_pending(job).then_some(structured::WalkHalt::Interrupted),
+        || source_at(e, address, deadline),
+    )
+}
+
+fn source_unless_stopped(
+    stopped: Option<structured::WalkHalt>,
+    lookup: impl FnOnce() -> structured::SourceAttribution,
+) -> structured::SourceAttribution {
+    match stopped {
+        Some(stopped) => structured::SourceAttribution {
+            state: structured::SourceState::Stopped,
+            file: None,
+            line: None,
+            displacement: None,
+            error: None,
+            stopped: Some(stopped),
+        },
+        None => lookup(),
+    }
 }
 
 fn source_at(
@@ -23695,6 +23850,82 @@ mod tests {
         assert_eq!(available.state, VariableState::Available);
         assert_eq!(available.address.as_deref(), Some("0x0000000000001234"));
         assert!(available.is_local);
+    }
+
+    #[test]
+    fn ordinary_string_values_are_not_diagnostics_by_substring() {
+        use structured::VariableState;
+
+        for value in [
+            "\"the optimized path\"",
+            "\"not available in this edition\"",
+            "\"unavailable is a word\"",
+        ] {
+            assert_eq!(
+                scope_variable(scope_symbol(Some(value), None)).state,
+                VariableState::Available,
+                "a rendered string containing diagnostic words was discarded: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ambiguous_exact_symbol_is_a_row_but_not_a_complete_answer() {
+        let (state, complete, error) = exact_query_outcome(
+            "SharedName",
+            dbgscope::dbgeng::ExactSymbol {
+                offset: 0x1234,
+                ambiguous: true,
+            },
+        );
+        assert_eq!(state, structured::LookupState::Unavailable);
+        assert!(!complete);
+        assert!(error.is_some_and(|error| error.contains("ambiguous") && error.contains("module")));
+
+        let (state, complete, error) = exact_query_outcome(
+            "fixture!UniqueName",
+            dbgscope::dbgeng::ExactSymbol {
+                offset: 0x5678,
+                ambiguous: false,
+            },
+        );
+        assert_eq!(state, structured::LookupState::Resolved);
+        assert!(complete);
+        assert!(error.is_none());
+    }
+
+    #[test]
+    fn a_nearest_symbol_row_starts_at_the_symbol_not_the_query() {
+        assert_eq!(nearest_symbol_start(0x1014, 0x14), Ok(0x1000));
+        assert!(nearest_symbol_start(0x10, 0x20).is_err());
+    }
+
+    #[test]
+    fn an_interrupted_source_walk_does_not_start_another_lookup() {
+        let source = source_unless_stopped(Some(structured::WalkHalt::Interrupted), || {
+            panic!("a source lookup started after this job was interrupted")
+        });
+        assert_eq!(source.state, structured::SourceState::Stopped);
+        assert_eq!(source.stopped, Some(structured::WalkHalt::Interrupted));
+        assert!(source.file.is_none() && source.error.is_none());
+    }
+
+    #[test]
+    fn a_source_path_readback_failure_reports_that_the_mutation_landed() {
+        let append = source_path_readback_failure(true, "read failed");
+        assert!(
+            append.message.contains("append succeeded")
+                && append.message.contains("append the same entry twice"),
+            "{}",
+            append.message
+        );
+        let replace = source_path_readback_failure(false, "read failed");
+        assert!(
+            replace.message.contains("replacement succeeded")
+                && replace.message.contains("replace the path again"),
+            "{}",
+            replace.message
+        );
     }
 
     #[test]

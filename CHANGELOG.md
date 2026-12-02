@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   context they used and whether restoration was confirmed; missing private symbols are
   unavailable rather than empty, while native stacks, numeric disassembly and module+RVA
   coordinates remain usable. The implementation pins dbgscope's matching bounded symbol APIs at
-  `ac8cfeee27041772e6efc5398c1d5451d7b5fee1`.
+  `3c86c0501a947e90dfbfb64a880cf49046343971`.
 - **The server serves its own skills over MCP** (the skills extension, SEP-2640,
   `io.modelcontextprotocol/skills`). `skills/list`, `skills/get` and `resources/read` carry the
   playbooks the Claude Code plugin installs, so a client with no plugin — a listener's remote
