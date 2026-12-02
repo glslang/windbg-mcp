@@ -81,9 +81,10 @@ extension pack is present, raw `!address` must agree too. The guest used for loc
 only inbox `dbgeng.dll`, so the test records the expected `ext.dll` absence rather than pretending
 the raw check ran. The search must find the same sentinel on both readable sides and retain the
 middle page as an unreadable hole. Known file/event/pipe handles exercise type resolution, a named
-event and an unnamed event; host-verified handles that DbgEng refuses exercise `unreadable`, while
-an explicit closed value exercises invalid-handle evidence. The same test passes for both fixture
-architectures in one debugger-tier run.
+event and an unnamed event, while an explicit closed value exercises invalid-handle evidence. A
+deterministic worker unit test separately proves that a host-verified handle DbgEng refuses carries
+`unreadable` names and object evidence while an unverified invalid value does not. The live test
+passes for both fixture architectures in one debugger-tier run.
 
 **The ARM64 entry names an image, not the moving label**, and that is what `FOLLOWUPS.md` item 32
 was about. `windows-11-arm` names whatever ARM64 image GitHub currently ships, and between

@@ -472,7 +472,8 @@ None of these is a bug. They are recorded because they were invisible, and
    explicit pattern encodings with hole-preserving coverage, and the live-local versus recorded
    handle boundary. The wire payload moves **474,003 -> 494,875 B**; each tool owns its output
    closure, and no existing tool row moves. The ceilings deliberately move to **167,000 B** and
-   **505,000 B**, leaving 3,500 B (2.1%) and 10,125 B (2.0%).
+   **505,000 B**, leaving 3,500 B (2.1%) and 10,125 B (2.0%). These W4 measurements came from the
+   executable reporting `initialize.serverInfo.version` as `0.24.0+gb0d2a21c`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
