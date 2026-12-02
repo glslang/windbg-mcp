@@ -128,6 +128,7 @@ const SOURCES: &[Bundle] = &[
             own!("windbg-debugging", "ttd.md"),
             page!("docs/crash-dump-walkthrough.md"),
             page!("docs/driver-ioctl-walkthrough.md"),
+            page!("docs/hang-triage.md"),
             page!("docs/hevd-ioctl-walkthrough.md"),
         ],
     },
