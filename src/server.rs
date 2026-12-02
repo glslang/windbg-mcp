@@ -1893,7 +1893,7 @@ pub struct ClearBreakpointsArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetBreakpointEnabledArgs {
-    /// Breakpoint id from `breakpoints` or `set_breakpoint`.
+    /// Breakpoint id to update.
     pub id: u32,
     /// `true` arms it; `false` keeps its parameters but prevents it from firing.
     pub enabled: bool,
@@ -9030,6 +9030,11 @@ const TOOL_NOTES: &[ToolNote] = &[
         note: "The result carries the whole inventory, so a `breakpoints` call straight after this \
                one asks nothing new; `clear_breakpoints` is how one comes off again, by the id \
                here.",
+    },
+    ToolNote {
+        tool: "set_breakpoint_enabled",
+        names: &["set_breakpoint", "breakpoints"],
+        note: "Use the id returned by `set_breakpoint` or listed by `breakpoints`.",
     },
     ToolNote {
         tool: "breakpoints",
