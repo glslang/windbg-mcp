@@ -9264,14 +9264,25 @@ fn hang_triage(
                     }
                 };
                 let total = inventory.len();
-                let mut rows: Vec<_> = inventory
-                    .iter()
-                    .take(process_limit)
-                    .map(|(engine_id, system_id)| {
-                        inspect_process(e, *engine_id, *system_id, *engine_id == chosen.0)
-                    })
-                    .collect();
-                let selected = if prerequisite_error.is_none() {
+                let requested_rows = total.min(process_limit);
+                let mut row_halt = None;
+                let mut rows = Vec::with_capacity(requested_rows);
+                for (engine_id, system_id) in inventory.iter().take(process_limit) {
+                    if let Some(stop) = clock.halt() {
+                        row_halt = Some(stop);
+                        break;
+                    }
+                    rows.push(inspect_process(
+                        e,
+                        *engine_id,
+                        *system_id,
+                        *engine_id == chosen.0,
+                    ));
+                }
+                if row_halt.is_none() {
+                    row_halt = clock.halt();
+                }
+                let selected = if prerequisite_error.is_none() && row_halt.is_none() {
                     match e.set_current_process_engine_id(chosen.0) {
                         Err(error) => {
                             let note = format!(
@@ -9311,6 +9322,11 @@ fn hang_triage(
                 } else {
                     None
                 };
+                if prerequisite_error.is_none()
+                    && let Some(stop) = row_halt
+                {
+                    prerequisite_error = Some(stop.note());
+                }
                 let truncated = total > process_limit;
                 let incomplete_rows = rows.iter().any(|row| row.inspection_error.is_some());
                 let mut notes = Vec::new();
@@ -9322,11 +9338,19 @@ fn hang_triage(
                 if incomplete_rows {
                     notes.push("one or more process-specific fields were unavailable".into());
                 }
+                if row_halt.is_some() {
+                    notes.push(format!(
+                        "{} of {requested_rows} requested process rows were inspected",
+                        rows.len()
+                    ));
+                }
                 if let Some(error) = &prerequisite_error {
                     notes.push(error.clone());
                 }
                 structured::HangProcessSection {
-                    status: if prerequisite_error.is_some() {
+                    status: if row_halt.is_some() {
+                        structured::HangSectionStatus::Partial
+                    } else if prerequisite_error.is_some() {
                         structured::HangSectionStatus::Error
                     } else if truncated || incomplete_rows {
                         structured::HangSectionStatus::Partial
@@ -9379,6 +9403,7 @@ fn hang_triage(
     };
 
     let mut selected_pairs = Vec::new();
+    let mut halted = None;
     if prerequisite_error.is_none() {
         match e.session_threads() {
             Err(error) => {
@@ -9392,20 +9417,25 @@ fn hang_triage(
             Ok(inventory) => {
                 threads.total = inventory.len();
                 threads.truncated = inventory.len() > thread_limit;
-                selected_pairs.extend(inventory.iter().take(thread_limit).copied());
+                let requested_rows = inventory.len().min(thread_limit);
                 let selected = e.current_thread_engine_id().ok();
-                threads.threads = selected_pairs
-                    .iter()
-                    .map(|(engine_id, system_id)| {
-                        inspect_thread(
-                            e,
-                            *engine_id,
-                            *system_id,
-                            selected == Some(*engine_id),
-                            kernel,
-                        )
-                    })
-                    .collect();
+                for (engine_id, system_id) in inventory.iter().take(thread_limit).copied() {
+                    if let Some(stop) = clock.halt() {
+                        halted = Some(stop);
+                        break;
+                    }
+                    threads.threads.push(inspect_thread(
+                        e,
+                        engine_id,
+                        system_id,
+                        selected == Some(engine_id),
+                        kernel,
+                    ));
+                    selected_pairs.push((engine_id, system_id));
+                }
+                if halted.is_none() {
+                    halted = clock.halt();
+                }
                 let incomplete = threads
                     .threads
                     .iter()
@@ -9421,7 +9451,14 @@ fn hang_triage(
                 if incomplete {
                     notes.push("one or more thread-specific fields were unavailable".into());
                 }
-                if selected_pairs.is_empty() {
+                if let Some(stop) = halted {
+                    notes.push(format!(
+                        "{} of {requested_rows} requested thread rows were inspected",
+                        selected_pairs.len()
+                    ));
+                    notes.push(stop.note());
+                    threads.status = structured::HangSectionStatus::Partial;
+                } else if selected_pairs.is_empty() {
                     threads.status = structured::HangSectionStatus::Unavailable;
                     notes.push("the debugger returned no thread rows".into());
                 } else if threads.truncated || incomplete {
@@ -9434,7 +9471,6 @@ fn hang_triage(
         }
     }
 
-    let mut halted = None;
     if !selected_pairs.is_empty() {
         for (engine_id, system_id) in &selected_pairs {
             if let Some(stop) = clock.halt() {
@@ -9586,6 +9622,11 @@ fn hang_triage(
                 threads.truncated,
             );
         }
+    } else if let Some(stop) = halted {
+        let note = stop.note();
+        stacks.note = Some(note.clone());
+        cpu.note = Some(note.clone());
+        waits.note = Some(note);
     } else if threads.status == structured::HangSectionStatus::Unavailable {
         let note = "no thread rows were available, so no per-thread work was started".to_string();
         stacks.note = Some(note.clone());
