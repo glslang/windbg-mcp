@@ -5569,6 +5569,9 @@ fn canonical_writable_register(
     name: &str,
 ) -> bool {
     use dbgscope::dbgeng::InstructionSet;
+    // A native ARM64 process on the Windows ARM64 bench reports ARM64EC as its effective
+    // processor type while exposing the ordinary ARM64 x0..x30/sp/pc/cpsr register bank.
+    const IMAGE_FILE_MACHINE_ARM64EC: u32 = 0xa641;
     match instruction_set {
         InstructionSet::Amd64 => matches!(
             name,
@@ -5595,7 +5598,7 @@ fn canonical_writable_register(
             name,
             "eax" | "ebx" | "ecx" | "edx" | "esi" | "edi" | "ebp" | "esp" | "eip" | "efl"
         ),
-        InstructionSet::Arm64 => {
+        InstructionSet::Arm64 | InstructionSet::Other(IMAGE_FILE_MACHINE_ARM64EC) => {
             matches!(name, "sp" | "pc" | "cpsr")
                 || name
                     .strip_prefix('x')
@@ -24645,6 +24648,10 @@ mod tests {
 
         for name in ["x0", "x29", "x30", "sp", "pc", "cpsr"] {
             assert!(canonical_writable_register(InstructionSet::Arm64, name));
+            assert!(canonical_writable_register(
+                InstructionSet::Other(0xa641),
+                name
+            ));
         }
         for name in ["x31", "w0", "fp", "lr", "x-1", "x00"] {
             assert!(!canonical_writable_register(InstructionSet::Arm64, name));

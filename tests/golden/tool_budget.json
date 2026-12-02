@@ -199,6 +199,15 @@
       "wire": 5237
     },
     {
+      "annotations": 117,
+      "description": 178,
+      "inputSchema": 343,
+      "modelVisible": 575,
+      "name": "event_filters",
+      "outputSchema": 3140,
+      "wire": 3863
+    },
+    {
       "annotations": 123,
       "description": 1808,
       "inputSchema": 1373,
@@ -604,6 +613,24 @@
       "wire": 7083
     },
     {
+      "annotations": 128,
+      "description": 341,
+      "inputSchema": 415,
+      "modelVisible": 819,
+      "name": "set_breakpoint_enabled",
+      "outputSchema": 2699,
+      "wire": 3677
+    },
+    {
+      "annotations": 115,
+      "description": 288,
+      "inputSchema": 881,
+      "modelVisible": 1226,
+      "name": "set_event_filter",
+      "outputSchema": 3175,
+      "wire": 4547
+    },
+    {
       "annotations": 116,
       "description": 190,
       "inputSchema": 471,
@@ -883,6 +910,24 @@
       "wire": 7379
     },
     {
+      "annotations": 112,
+      "description": 342,
+      "inputSchema": 2849,
+      "modelVisible": 3244,
+      "name": "write_memory",
+      "outputSchema": 3393,
+      "wire": 6780
+    },
+    {
+      "annotations": 114,
+      "description": 325,
+      "inputSchema": 1950,
+      "modelVisible": 2330,
+      "name": "write_register",
+      "outputSchema": 2973,
+      "wire": 5448
+    },
+    {
       "annotations": 102,
       "description": 1572,
       "inputSchema": 1163,
@@ -893,15 +938,15 @@
     }
   ],
   "totals": {
-    "annotations": 11084,
-    "description": 55632,
-    "inputSchema": 102543,
+    "annotations": 11670,
+    "description": 57106,
+    "inputSchema": 108981,
     "instructions": 2022,
-    "modelVisible": 163500,
-    "outputSchema": 317336,
-    "payload": 494875,
-    "tools": 99,
-    "wire": 494765,
+    "modelVisible": 171694,
+    "outputSchema": 332716,
+    "payload": 519195,
+    "tools": 104,
+    "wire": 519080,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

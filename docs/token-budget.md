@@ -360,10 +360,10 @@ None of these is a bug. They are recorded because they were invisible, and
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 76 | 127,528 |
-   | `all` | 99 | 163,500 |
-   | `session,inspect,exec,crash` | 43 | 73,326 |
-   | `session,inspect,crash` | 33 | 58,086 |
+   | *(absent)* | 81 | 135,722 |
+   | `all` | 104 | 171,694 |
+   | `session,inspect,exec,crash` | 48 | 81,520 |
+   | `session,inspect,crash` | 34 | 58,661 |
    | `crash` | 13 | 20,687 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
