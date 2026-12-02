@@ -18,13 +18,13 @@ function from a public/stripped PDB that omitted its locals.
 
 The W2 acceptance passed natively on the Parallels Windows ARM64 guest with the
 executable reporting `initialize.serverInfo.version` as
-`0.24.0+g042861ab`. One MSVC fixture built with a matching private PDB
+`0.24.0+g8ca540a2`. One MSVC fixture built with a matching private PDB
 resolved an ARM64 register and function,
 exact and wildcard symbols, structure layout and known instance bytes, a non-top
 frame's local, and source on its frame and instructions while preserving the
 original context. The same source built without a PDB retained its native stack,
 module+RVA coordinates and numeric disassembly, while symbols, types, locals and
-source each reported unavailable. All 1,672 native unit tests pass; the focused
+source each reported unavailable. All 1,675 native unit tests pass; the focused
 native acceptance, output-schema coverage, per-client surface, golden wire surface,
 documented surface and token-budget checks pass. The full surface remains 95 tools,
 153,239 model-visible bytes and 462,097 payload bytes, inside the deliberately
