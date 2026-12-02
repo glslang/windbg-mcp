@@ -8929,8 +8929,12 @@ fn stop_w4_fixture(
     (session, metadata)
 }
 
+fn w4_address(value: u64) -> String {
+    format!("{value:#018x}")
+}
+
 fn w4_handle(inventory: &Value, handle: u64) -> &Value {
-    let value = format!("{handle:#x}");
+    let value = w4_address(handle);
     inventory["handles"]
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["handle"] == value))
@@ -8984,12 +8988,8 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
             }),
             TARGET_STEP,
         );
-        assert_eq!(query["query_address"], format!("{middle:#x}"), "{query}");
-        assert_eq!(
-            query["regions"][0]["base"],
-            format!("{middle:#x}"),
-            "{query}"
-        );
+        assert_eq!(query["query_address"], w4_address(middle), "{query}");
+        assert_eq!(query["regions"][0]["base"], w4_address(middle), "{query}");
         assert!(
             query["regions"][0]["protection"]["flags"]
                 .as_array()
@@ -9044,7 +9044,7 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
             metadata.base + 64,
             metadata.base + metadata.page_size * 2 + 64,
         ]
-        .map(|address| format!("{address:#x}"));
+        .map(w4_address);
         let matches: Vec<_> = search["matches"]
             .as_array()
             .expect("search matches")
