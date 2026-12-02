@@ -2877,10 +2877,10 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// bounded inputs; the fixed ceiling retains 2,245 B (1.4%).
 ///
 /// **158,000 -> 167,000 for W4 memory and handle inspection** (2026-12-02). `virtual_memory`,
-/// `search_memory` and `handles` move the measured surface 155,755 -> 163,511 B across 96 -> 99
-/// tools. Their 7,756 B buy separate bounded contracts for region inventory, hole-preserving byte
+/// `search_memory` and `handles` move the measured surface 155,755 -> 163,500 B across 96 -> 99
+/// tools. Their 7,745 B buy separate bounded contracts for region inventory, hole-preserving byte
 /// search, and live-local handle enumeration/recorded handle inspection. No existing tool row
-/// moved. The new ceiling leaves 3,489 B (2.1%).
+/// moved. The new ceiling leaves 3,500 B (2.1%).
 const MODEL_VISIBLE_CEILING: usize = 167_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3104,9 +3104,9 @@ const MODEL_VISIBLE_CEILING: usize = 167_000;
 /// 997 B (0.2%) left; another schema-bearing tool needs a surface reduction or an explicit bump.
 ///
 /// **475,000 -> 505,000 for W4 memory and handle inspection** (2026-12-02). The three new tool
-/// rows and their array commas move the payload 474,003 -> 494,886 B. Each output owns one result
+/// rows and their array commas move the payload 474,003 -> 494,875 B. Each output owns one result
 /// closure; no shared type was added to an existing tool, so no existing row moves. The new
-/// ceiling leaves 10,114 B (2.0%).
+/// ceiling leaves 10,125 B (2.0%).
 const WIRE_CEILING: usize = 505_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
