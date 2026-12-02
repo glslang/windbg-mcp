@@ -651,7 +651,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "13 of 96 tools (session, crash)");
+        assert_eq!(set.summary(), "13 of 99 tools (session, crash)");
     }
 
     #[test]
@@ -662,7 +662,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "12 of 96 tools (session, backtrace, registers)"
+            "12 of 99 tools (session, backtrace, registers)"
         );
     }
 
@@ -774,7 +774,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("13 of 96 tools (session, crash)"), "{said}");
+            assert!(said.contains("13 of 99 tools (session, crash)"), "{said}");
         }
     }
 

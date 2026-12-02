@@ -5471,7 +5471,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 13 of 96 tools (session, crash)"),
+        log.contains("serving 13 of 99 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5493,7 +5493,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 13 of 96 tools (session, crash)",
+            "except bench serves 13 of 99 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5557,7 +5557,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 27 of 96 tools (session, inspect) — except bench serves 13 of 96 tools \
+            "serving 30 of 99 tools (session, inspect) — except bench serves 13 of 99 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
