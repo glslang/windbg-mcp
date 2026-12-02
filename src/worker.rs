@@ -4039,16 +4039,19 @@ fn execute(
             patience_ms,
         } => inspect_type(
             e,
+            TypeQueryWork {
+                job: id,
+                deadline: require_symbol_deadline(
+                    Duration::from_millis(u64::from(patience_ms)),
+                    spent(),
+                    "the PDB type was inspected",
+                )?,
+            },
             module,
             name,
             address,
             max_bytes,
             context,
-            require_symbol_deadline(
-                Duration::from_millis(u64::from(patience_ms)),
-                spent(),
-                "the PDB type was inspected",
-            )?,
         ),
         EngineOp::Locals {
             context,
@@ -8232,14 +8235,20 @@ fn finish_symbol_query(
     Ok(Output::typed(text, result))
 }
 
+#[derive(Clone, Copy)]
+struct TypeQueryWork {
+    job: u64,
+    deadline: Instant,
+}
+
 fn inspect_type(
     e: &DebugEngine,
+    work: TypeQueryWork,
     module_name: String,
     type_name: String,
     address: Option<String>,
     max_bytes: u32,
     selector: Option<structured::ContextSelector>,
-    deadline: Instant,
 ) -> Result<Output, Failed> {
     let kernel = e.is_kernel_target().map_err(failed)?;
     let guard = scoped_context(e, selector, kernel)?;
@@ -8265,7 +8274,7 @@ fn inspect_type(
     let mut stopped = None;
     let mut layout = None;
     let mut instance = None;
-    let budget = symbol_budget(deadline);
+    let budget = symbol_budget(work.deadline);
     match budget {
         None => {
             state = structured::LookupState::Stopped;
@@ -8302,21 +8311,39 @@ fn inspect_type(
                             .collect(),
                     });
                     if let Some(expression) = address {
-                        instance = Some(type_instance(
-                            e,
-                            &expression,
-                            module.base,
-                            type_id,
-                            type_size,
-                            max_bytes,
-                            deadline,
-                        ));
+                        match run_type_followup(stopped, interrupt_pending(work.job), || {
+                            type_instance(
+                                e,
+                                work,
+                                &expression,
+                                module.base,
+                                type_id,
+                                type_size,
+                                max_bytes,
+                            )
+                        }) {
+                            Ok(inspected) => {
+                                if let Some(halt) = inspected.stopped {
+                                    state = structured::LookupState::Stopped;
+                                    stopped = Some(halt);
+                                }
+                                instance = Some(inspected);
+                            }
+                            Err(halt) => {
+                                state = structured::LookupState::Stopped;
+                                stopped = Some(halt);
+                            }
+                        }
                     }
                 }
             }
         },
     }
-    if budget.is_some() {
+    if stopped.is_none() && interrupt_pending(work.job) {
+        state = structured::LookupState::Stopped;
+        stopped = Some(structured::WalkHalt::Interrupted);
+    }
+    if budget.is_some() && stopped.is_none() {
         match e.module(&module_name) {
             Ok(refreshed) => module = refreshed,
             Err(why) => {
@@ -8331,7 +8358,15 @@ fn inspect_type(
             }
         }
     }
-    let module = with_pdb_identity(e, &module, structured::ModuleInfo::from(&module));
+    if stopped.is_none() && interrupt_pending(work.job) {
+        state = structured::LookupState::Stopped;
+        stopped = Some(structured::WalkHalt::Interrupted);
+    }
+    let module = if stopped.is_none() {
+        with_pdb_identity(e, &module, structured::ModuleInfo::from(&module))
+    } else {
+        structured::ModuleInfo::from(&module)
+    };
     let restoration = guard
         .as_ref()
         .map(|guard| restore_context(e, guard, kernel))
@@ -8365,14 +8400,25 @@ fn inspect_type(
     Ok(Output::typed(text, report))
 }
 
+fn run_type_followup<T>(
+    stopped: Option<structured::WalkHalt>,
+    interrupted: bool,
+    followup: impl FnOnce() -> T,
+) -> Result<T, structured::WalkHalt> {
+    match stopped.or(interrupted.then_some(structured::WalkHalt::Interrupted)) {
+        Some(halt) => Err(halt),
+        None => Ok(followup()),
+    }
+}
+
 fn type_instance(
     e: &DebugEngine,
+    work: TypeQueryWork,
     expression: &str,
     module: u64,
     type_id: u32,
     type_size: u32,
     max_bytes: u32,
-    deadline: Instant,
 ) -> structured::TypeInstance {
     let unavailable = |state, error, stopped| structured::TypeInstance {
         state,
@@ -8384,7 +8430,14 @@ fn type_instance(
         error,
         stopped,
     };
-    let Some(budget) = symbol_budget(deadline) else {
+    if interrupt_pending(work.job) {
+        return unavailable(
+            structured::LookupState::Stopped,
+            None,
+            Some(structured::WalkHalt::Interrupted),
+        );
+    }
+    let Some(budget) = symbol_budget(work.deadline) else {
         return unavailable(
             structured::LookupState::Stopped,
             None,
@@ -8418,7 +8471,17 @@ fn type_instance(
         }
     };
     let read_size = type_size.min(max_bytes);
-    let Some(budget) = symbol_budget(deadline) else {
+    if interrupt_pending(work.job) {
+        return structured::TypeInstance {
+            address: structured::addr(address),
+            ..unavailable(
+                structured::LookupState::Stopped,
+                None,
+                Some(structured::WalkHalt::Interrupted),
+            )
+        };
+    }
+    let Some(budget) = symbol_budget(work.deadline) else {
         return structured::TypeInstance {
             address: structured::addr(address),
             ..unavailable(
@@ -23908,6 +23971,19 @@ mod tests {
         assert_eq!(source.state, structured::SourceState::Stopped);
         assert_eq!(source.stopped, Some(structured::WalkHalt::Interrupted));
         assert!(source.file.is_none() && source.error.is_none());
+    }
+
+    #[test]
+    fn an_interrupted_type_layout_does_not_start_instance_work() {
+        let stopped = run_type_followup(Some(structured::WalkHalt::Interrupted), false, || {
+            panic!("instance inspection started after the layout was interrupted")
+        });
+        assert_eq!(stopped, Err(structured::WalkHalt::Interrupted));
+
+        let retained = run_type_followup(None, true, || {
+            panic!("instance inspection started after the job recorded an interrupt")
+        });
+        assert_eq!(retained, Err(structured::WalkHalt::Interrupted));
     }
 
     #[test]
