@@ -269,6 +269,7 @@ pub enum SymbolQueryKind {
 pub struct SymbolRecord {
     pub name: String,
     pub address: String,
+    pub ambiguous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub displacement: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
