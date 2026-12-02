@@ -419,7 +419,7 @@ pub(crate) fn edges(chain: &ThreadWaitChain) -> Vec<WaitEdge> {
                     thread_id: owner_thread_id,
                     ..
                 },
-            ) => Some(WaitEdge {
+            ) if *waiter_thread_id != 0 && *owner_thread_id != 0 => Some(WaitEdge {
                 waiter_process_id: *waiter_process_id,
                 waiter_thread_id: *waiter_thread_id,
                 owner_process_id: *owner_process_id,
@@ -467,7 +467,6 @@ pub(crate) fn closed_cycle(chain: &ThreadWaitChain) -> Option<WaitCycle> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     fn thread(pid: u32, tid: u32, status: &str) -> WaitChainNode {
         WaitChainNode::Thread {
             process_id: pid,
@@ -533,6 +532,35 @@ mod tests {
         };
         assert_eq!(edges(&chain).len(), 1);
         assert!(closed_cycle(&chain).is_none());
+    }
+
+    #[test]
+    fn unresolved_thread_ids_remain_raw_nodes_but_not_concrete_edges() {
+        for nodes in [
+            vec![
+                thread(1, 0, "blocked"),
+                object("unresolved waiter"),
+                thread(1, 20, "blocked"),
+            ],
+            vec![
+                thread(1, 10, "blocked"),
+                object("unresolved owner"),
+                thread(1, 0, "unknown"),
+            ],
+        ] {
+            let chain = ThreadWaitChain {
+                thread_id: 10,
+                state: Some("blocked".into()),
+                wait_reason: Some("critical_section".into()),
+                nodes,
+                cycle_reported: true,
+                truncated: false,
+                error: None,
+            };
+            assert_eq!(chain.nodes.len(), 3, "the WCT evidence remains available");
+            assert!(edges(&chain).is_empty());
+            assert!(closed_cycle(&chain).is_none());
+        }
     }
 
     #[test]
