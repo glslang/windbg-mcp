@@ -344,28 +344,28 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-03** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+g3e9a3b19`; they move with any edit to a description. The `securekernel` row is an extra
+   `0.24.0+g959b8b30`; they move with any edit to a description. The `securekernel` row is an extra
    group: the absent spec omits it, while `all` includes it.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 11.5% |
-   | `ioctl` | 11 | 16,088 | 9.4% |
-   | `securekernel` | 23 | 35,972 | 20.9% |
-   | `exec` | 14 | 22,844 | 13.3% |
-   | `session` | 10 | 14,380 | 8.4% |
-   | `inspect` | 21 | 37,882 | 22.0% |
-   | `batch` | 1 | 10,296 | 6.0% |
+   | `allocator` | 12 | 19,807 | 11.3% |
+   | `ioctl` | 11 | 16,088 | 9.2% |
+   | `securekernel` | 23 | 35,972 | 20.5% |
+   | `exec` | 14 | 22,844 | 13.0% |
+   | `session` | 11 | 18,290 | 10.4% |
+   | `inspect` | 21 | 37,882 | 21.6% |
+   | `batch` | 1 | 10,296 | 5.9% |
    | `crash` | 3 | 7,473 | 4.3% |
-   | `ttd` | 9 | 7,090 | 4.1% |
+   | `ttd` | 9 | 7,090 | 4.0% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 81 | 135,860 |
-   | `all` | 104 | 171,832 |
-   | `session,inspect,exec,crash` | 48 | 81,658 |
-   | `session,inspect,crash` | 34 | 58,661 |
-   | `crash` | 13 | 20,687 |
+   | *(absent)* | 82 | 139,770 |
+   | `all` | 105 | 175,742 |
+   | `session,inspect,exec,crash` | 49 | 85,568 |
+   | `session,inspect,crash` | 35 | 62,571 |
+   | `crash` | 14 | 24,597 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
    **80 tools and 125,938 B**. On the wire it moves 354,262 -> **359,927 B**: 5,242 B for the new
@@ -483,16 +483,24 @@ None of these is a bug. They are recorded because they were invisible, and
    mutating filter operations. The wire payload moves **494,875 -> 519,428 B**; each result owns
    its verification/readback closure, and no existing output closure grows. The ceilings
    deliberately move to **176,000 B** and **530,000 B**, leaving 4,168 B (2.4%) and 10,572 B
-   (2.0%). These W5 measurements came from the same `0.24.0+g3e9a3b19` executable named above.
+   (2.0%). These W5 measurements came from the `0.24.0+g3e9a3b19` executable.
+
+   W6 adds `create_dump` and extends `attach_process` and `launch`, moving the complete surface to
+   **105 tools and 175,742 B**. The new tool accounts for 2,687 model-visible bytes, exact-name
+   attach adds 487 B, and direct working-directory, replacement-environment and child-policy
+   launch options add 736 B: **3,910 B** in total. The wire payload moves **519,428 -> 527,616
+   B**. `attach_process` alone owns the ambiguous-name candidate schema, so unrelated opener rows
+   do not inherit it. The existing ceilings remain fixed, leaving 258 B (0.1%) and 2,384 B (0.4%).
+   These W6 measurements came from the `0.24.0+g959b8b30` executable named above.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
-   is 20,687 rather than the 21,853 its two rows sum to, because the cross-references leave with
+   is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with
    the tools they name — 1,166 B of them, pointing at `modules`, `debug_batch`, `backtrace`,
    `continue_async` and `break_in`.
 
    `session` is in every surface because every other tool routes by a `session_id` this server is
-   the only issuer of — 14,380 B is the floor, and `crash` is thirteen tools rather than three. The
+   the only issuer of — 18,290 B is the floor, and `crash` is fourteen tools rather than three. The
    flag is a **run's** choice, and on a listener it is the *default*: a named client may be
    configured with a spec of its own (`WINDBG_MCP_TOOLS_<NAME>`), so the figures above are per
    client rather than per server — which is what lets a local model and a hosted client share one
@@ -516,8 +524,8 @@ Two more ride it, both needing no debugger. `every_tool_belongs_to_exactly_one_g
 put in a group would vanish from the default and every named-group surface without a word — only
 explicit `all` would still carry it. And
 `a_narrowed_tool_surface_serves_only_what_it_was_asked_for` starts a server with `--tools crash` and
-checks the three things that makes true: thirteen tools, a refusal by name for a tool that exists
-and is not served, and a figure under half the whole surface (currently 20,687 B).
+checks the three things that makes true: fourteen tools, a refusal by name for a tool that exists
+and is not served, and a figure under half the whole surface (currently 24,597 B).
 
 Beside them, `output_schemas_carry_constraints_not_prose` is the
 assertion that finding 1 stays fixed. It reads `tools/list` off the wire, so it catches the way that

@@ -166,13 +166,13 @@ native analysis of it works and always has — and says so in the opener's `limi
 
 ## Tools
 
-104 tools in nine `--tools` groups; the rows below split some of those groups by theme. The
+105 tools in nine `--tools` groups; the rows below split some of those groups by theme. The
 `--tools` column is the name that selects one — see
 [Serving fewer tools](docs/tool-surface.md#serving-fewer-tools---tools).
 
 | Group | `--tools` | Tools |
 |-------|-----------|-------|
-| Session | `session` | `open_dump`, `open_trace`, `attach_kernel_local`, `attach_kernel`, `attach_process`, `launch`, `interrupt`, `end_session`, `session_status` |
+| Session | `session` | `open_dump`, `open_trace`, `attach_kernel_local`, `attach_kernel`, `attach_process` (by PID or exact executable basename), `launch` (with direct working-directory, replacement-environment and child-debugging policy), `create_dump`, `interrupt`, `end_session`, `session_status` |
 | Server   | `session` | `server_log` — the server's own log: the supervisor's records, plus those of the sessions you opened, tagged with the session each belongs to |
 | State   | `inspect` | `current_location` (instruction pointer, full process/thread/processor/frame context, PE coordinate and source state), `processes`, `threads`, `hang_triage` (bounded all-thread stacks, cumulative CPU accounting and supported live-local wait ownership, with independent section status), `virtual_memory` (one region or a bounded region listing), `search_memory` (typed patterns and explicit holes), `handles` (live-local inventory or one recorded handle), `registers`, `event_filters`, `evaluate` (bounded MASM numeric expressions), `symbols` (exact, nearest and wildcard queries), `inspect_type` (PDB layout and optional typed instance bytes), `locals` (arguments and locals from an explicit frame), `read_memory`, `backtrace` (typed `module`+`RVA` frames, optionally with source, from the current or an explicitly selected context), `modules`, `disassemble` (instruction records with encoding, `RVA` and optional source), `dx`, `set_symbol_path`, `set_source_path` |
 | Crash   | `crash` | `crash_triage` — a bug check as fields: code and parameters, crashing process, the stack as `module+RVA`, and the faulting driver frame; `exception_triage` — the user-mode counterpart: the exception record decoded, what kind of fault it is, the thrown C++ object and the HRESULT it carries, and the stack walked from the crash context; `decode_error_reporting` — an HRESULT, NTSTATUS or Win32 error as fields, with the message the system's own tables give it |
@@ -189,7 +189,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 | Secure Kernel (extra) | `securekernel` | Capture: `open_sk_capture`, `sk_modules`, `sk_read_memory`, `sk_symbol`. Live selected-VP control: `open_sk_live_control`, `sk_live_arm`, `sk_live_wait`, `sk_live_break`, `sk_live_registers`, `sk_live_read_memory`, `sk_live_write_memory`, `sk_live_step`, `sk_live_continue_to_breakpoints`, `sk_live_continue_to_software_breakpoints`, `sk_live_continue`, plus the manifest-pinned `sk_service_trace` / `sk_service_trace_read` lifecycle, the managed `open_sk_kd` facade, and the one-handle `open_sk_debugger` composite. VTL0 call tracing on an ordinary kernel session: `sk_call_trace`, `sk_call_trace_read`. Hypervisor transitions in a distinct hypervisor KD session: `hv_transition_trace`, `hv_transition_trace_read`. A live session may arm additional selected VPs through independently validated providers. This extra group is omitted by default; name it or use `--tools all`. Capture needs an admitted Windows SDK saved-state provider root; live control needs startup policy, an operator-installed h3probe driver (or custom provider) and an exact-build `vmwp` profile. Writes and software breakpoints additionally need explicit startup-policy authority and a bounded instruction-coherent transport capability; the first software-breakpoint slice and semantic tracer require a Hyper-V VM proved to have one vCPU. |
 
 The ordinary eight groups are served by default; the `securekernel` extra is opt-in. Explicit
-`--tools all` serves all 104. `--tools session,inspect,crash` cuts the surface to thirty-four
+`--tools all` serves all 105. `--tools session,inspect,crash` cuts the surface to thirty-five
 tools, and a `--listen` client can be given a different surface from the run's default. The exact
 byte figures are **not restated here**: they live in the
 [`docs/tool-surface.md`](docs/tool-surface.md) tables, which

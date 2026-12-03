@@ -1,7 +1,7 @@
 //! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 171,832 bytes — roughly 43k tokens (measured 2026-12-03; every figure here moves with any edit
+//! 175,742 bytes — roughly 44k tokens (measured 2026-12-03; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one
@@ -26,7 +26,7 @@
 //!   inspect         21   37,882  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
-//!   session         10   14,380  opening a target, ending it, and watching this server
+//!   session         11   18,290  opening or capturing a target, ending it, and watching this server
 //!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
@@ -39,11 +39,11 @@
 //! ```
 //!
 //! Those bytes are a measurement of **2026-12-03** and move with any edit to a description — the
-//! whole surface they are shares of is 104 tools, which is what the rows above sum to.
+//! whole surface they are shares of is 105 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
-//! 20,687 bytes, not the 21,853 its two rows add to, because the thirteen tools it keeps also stop
+//! 24,597 bytes, not the 25,763 its two rows add to, because the fourteen tools it keeps also stop
 //! carrying the sentences that pointed at `modules`, `debug_batch`, `backtrace`, `continue_async`
 //! and `break_in` — 1,166 bytes of them. A spec is always cheaper than its rows suggest, never
 //! dearer.
@@ -52,8 +52,8 @@
 //!
 //! Not a convenience: every other tool here routes by a `session_id`, and this server is the only
 //! thing that can issue one. A surface with `registers` and no opener cannot be used at all, so a
-//! spec that leaves one out is asking for something that does not exist. On its own it is 14,380
-//! bytes (2026-11-06), and that is the floor of any usable surface — `--tools crash` is thirteen tools, not three,
+//! spec that leaves one out is asking for something that does not exist. On its own it is 18,290
+//! bytes (2026-12-03), and that is the floor of any usable surface — `--tools crash` is fourteen tools, not three,
 //! and the startup line says so rather than leaving the addition to be discovered.
 //!
 //! # Who a surface belongs to
@@ -429,7 +429,7 @@ impl Toolset {
     }
 
     /// What this surface is, for the startup log. Names the groups it covers whole, then whatever
-    /// is left over, so `--tools crash` reads as the thirteen tools it is.
+    /// is left over, so `--tools crash` reads as the fourteen tools it is.
     pub fn summary(&self) -> String {
         let Some(included) = &self.included else {
             return format!("all {} tools", Self::total());

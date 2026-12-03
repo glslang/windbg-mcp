@@ -6,10 +6,10 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
-serves all 104 tools. Their definitions are paid before the model has asked anything, once
+serves all 105 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-03 by the executable
-reporting `initialize.serverInfo.version` as `0.24.0+g3e9a3b19`, rather than
+reporting `initialize.serverInfo.version` as `0.24.0+g959b8b30`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -26,11 +26,11 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 81 | 135,860 B |
-| `all` | 104 | 171,832 B |
-| `session,inspect,exec,crash` | 48 | 81,658 B |
-| `session,inspect,crash` | 34 | 58,661 B |
-| `crash` | 13 | 20,687 B |
+| *(absent)* — ordinary groups | 82 | 139,770 B |
+| `all` | 105 | 175,742 B |
+| `session,inspect,exec,crash` | 49 | 85,568 B |
+| `session,inspect,crash` | 35 | 62,571 B |
+| `crash` | 14 | 24,597 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
 individual tool names, or `all`. `securekernel` is marked as an extra: it must be named explicitly
@@ -42,7 +42,7 @@ Two things worth knowing:
 
 - **`session` is always included**, whatever the spec says. Every other tool routes by a
   `session_id`, and this server is the only thing that issues one, so a surface with `registers`
-  and no opener cannot be used at all. That is why `--tools crash` is thirteen tools rather than three.
+  and no opener cannot be used at all. That is why `--tools crash` is fourteen tools rather than three.
   The startup log line names the surface it ended up with.
 - **The prose narrows with the list.** A client is told about the tools it has and no others: the
   `instructions` sent at `initialize` are assembled from the surface, and a tool's description
@@ -64,8 +64,8 @@ is written into the command line the SCM stores, and read back at every start). 
 **run's** surface, and under stdio it is the whole story: one process, one client.
 
 A `--listen` server names its clients, and **a client may be served a surface of its own** — which
-is what lets one listener hold a local model that can fit thirty-four tools beside a hosted client
-that can hold 104, against the same debug sessions:
+is what lets one listener hold a local model that can fit thirty-five tools beside a hosted client
+that can hold 105, against the same debug sessions:
 
 ```pwsh
 setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"
