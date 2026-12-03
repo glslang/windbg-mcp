@@ -8822,7 +8822,7 @@ impl Drop for W4Fixtures {
     }
 }
 
-fn w4_fixtures() -> Option<W4Fixtures> {
+fn w4_fixtures(name: &str) -> Option<W4Fixtures> {
     let candidates: &[(&str, u32, &str)] = if cfg!(target_arch = "aarch64") {
         &[
             ("arm64", 0xaa64, "vcvarsarm64.bat"),
@@ -8841,7 +8841,7 @@ fn w4_fixtures() -> Option<W4Fixtures> {
         return None;
     }
 
-    let root = std::env::temp_dir().join(format!("windbg-mcp-w4-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("windbg-mcp-w4-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&root).expect("create the W4 fixture directory");
     let source = root.join("w4fixture.c");
     std::fs::write(&source, W4_NATIVE_FIXTURE).expect("write the W4 fixture source");
@@ -9009,7 +9009,7 @@ fn virtual_memory_search_and_handles_keep_holes_and_name_states() {
     if !launch_tier() {
         return;
     }
-    let Some(fixtures) = w4_fixtures() else {
+    let Some(fixtures) = w4_fixtures("inspection") else {
         skip("native MSVC build tools are not installed");
         return;
     };
@@ -9222,7 +9222,7 @@ fn verified_writes_breakpoint_state_and_event_filters_restore_the_target() {
     if !launch_tier() {
         return;
     }
-    let Some(fixtures) = w4_fixtures() else {
+    let Some(fixtures) = w4_fixtures("mutation") else {
         skip("native MSVC build tools are not installed");
         return;
     };
@@ -9412,14 +9412,30 @@ fn verified_writes_breakpoint_state_and_event_filters_restore_the_target() {
             read_register(&mut server, &session, register),
             changed_register
         );
-        let invalid = server.call_tool(
+        let (subregister, subregister_value) = match register {
+            "x0" => ("w0", (changed_register as u32) ^ 1),
+            "rax" => ("eax", (changed_register as u32) ^ 1),
+            "eax" => ("ax", u32::from((changed_register as u16) ^ 1)),
+            _ => unreachable!("the selected W5 register is from a fixed list"),
+        };
+        let invalid = server.tool_failure(
             "write_register",
-            json!({ "session_id": &session, "name": "w0", "value": "0x1" }),
+            json!({
+                "session_id": &session,
+                "name": subregister,
+                "value": format!("{subregister_value:#x}")
+            }),
             TARGET_STEP,
         );
+        assert_eq!(
+            invalid["error"]["category"], "invalid_argument",
+            "{invalid}"
+        );
         assert!(
-            is_tool_error(&invalid),
-            "an ambiguous register was accepted: {invalid}"
+            invalid["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("not a full writable register")),
+            "the subregister was refused for an unrelated reason: {invalid}"
         );
         assert_eq!(
             read_register(&mut server, &session, register),
@@ -9538,11 +9554,12 @@ fn verified_writes_breakpoint_state_and_event_filters_restore_the_target() {
                 .is_some_and(|rows| rows.iter().all(|row| row["exception_code"] != exception)),
             "the arbitrary filter was not restored to absent: {restored_filters}"
         );
-        server.call_tool(
+        let ended = server.tool_data(
             "end_session",
             json!({ "session_id": &session }),
             TARGET_STEP,
         );
+        assert_eq!(ended["released"], true, "{ended}");
     }
 }
 

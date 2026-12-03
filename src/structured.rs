@@ -457,7 +457,10 @@ pub struct RegisterWrite {
     pub name: String,
     pub previous: String,
     pub requested: String,
-    pub observed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
     pub verified: bool,
     pub context: ContextIdentity,
     pub restoration: ContextRestoration,

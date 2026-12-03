@@ -110,6 +110,7 @@ reads — so the entry records the split as it was measured.
 ## What is in here
 
 - [Item 1](#1-dbgscope-managed-breakpoint-lifecycle-for-run_to_address--done-upstream) — [dbgscope] Managed breakpoint lifecycle for `run_to_address` — done upstream
+- [Item 2](#2-dbgscope-typed-write-primitives--done-upstream-2026-12-02-adopted-here-2026-12-03) — [dbgscope] Typed write primitives — done upstream (2026-12-02, adopted here 2026-12-03)
 - [Item 4](#4-dbgscope-typed-read_register--done-upstream-2026-10-09-adopted-here-2026-10-10) — [dbgscope] Typed `read_register` — done upstream (2026-10-09, adopted here 2026-10-10)
 - [Item 7](#7-dbgscope--windbg-mcp-on-demand-engine-interrupt--done-2026-08-10) — [dbgscope + windbg-mcp] On-demand engine interrupt — done (2026-08-10)
 - [Item 10](#10-windbg-mcp-process-per-session--done-2026-08-02-issue-61) — [windbg-mcp] Process-per-session — done (2026-08-02, issue #61)
@@ -163,6 +164,7 @@ reads — so the entry records the split as it was measured.
 - [Item 89](#89-windbg-mcp-a-switch-that-would-not-resolve-is-the-one-incompleteness-the-report-does-not-count--done-2026-09-20) — [windbg-mcp] A switch that would not resolve is the one incompleteness the report does not count — done (2026-09-20)
 - [Item 85](#85-windbg-mcp-the-arm64-second-opinion-exists-and-has-never-been-diffed--done-2026-09-20) — [windbg-mcp] The ARM64 second opinion exists and has never been diffed — done (2026-09-20)
 - [Item 93](#93-windbg-mcp--dbgscope-multiprocessor-hypervisor-stops-after-a-temporary-breakpoint-and-detach--done-2026-09-21) — [windbg-mcp + dbgscope] Multiprocessor hypervisor stops after a temporary breakpoint and detach — done (2026-09-21)
+- [Item 94](#94-windbg-mcp-disabling-a-breakpoint-has-no-typed-tool--done-2026-12-03) — [windbg-mcp] Disabling a breakpoint has no typed tool — done (2026-12-03)
 - [Item 95](#95-windbg-mcp-a-connection-profile-carries-a-name-and-a-string-and-nothing-about-the-target--done-2026-09-21) — [windbg-mcp] A connection profile carries a name and a string, and nothing about the target — done (2026-09-21)
 - [Item 79](#79-dbgscope-a-heap-outside-the-pebs-processheaps-is-invisible-to-the-heap-tools--done-2026-09-22-dbgscope176) — [dbgscope] A heap outside the PEB's `ProcessHeaps` is invisible to the heap tools — done (2026-09-22, dbgscope#176)
 - [Item 96](#96-dbgscope--windbg-mcp-the-pool-walker-on-arm64-and-an-lfh-reading-that-is-not-nts--done-2026-09-23-dbgscope179) — [dbgscope + windbg-mcp] The pool walker on ARM64, and an LFH reading that is not `nt`'s — done (2026-09-23, dbgscope#179)
@@ -219,6 +221,35 @@ type now uses the watchdog-bounded `WaitForEvent(INFINITE)` the live-kernel path
 Nothing changed in this crate: `run_to_address` is a thin wrapper and its `RunToOutcome::Timeout`
 branch simply became reachable. The verdict text it renders was already correct for a target that
 ends up broken in.
+
+## 2. [dbgscope] Typed write primitives — **done upstream** (2026-12-02, adopted here 2026-12-03)
+
+Filed for typed virtual-memory and integer-register writes in dbgscope, when the only route was the
+raw command hatch (`eb`/`ed` and `r reg=`). Its earlier data-breakpoint half had already landed and
+been narrowed out of the item; these two primitives were what remained.
+
+**What landed.** [dbgscope#210](https://github.com/glslang/dbgscope/pull/210) adds
+`DebugEngine::write_memory` and `DebugEngine::write_integer_register`. The memory result reports
+the engine's requested and written byte counts, and a partial failure retains its written count
+instead of pretending no mutation occurred. The register primitive accepts only a full integer
+register of the engine-reported width, rejects subregisters before `SetValue`, records the previous
+and requested values, and reads the register back immediately. A follow-up found during this
+crate's review, [dbgscope#211](https://github.com/glslang/dbgscope/pull/211), preserves an accepted
+write as a successful mutation report even when that final read fails; `observed` then stays absent
+and `readback_error` carries the missing evidence.
+
+**The consumer changed the reason this was worth building.** W5's ordinary `write_memory` and
+`write_register` tools use the typed methods, add compare-before-write, explicit context selection,
+bounded readback and restoration, and were exercised against native ARM64/ARM64EC and emulated x64
+live processes. The test changes memory and a full register, observes each through an independent
+read, restores both, and proves stale expected values and a matching-architecture subregister do
+not mutate the target. State injection remains item 3: landing safe direct primitives does not
+create its late-answer confirmation store or its retry policy.
+
+**What this does not claim.** Existing special-purpose command paths are not silently rewritten by
+the existence of the primitive. In particular, Secure Kernel dispatch still owns its separate
+held-thread protocol and whitelist; this item closes the missing dbgscope API and the ordinary
+worker consumer it blocked, not every historical use of debugger command text.
 
 ## 4. [dbgscope] Typed `read_register` — **done upstream** (2026-10-09, adopted here 2026-10-10)
 
@@ -4862,6 +4893,27 @@ only route.
 processor rule is what sizes the drain beyond it rather than a second measurement. The mechanism
 was read off delivery order and per-processor stack pointers; nothing instrumented the KD stub to
 show where the queued exceptions are held. One guest, one engine build, one transport.
+
+## 94. [windbg-mcp] Disabling a breakpoint has no typed tool — **done** (2026-12-03)
+
+Filed because `clear_breakpoints` could remove a breakpoint but no typed operation could disable
+and later re-enable it in place. dbgscope already exposed `enable_breakpoint`; what was missing was
+the public tool shape, its consumer and a debugger-tier round trip.
+
+**What landed.** W5 adds the separate `set_breakpoint_enabled` tool rather than overloading
+`clear_breakpoints`. Its one `id` and `enabled` flag name exactly one in-place state change. After
+the engine accepts it, the worker reads the whole breakpoint inventory back and reports both the
+requested record and the inventory. If that inspection fails, the mutation still succeeds with
+`breakpoint` absent, `breakpoints: null` and `readback_error`; treating an accepted mutation as a
+total failure would invite a blind retry.
+
+**The measured consumer is the W5 verified-mutation workflow.** Its live test sets a code
+breakpoint, disables it by ID, confirms the disabled record through the independent `breakpoints`
+tool, enables it again, and confirms the restored record. The same test passes against native
+ARM64/ARM64EC and emulated x64 sacrificial processes and explicitly releases the session at the
+end. A separate tool proved cleaner than adding a mode to `clear_breakpoints`: an ID there still
+means removal on every call, rather than changing meaning under a second field.
+
 ## 95. [windbg-mcp] A connection profile carries a name and a string, and nothing about the target — **done** (2026-09-21)
 
 **What it was filed for.** `profiles.json` mapped a name to a connection string, and
