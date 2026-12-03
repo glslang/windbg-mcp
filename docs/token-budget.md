@@ -488,9 +488,9 @@ None of these is a bug. They are recorded because they were invisible, and
    W6 adds `create_dump` and extends `attach_process` and `launch`, moving the complete surface to
    **105 tools and 175,742 B**. The new tool accounts for 2,687 model-visible bytes, exact-name
    attach adds 487 B, and direct working-directory, replacement-environment and child-policy
-   launch options add 736 B: **3,910 B** in total. The wire payload moves **519,428 -> 527,616
+   launch options add 736 B: **3,910 B** in total. The wire payload moves **519,428 -> 527,673
    B**. `attach_process` alone owns the ambiguous-name candidate schema, so unrelated opener rows
-   do not inherit it. The existing ceilings remain fixed, leaving 258 B (0.1%) and 2,384 B (0.4%).
+   do not inherit it. The existing ceilings remain fixed, leaving 258 B (0.1%) and 2,327 B (0.4%).
    These W6 measurements came from the `0.24.0+g959b8b30` executable named above.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's

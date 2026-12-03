@@ -87,8 +87,8 @@
       "inputSchema": 2198,
       "modelVisible": 2687,
       "name": "create_dump",
-      "outputSchema": 3887,
-      "wire": 6716
+      "outputSchema": 3944,
+      "wire": 6773
     },
     {
       "annotations": 69,
@@ -952,10 +952,10 @@
     "inputSchema": 112193,
     "instructions": 2022,
     "modelVisible": 175742,
-    "outputSchema": 336946,
-    "payload": 527616,
+    "outputSchema": 337003,
+    "payload": 527673,
     "tools": 105,
-    "wire": 527500,
+    "wire": 527557,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
