@@ -9,8 +9,20 @@ Pick one entry point:
 
 - **Launch a new process.** `launch { "command_line": "C:\\path\\app.exe arg1 arg2" }`
   — stops at the initial breakpoint with a live thread context (the binding enables the
-  `sxe ibp` initial-breakpoint filter, which a bare host leaves off).
-- **Attach to a running process.** `attach_process { "pid": 1234 }` — breaks in.
+  `sxe ibp` initial-breakpoint filter, which a bare host leaves off). Optional
+  `working_directory` is passed directly to process creation. Optional `environment` is a
+  **complete replacement**, not an overlay: omit it to inherit, pass `{}` for an empty
+  environment, or pass the exact name/value map the target should receive. `children` is
+  `"ignore"` by default; `"debug"` keeps children in this debugging session after the primary
+  exits. None of these values is shell-expanded. There is deliberately no suspended-launch
+  option: the measured DbgEng path did not reach its initial stop and was removed rather than
+  exposed as a mode that could not open a usable session.
+- **Attach to a running process.** `attach_process { "pid": 1234 }` — breaks in. When only the
+  executable name is known, use `attach_process { "name": "worker.exe" }`: matching is exact on
+  the basename and case-insensitive. No match is refused; more than one match is refused without
+  attaching and returns every candidate PID, which can then be passed explicitly. This remains an
+  invasive debugger attach. Noninvasive attach is a separate stop/inspection/teardown contract
+  and is not hidden behind a boolean here.
 - **Local kernel.** `attach_kernel_local {}` — breaks in and returns `vertarget`.
 - **Remote kernel (KDNET).** `attach_kernel` — connects, breaks in, and returns `vertarget`.
   A connection string carries the target's **debug key**, and a key that arrives as a tool
@@ -72,6 +84,31 @@ Two limits on that. A session that will not let go within its grace is **termina
 kernel takes its debuggee with it — the same recovery that rescues a parked kernel attach. And a
 process added with a raw `execute { "command": ".attach <pid>" }` is not tracked as an attach at
 all, so ending the session takes it; `attach_process` is the route that is.
+
+## Capture a dump
+
+`create_dump` writes the currently stopped target to a path on the **Windows debugger host**. It
+does not invent an output directory and refuses an existing file unless `overwrite: true` is
+explicit:
+
+```json
+{
+  "session_id": "<session>",
+  "path": "C:\\captures\\worker-mini.dmp",
+  "content": { "kind": "user_mini" }
+}
+```
+
+For a richer user minidump, opt into the evidence needed later, for example
+`{"kind":"user_mini","private_read_write_memory":true,"handle_data":true,"full_memory_info":true}`;
+`{"kind":"user_full"}` captures complete user memory. Kernel targets use `kernel_small`,
+`kernel_summary`, or `kernel_full`. The chosen family must match the target.
+
+The answer carries the absolute final path, available file size/timestamps, and DbgEng execution
+status before and after the attempt. Check those fields even on an error: DbgEng can leave a
+partial file before failing, so failure does not mean the path is absent. A tool-call timeout is
+weaker still — the worker may still be writing. Capture is not an execution-control operation;
+the normal result reports whether the target remained in the same state.
 
 ## Inspect and control
 

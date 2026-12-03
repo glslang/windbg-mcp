@@ -517,6 +517,29 @@ coverage. Refuse an existing output without overwrite, report an ambiguous proce
 name without attaching, and prove working-directory/environment behavior with a
 fixture that records them.
 
+**Completed 2026-12-03:** `create_dump` uses dbgscope's typed dump writer and content flags,
+defaults to DbgEng-enforced no-overwrite, resolves the final host path, and preserves file metadata
+and target execution state on both success and failure. Minimal and richer user dumps were created
+and reopened on native ARM64 and emulated x64; their primary image matched, while selected private
+memory and handle evidence appeared only in the richer capture. Existing-path refusal left the
+file unchanged.
+
+`attach_process` now accepts exactly one PID or exact case-insensitive executable basename. The
+supervisor refuses zero or ambiguous matches before starting a worker, returns candidate PIDs only
+in this opener's schema, and the worker rechecks the name immediately before attach to guard PID
+reuse. `launch` passes an optional working directory, a complete replacement environment, and an
+`ignore`/`debug` child policy directly through DbgEng; fixtures independently recorded the first
+two, and debugger process inventory plus post-teardown process state proved the third. Attached
+processes remain alive after teardown, ignored launch children remain outside the session, and
+debugged children are owned by it.
+
+Two options were deliberately not exposed. A suspended DbgEng launch was measured on ARM64 and
+never reached the initial stop before the opener timed out, so an unusable field was removed from
+dbgscope rather than advertised. Noninvasive attach remains a separate future contract: its stop,
+inspection and teardown semantics differ from the existing invasive attach and W6 did not reduce
+that distinction to a boolean. The landed upstream dependency is dbgscope #212 at
+`3118109a28f94ff4d734f387f3fd0ef5dcc0a18a`.
+
 ### W7 — Managed-code triage (opt-in)
 
 This gate begins with a spike, because exposing unstable parsed SOS prose as a

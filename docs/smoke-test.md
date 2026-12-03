@@ -86,6 +86,19 @@ deterministic worker unit test separately proves that a host-verified handle Dbg
 `unreadable` names and object evidence while an unverified invalid value does not. The live test
 passes for both fixture architectures in one debugger-tier run.
 
+W6 adds four live acceptance tests, each run against native ARM64 and emulated x64 fixtures where
+the host toolchain is available. `attach_by_name_refuses_ambiguity_and_attaches_once_unique`
+starts two identical images, requires both candidate PIDs without an attach, then attaches once the
+name is unique and proves teardown leaves that process running.
+`launch_sets_a_direct_working_directory_and_complete_environment` has the fixture record its own
+view and requires the requested directory plus the exact replacement environment.
+`launch_child_policy_is_separate_from_the_primary_process` proves an ignored child survives the
+primary session and a debugged child remains in DbgEng's process inventory and is terminated with
+it. `created_user_dumps_reopen_with_measured_memory_and_handle_coverage` writes a minimal and a
+richer user dump, refuses an existing path without overwrite, reopens both, matches the primary
+module, and proves the selected private-memory and handle evidence exists only in the richer one.
+Every capture also asserts that the stopped target's execution status is unchanged.
+
 **The ARM64 entry names an image, not the moving label**, and that is what `FOLLOWUPS.md` item 32
 was about. `windows-11-arm` names whatever ARM64 image GitHub currently ships, and between
 2026-08-20 and 2026-09-23 that meaning moved: the Visual Studio 2026 ARM64 image went generally
@@ -1266,7 +1279,7 @@ Three more need no debugger either, and none of them is about the lease:
 - *A run started with `--tools` advertises the narrowed surface **over HTTP**.* stdio builds one
   `WindbgServer` in `main` and the listener builds one per MCP session in its service factory, so
   the narrowing is applied on two different lines and only one of them is the one that has been
-  wrong before. `--tools crash` is asserted as the thirteen tools it is — `crash_triage` and the
+  wrong before. `--tools crash` is asserted as the fourteen tools it is — `crash_triage` and the
   openers present, `debug_batch` absent — and the startup line as the surface it ended up with,
   which is not the spec that was typed.
 - *Every documented surface figure is the served one.* The tables in `src/toolset.rs`,
