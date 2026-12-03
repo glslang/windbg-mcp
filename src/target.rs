@@ -131,11 +131,12 @@ pub enum DumpTarget {
 
 /// One process visible to the host snapshot used by name-based attach.
 ///
-/// Only the executable basename travels out of this module. A command line would expose unrelated
-/// process arguments and is unnecessary for deciding which PID the caller named.
+/// Only the executable basename and parent PID travel out of this module. A command line would
+/// expose unrelated process arguments and is unnecessary for deciding which PID the caller named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProcess {
     pub pid: u32,
+    pub parent_pid: u32,
     pub executable: String,
 }
 
@@ -303,6 +304,7 @@ pub fn running_processes() -> io::Result<Vec<HostProcess>> {
                 .unwrap_or(entry.szExeFile.len());
             processes.push(HostProcess {
                 pid: entry.th32ProcessID,
+                parent_pid: entry.th32ParentProcessID,
                 executable: String::from_utf16_lossy(&entry.szExeFile[..end]),
             });
 
