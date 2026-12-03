@@ -31,7 +31,9 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_FILES, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -40,7 +42,8 @@ use windows_sys::Win32::System::SystemInformation::{
     IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_UNKNOWN,
 };
 use windows_sys::Win32::System::Threading::{
-    IsWow64Process2, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetProcessTimes, IsWow64Process2, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 /// `MDMP`, little-endian — the signature of a user-mode minidump.
@@ -131,13 +134,72 @@ pub enum DumpTarget {
 
 /// One process visible to the host snapshot used by name-based attach.
 ///
-/// Only the executable basename and parent PID travel out of this module. A command line would
-/// expose unrelated process arguments and is unnecessary for deciding which PID the caller named.
+/// Only the executable basename, parent PID and opaque creation timestamp travel out of this
+/// module. A command line would expose unrelated process arguments and is unnecessary for
+/// deciding which PID the caller named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostProcess {
     pub pid: u32,
     pub parent_pid: u32,
     pub executable: String,
+    /// The kernel's process-instance identity, when this caller may query it. PIDs are reusable;
+    /// creation time distinguishes the process in this snapshot from a later process with the
+    /// same number.
+    pub creation_time: Option<u64>,
+}
+
+/// A live process instance held open while a name-based DbgEng attach commits.
+///
+/// Keeping this handle alive keeps the underlying process object alive, which in turn keeps its
+/// PID from being reused. The creation-time check binds it to the instance selected by the
+/// supervisor before the worker existed; a replacement that acquired the PID in between is
+/// refused before DbgEng sees it.
+pub(crate) struct ProcessInstance {
+    handle: HANDLE,
+}
+
+impl ProcessInstance {
+    pub(crate) fn hold(pid: u32, expected_creation_time: u64) -> io::Result<Self> {
+        // SAFETY: a scalar PID and documented access mask. The returned handle is checked and is
+        // owned by the guard below.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+                0,
+                pid,
+            )
+        };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let guard = Self { handle };
+        let observed = creation_time_for_handle(handle)?;
+        if observed != expected_creation_time {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "process {pid} was replaced between selection and attach (creation time \
+                     {expected_creation_time} became {observed})"
+                ),
+            ));
+        }
+        // A signalled process handle has exited. It cannot be reused while this handle is held,
+        // but there is also nothing left for DbgEng to attach to.
+        if unsafe { WaitForSingleObject(handle, 0) } != WAIT_TIMEOUT {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("process {pid} exited before attach"),
+            ));
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for ProcessInstance {
+    fn drop(&mut self) {
+        // SAFETY: this guard is the sole owner of the valid handle returned by OpenProcess.
+        unsafe { CloseHandle(self.handle) };
+    }
 }
 
 /// What a worker is being started for, as far as choosing its *architecture* goes.
@@ -265,12 +327,39 @@ pub fn process_arch(pid: u32) -> io::Result<Option<Arch>> {
     Ok(arch)
 }
 
-/// Enumerates host processes as PID plus executable basename.
+fn creation_time_for_handle(process: HANDLE) -> io::Result<u64> {
+    let mut creation = FILETIME::default();
+    let mut exit = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    // SAFETY: all four out-parameters are writable FILETIMEs and `process` is a live process
+    // handle supplied by the caller.
+    if unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+}
+
+fn process_creation_time(pid: u32) -> io::Result<u64> {
+    // SYNCHRONIZE is unnecessary for a snapshot reading and protected processes are more likely
+    // to grant the narrower query right. Name-based attach requires a value for its chosen row;
+    // unrelated rows may carry `None` without making the whole inventory fail.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    let result = creation_time_for_handle(process);
+    // SAFETY: this function owns the valid process handle and no call uses it after here.
+    unsafe { CloseHandle(process) };
+    result
+}
+
+/// Enumerates host processes as PID, parent PID, executable basename and process-instance time.
 ///
 /// This runs in the supervisor before a name-based attach is submitted: a worker image must be
 /// chosen from the resolved PID's architecture before DbgEng exists. The worker revalidates the
-/// name immediately before attaching, so a PID recycled between these two snapshots is refused
-/// rather than attached to a different process.
+/// selected creation time while holding that exact process object through attach, so a PID
+/// recycled between selection and commit is refused rather than attached to a different process.
 pub fn running_processes() -> io::Result<Vec<HostProcess>> {
     // SAFETY: no pointers are passed. The returned snapshot is either the documented invalid
     // sentinel or a handle owned and closed below.
@@ -306,6 +395,7 @@ pub fn running_processes() -> io::Result<Vec<HostProcess>> {
                 pid: entry.th32ProcessID,
                 parent_pid: entry.th32ParentProcessID,
                 executable: String::from_utf16_lossy(&entry.szExeFile[..end]),
+                creation_time: process_creation_time(entry.th32ProcessID).ok(),
             });
 
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;

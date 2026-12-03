@@ -7115,18 +7115,68 @@ fn launch_tier() -> bool {
     true
 }
 
+struct W6TempDir {
+    root: std::path::PathBuf,
+}
+
+impl W6TempDir {
+    fn create(label: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "windbg-mcp-w6-{label}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&root).expect("create a W6 fixture directory");
+        Self { root }
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.root
+    }
+}
+
+impl Drop for W6TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct FixtureProcess(Child);
+
+impl FixtureProcess {
+    fn new(child: Child) -> Self {
+        Self(child)
+    }
+
+    fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    fn is_running(&self) -> bool {
+        still_running(&self.0)
+    }
+
+    fn stop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for FixtureProcess {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[test]
 fn attach_by_name_refuses_ambiguity_and_attaches_once_unique() {
     if !launch_tier() {
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "windbg-mcp-w6-attach-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&root).expect("create W6 attach fixture directory");
-    let executable = root.join(format!("w6-name-{}.exe", std::process::id()));
+    let root = W6TempDir::create("attach");
+    let executable = root
+        .path()
+        .join(format!("w6-name-{}.exe", std::process::id()));
     std::fs::copy(r"C:\Windows\System32\ping.exe", &executable)
         .expect("copy the name-attach fixture executable");
     let spawn = || {
@@ -7136,10 +7186,11 @@ fn attach_by_name_refuses_ambiguity_and_attaches_once_unique() {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
+            .map(FixtureProcess::new)
             .expect("start a name-attach fixture")
     };
     let mut first = spawn();
-    let mut second = spawn();
+    let second = spawn();
     let name = executable
         .file_name()
         .unwrap()
@@ -7163,21 +7214,16 @@ fn attach_by_name_refuses_ambiguity_and_attaches_once_unique() {
             "fixture PID {pid} missing from {ambiguous}"
         );
     }
-    assert!(still_running(&first) && still_running(&second));
+    assert!(first.is_running() && second.is_running());
 
-    first.kill().expect("stop one ambiguous candidate");
-    first.wait().expect("reap one ambiguous candidate");
+    first.stop();
     let session = server.open_session("attach_process", json!({ "name": name }), TARGET_STEP);
     let ended = server.tool_data("end_session", json!({ "session_id": session }), TARGET_STEP);
     assert_eq!(ended["target_left_running"], true, "{ended}");
     assert!(
-        still_running(&second),
+        second.is_running(),
         "ending a name-based attach killed its target"
     );
-    let _ = second.kill();
-    let _ = second.wait();
-    let _ = std::fs::remove_file(executable);
-    let _ = std::fs::remove_dir(root);
     ran("the W6 attach-by-name tier");
 }
 
@@ -7186,12 +7232,7 @@ fn launch_sets_a_direct_working_directory_and_complete_environment() {
     if !launch_tier() {
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "windbg-mcp-w6-launch-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&root).expect("create W6 launch fixture directory");
+    let root = W6TempDir::create("launch");
     let command_line =
         r#""C:\Windows\System32\cmd.exe" /d /c "cd > cwd.txt & set W6_TOKEN > env.txt""#
             .to_string();
@@ -7200,7 +7241,7 @@ fn launch_sets_a_direct_working_directory_and_complete_environment() {
         "launch",
         json!({
             "command_line": command_line,
-            "working_directory": root,
+            "working_directory": root.path(),
             "environment": { "W6_TOKEN": "measured" },
             "children": "ignore"
         }),
@@ -7209,16 +7250,15 @@ fn launch_sets_a_direct_working_directory_and_complete_environment() {
     let stop = server.tool_data("go", json!({ "session_id": session }), TARGET_STEP);
     assert_eq!(stop["target_gone"], true, "{stop}");
 
-    let cwd = std::fs::read_to_string(root.join("cwd.txt"))
+    let cwd = std::fs::read_to_string(root.path().join("cwd.txt"))
         .expect("the launch fixture recorded its working directory");
     assert_eq!(
         cwd.trim_end().to_ascii_lowercase(),
-        root.display().to_string().to_ascii_lowercase()
+        root.path().display().to_string().to_ascii_lowercase()
     );
-    let environment = std::fs::read_to_string(root.join("env.txt"))
+    let environment = std::fs::read_to_string(root.path().join("env.txt"))
         .expect("the launch fixture recorded its environment");
     assert_eq!(environment.trim_end(), "W6_TOKEN=measured");
-    let _ = std::fs::remove_dir_all(root);
     ran("the W6 launch options tier");
 }
 
@@ -7238,13 +7278,10 @@ fn launch_child_policy_is_separate_from_the_primary_process() {
     if !launch_tier() {
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "windbg-mcp-w6-children-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&root).expect("create W6 child-policy fixture directory");
-    let child = root.join(format!("w6-child-{}.exe", std::process::id()));
+    let root = W6TempDir::create("children");
+    let child = root
+        .path()
+        .join(format!("w6-child-{}.exe", std::process::id()));
     std::fs::copy(r"C:\Windows\System32\ping.exe", &child)
         .expect("copy the child-policy fixture executable");
     let name = child.file_name().unwrap().to_string_lossy().into_owned();
@@ -7316,8 +7353,6 @@ fn launch_child_policy_is_separate_from_the_primary_process() {
         !image_is_running(&name),
         "ending the debug-children session left its child running"
     );
-    let _ = std::fs::remove_file(child);
-    let _ = std::fs::remove_dir(root);
     ran("the W6 child-policy tier");
 }
 
@@ -7326,14 +7361,9 @@ fn created_user_dumps_reopen_with_measured_memory_and_handle_coverage() {
     if !launch_tier() {
         return;
     }
-    let root = std::env::temp_dir().join(format!(
-        "windbg-mcp-w6-dumps-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    std::fs::create_dir_all(&root).expect("create W6 dump fixture directory");
-    let minimal = root.join("minimal.dmp");
-    let richer = root.join("richer.dmp");
+    let root = W6TempDir::create("dumps");
+    let minimal = root.path().join("minimal.dmp");
+    let richer = root.path().join("richer.dmp");
     let mut server = Server::started();
     let live = server.open_session(
         "launch",
@@ -7489,15 +7519,19 @@ fn created_user_dumps_reopen_with_measured_memory_and_handle_coverage() {
         !minimal_handle["handles"][0]["inspection_error"].is_null(),
         "minimal dump unexpectedly retained handle data: {minimal_handle}"
     );
-    assert!(
-        richer_handle["handles"][0]["inspection_error"].is_null(),
+    let richer_row = richer_handle["handles"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["handle"] == handle))
+        .unwrap_or_else(|| panic!("richer dump did not return handle {handle}: {richer_handle}"));
+    assert_eq!(
+        richer_row.get("inspection_error"),
+        Some(&Value::Null),
         "richer dump did not retain requested handle data: {richer_handle}"
     );
 
     for session in [minimal_session, richer_session] {
         server.call_tool("end_session", json!({ "session_id": session }), TARGET_STEP);
     }
-    let _ = std::fs::remove_dir_all(root);
     ran("the W6 user-dump capture tier");
 }
 

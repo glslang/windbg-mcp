@@ -107,9 +107,14 @@ pub enum EngineOp {
     AttachProcess {
         pid: u32,
         /// Executable basename resolved by the supervisor for a name-based attach. The worker
-        /// revalidates it immediately before attaching so PID reuse cannot select another image.
+        /// revalidates it immediately before attaching.
         #[serde(default)]
         expected_name: Option<String>,
+        /// Kernel creation time of the process selected by name. The worker opens that exact
+        /// instance and holds its process object through attach, preventing PID reuse between the
+        /// supervisor's selection and DbgEng's commit. Absent only for an explicit PID attach.
+        #[serde(default)]
+        expected_creation_time: Option<u64>,
     },
     Launch {
         command_line: String,
@@ -2127,7 +2132,7 @@ impl Output {
 
     /// A reply whose payload already has its own success/failure discriminator.
     ///
-    /// `create_dump` uses this because even a failed write must carry file and target-state
+    /// `create_dump` uses this because a completed failed write may carry file and target-state
     /// evidence; wrapping it in the generic [`crate::structured::Outcome`] would discard that
     /// evidence on the error branch.
     pub fn outcome<T: Serialize>(text: impl Into<String>, outcome: T) -> Self {

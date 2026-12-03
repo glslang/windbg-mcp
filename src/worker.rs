@@ -79,6 +79,7 @@ use crate::proto::{
 use crate::sd;
 use crate::server::{
     EXEC_WAIT_MS, hexdump, matches_module_pattern, module_pattern, parse_eval, parse_u64,
+    strings_equal_ignoring_case,
 };
 use crate::structured;
 use crate::surface;
@@ -2763,8 +2764,9 @@ struct TargetFingerprint {
     /// `registers` cannot deliver. The explicit child-debugging policy changes that contract: the
     /// process inventory and context identify which member a read reaches, and descendant
     /// additions/exits are expected. [`admit_debug_child_processes`] verifies each new PID is a
-    /// host-observed descendant of an already admitted process; a hidden `.attach`, `.create` or
-    /// `.restart` therefore remains a replacement rather than being waved through as churn.
+    /// host-observed descendant of an admitted process instance, checking creation times at every
+    /// parent edge so PID reuse cannot forge a lineage; a hidden `.attach`, `.create` or `.restart`
+    /// therefore remains a replacement rather than being waved through as churn.
     ///
     /// That is also the line between this field and the selection, and it is not arbitrary: **the
     /// set changing is something that happened to the session, while the selection moving on
@@ -2857,42 +2859,58 @@ fn process_set(held: Vec<(u32, u32)>) -> Vec<u32> {
 
 /// Extends one explicitly child-debugging launch's admitted process lineage.
 ///
-/// Removals are expected exits. Every addition must be a descendant, through the host process
-/// snapshot, of a PID already admitted by this session. This is the distinction a process-set
-/// comparison alone cannot make: DbgEng presents a requested child and a hidden `.attach` as the
-/// same extra row, while the OS still knows which one the launched process created.
+/// Removals are expected exits. Every addition must be a descendant, through one host process
+/// snapshot, of a process instance already admitted by this session. PID plus creation time is
+/// the distinction a process-set comparison alone cannot make: DbgEng presents a requested child
+/// and a hidden `.attach` as the same extra row, while the OS still knows which live instance
+/// parented which child.
 fn admit_debug_child_processes(
-    admitted: &mut BTreeSet<u32>,
+    admitted: &mut BTreeMap<u32, u64>,
     current: &[u32],
     inventory: &[crate::target::HostProcess],
 ) -> bool {
-    let parents: HashMap<u32, u32> = inventory
+    let processes: HashMap<u32, &crate::target::HostProcess> = inventory
         .iter()
-        .map(|process| (process.pid, process.parent_pid))
+        .map(|process| (process.pid, process))
         .collect();
-
+    let mut proven = admitted.clone();
     for &pid in current {
-        if admitted.contains(&pid) {
-            continue;
-        }
+        let mut path = Vec::new();
         let mut ancestor = pid;
         let mut visited = BTreeSet::new();
-        let mut descendant = false;
-        while let Some(&parent) = parents.get(&ancestor) {
-            if admitted.contains(&parent) {
-                descendant = true;
+        loop {
+            let Some(process) = processes.get(&ancestor) else {
+                return false;
+            };
+            let Some(creation_time) = process.creation_time else {
+                return false;
+            };
+            if let Some(&expected) = proven.get(&ancestor) {
+                if creation_time != expected {
+                    return false;
+                }
                 break;
             }
-            if parent == 0 || !visited.insert(parent) {
-                break;
+            if !visited.insert(ancestor) || process.parent_pid == 0 {
+                return false;
             }
-            ancestor = parent;
+            path.push((ancestor, creation_time));
+            ancestor = process.parent_pid;
         }
-        if !descendant {
-            return false;
+        // Walk parent-to-child. Every edge came from the same ToolHelp snapshot, and creation
+        // times make a stale parent PID distinguishable from a newer process that reused it.
+        for (descendant, creation_time) in path.into_iter().rev() {
+            let parent = processes[&descendant].parent_pid;
+            let Some(&parent_creation_time) = proven.get(&parent) else {
+                return false;
+            };
+            if parent_creation_time > creation_time {
+                return false;
+            }
+            proven.insert(descendant, creation_time);
         }
     }
-    admitted.extend(current.iter().copied());
+    *admitted = proven;
     true
 }
 
@@ -3002,9 +3020,10 @@ static OPENED_AS: OnceLock<TargetFingerprint> = OnceLock::new();
 /// set transitions belong to the session rather than replace it.
 static DEBUG_CHILDREN: OnceLock<bool> = OnceLock::new();
 
-/// Every PID proved to belong to an explicitly child-debugging launch, retained after exit so a
-/// grandchild remains attributable when its immediate parent has left the current DbgEng set.
-static DEBUG_CHILD_LINEAGE: OnceLock<Mutex<BTreeSet<u32>>> = OnceLock::new();
+/// Every process instance proved to belong to an explicitly child-debugging launch. Exited rows
+/// remain attributable, but a new descendant is admitted only through ancestors still present in
+/// the same host snapshot, where PID plus creation time can prove each link.
+static DEBUG_CHILD_LINEAGE: OnceLock<Mutex<BTreeMap<u32, u64>>> = OnceLock::new();
 
 /// What this worker saw when it first noticed its target replaced, once it has.
 ///
@@ -3202,9 +3221,6 @@ fn expected_debug_child_change(opened_as: &TargetFingerprint, now: &TargetFinger
         return false;
     };
     let mut admitted = lineage.lock().unwrap_or_else(|poison| poison.into_inner());
-    if current.iter().all(|pid| admitted.contains(pid)) {
-        return true;
-    }
     let Ok(inventory) = crate::target::running_processes() else {
         return false;
     };
@@ -3490,9 +3506,20 @@ fn watch_the_target(e: &DebugEngine, id: u64, watch: Watch) {
             if DEBUG_CHILDREN.get() == Some(&true)
                 && let Some(processes) = fingerprint.processes.as_deref()
             {
-                let _ = DEBUG_CHILD_LINEAGE.set(Mutex::new(
-                    processes.iter().copied().collect::<BTreeSet<_>>(),
-                ));
+                let inventory = crate::target::running_processes().unwrap_or_default();
+                let by_pid: HashMap<u32, u64> = inventory
+                    .into_iter()
+                    .filter_map(|process| {
+                        process
+                            .creation_time
+                            .map(|creation_time| (process.pid, creation_time))
+                    })
+                    .collect();
+                let lineage = processes
+                    .iter()
+                    .filter_map(|pid| by_pid.get(pid).map(|creation_time| (*pid, *creation_time)))
+                    .collect::<BTreeMap<_, _>>();
+                let _ = DEBUG_CHILD_LINEAGE.set(Mutex::new(lineage));
             }
             let _ = OPENED_AS.set(fingerprint);
         }
@@ -3801,11 +3828,33 @@ fn execute(
             )
         }
 
-        EngineOp::AttachProcess { pid, expected_name } => open(
+        EngineOp::AttachProcess {
+            pid,
+            expected_name,
+            expected_creation_time,
+        } => open(
             e,
             id,
             |commit| {
                 if let Some(expected) = expected_name.as_deref() {
+                    let expected_creation_time = expected_creation_time.ok_or_else(|| {
+                        "a name-based attach arrived without its process-instance identity; no \
+                         attach was attempted"
+                            .to_string()
+                    })?;
+                    // This handle binds the supervisor's selected instance to this attach. It is
+                    // intentionally kept through `wait`: while it exists, Windows cannot recycle
+                    // the process object or its PID under DbgEng.
+                    let _selected = crate::target::ProcessInstance::hold(
+                        pid,
+                        expected_creation_time,
+                    )
+                    .map_err(|why| {
+                        format!(
+                            "process {pid} is no longer the executable instance selected by \
+                             name ({why}); no attach was attempted"
+                        )
+                    })?;
                     let observed = e
                         .running_processes()
                         .map_err(es)?
@@ -3814,7 +3863,7 @@ fn execute(
                         .and_then(|process| process.executable);
                     if !observed
                         .as_deref()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+                        .is_some_and(|name| strings_equal_ignoring_case(name, expected))
                     {
                         return Err(match observed {
                             Some(name) => format!(
@@ -3827,10 +3876,13 @@ fn execute(
                             ),
                         });
                     }
+                    // Attached once `_begin` returns; the break-in wait follows the commit, so a
+                    // wait that fails cannot read as "never attached" and get retried into a
+                    // second attach on the same PID.
+                    let pending = e.attach_process_begin(pid).map_err(es)?;
+                    commit();
+                    return pending.wait().map_err(es);
                 }
-                // Attached once `_begin` returns; the break-in wait follows the commit, so a
-                // wait that fails cannot read as "never attached" and get retried into a second
-                // attach on the same PID.
                 let pending = e.attach_process_begin(pid).map_err(es)?;
                 commit();
                 pending.wait().map_err(es)
@@ -20858,23 +20910,24 @@ mod tests {
 
     #[test]
     fn explicit_child_debugging_admits_only_host_observed_descendants() {
-        let process = |pid, parent_pid| crate::target::HostProcess {
+        let process = |pid, parent_pid, creation_time| crate::target::HostProcess {
             pid,
             parent_pid,
             executable: format!("p{pid}.exe"),
+            creation_time: Some(creation_time),
         };
         let inventory = vec![
-            process(10, 1),
-            process(20, 10),
-            process(30, 20),
-            process(40, 1),
+            process(10, 1, 100),
+            process(20, 10, 110),
+            process(30, 20, 120),
+            process(40, 1, 130),
         ];
-        let mut admitted = BTreeSet::from([10]);
+        let mut admitted = BTreeMap::from([(10, 100)]);
         assert!(
             super::admit_debug_child_processes(&mut admitted, &[10, 20, 30], &inventory),
             "a direct child and its descendant belong to the requested debug tree"
         );
-        assert_eq!(admitted, BTreeSet::from([10, 20, 30]));
+        assert_eq!(admitted, BTreeMap::from([(10, 100), (20, 110), (30, 120)]));
         assert!(
             super::admit_debug_child_processes(&mut admitted, &[30], &inventory),
             "parent/child exits do not replace the surviving descendant"
@@ -20887,6 +20940,18 @@ mod tests {
         assert_eq!(
             admitted, before,
             "a refused process set must not poison later lineage checks"
+        );
+
+        let reused_parent = vec![process(10, 1, 200), process(50, 10, 150)];
+        let mut fresh_launch = BTreeMap::from([(10, 200)]);
+        assert!(
+            !super::admit_debug_child_processes(&mut fresh_launch, &[10, 50], &reused_parent),
+            "an orphan whose stale parent PID was reused by this launch is not its child"
+        );
+        let reused_admitted_child = vec![process(10, 1, 100), process(20, 10, 210)];
+        assert!(
+            !super::admit_debug_child_processes(&mut admitted, &[10, 20], &reused_admitted_child),
+            "an admitted PID reused by another process is not the admitted instance"
         );
     }
 
@@ -23364,6 +23429,7 @@ mod tests {
                 EngineOp::AttachProcess {
                     pid: 4242,
                     expected_name: None,
+                    expected_creation_time: None,
                 },
                 Some(TargetOrigin::LocalProcess),
             ),
@@ -23435,6 +23501,7 @@ mod tests {
             EngineOp::AttachProcess {
                 pid: 1,
                 expected_name: None,
+                expected_creation_time: None,
             },
             EngineOp::Launch {
                 command_line: "c".into(),
