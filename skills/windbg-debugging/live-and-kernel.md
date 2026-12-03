@@ -20,9 +20,10 @@ Pick one entry point:
 - **Attach to a running process.** `attach_process { "pid": 1234 }` — breaks in. When only the
   executable name is known, use `attach_process { "name": "worker.exe" }`: matching is exact on
   the basename and case-insensitive. No match is refused; more than one match is refused without
-  attaching and returns every candidate PID, which can then be passed explicitly. This remains an
-  invasive debugger attach. Noninvasive attach is a separate stop/inspection/teardown contract
-  and is not hidden behind a boolean here.
+  attaching and returns every candidate PID, which can then be passed explicitly. A unique match
+  is bound to that process instance through the attach commit, so PID reuse cannot redirect it.
+  This remains an invasive debugger attach. Noninvasive attach is a separate
+  stop/inspection/teardown contract and is not hidden behind a boolean here.
 - **Local kernel.** `attach_kernel_local {}` — breaks in and returns `vertarget`.
 - **Remote kernel (KDNET).** `attach_kernel` — connects, breaks in, and returns `vertarget`.
   A connection string carries the target's **debug key**, and a key that arrives as a tool

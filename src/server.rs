@@ -995,6 +995,23 @@ fn folds_to_same(a: char, b: char) -> bool {
     a == b || a.to_lowercase().eq(b.to_lowercase()) || a.to_uppercase().eq(b.to_uppercase())
 }
 
+/// Exact string equality under the same Unicode simple-case comparison used by name filters.
+///
+/// Kept here as one shared predicate because name-based attach resolves in the supervisor and
+/// revalidates in a worker. Two subtly different folds across that process boundary turn a safety
+/// check into either a false refusal or an attachment to a row the supervisor did not select.
+pub(crate) fn strings_equal_ignoring_case(a: &str, b: &str) -> bool {
+    let mut a = a.chars();
+    let mut b = b.chars();
+    loop {
+        match (a.next(), b.next()) {
+            (Some(a), Some(b)) if folds_to_same(a, b) => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 /// Parses the value from WinDbg `?` (evaluate-expression) output, e.g.
 /// "Evaluate expression: 18446735277667370832 = fffff803`3e254750" — the address
 /// is the hex token after the `=`. Used to resolve a symbolic/backtick `from` (like
@@ -4907,8 +4924,8 @@ impl WindbgServer {
         &self,
         Parameters(args): Parameters<AttachProcessArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let (pid, expected_name, target) = match (args.pid, args.name) {
-            (Some(pid), None) => (pid, None, format!("pid {pid}")),
+        let (pid, expected_name, expected_creation_time, target) = match (args.pid, args.name) {
+            (Some(pid), None) => (pid, None, None, format!("pid {pid}")),
             (None, Some(name)) => {
                 let name = name.trim().to_string();
                 if name.is_empty()
@@ -4935,16 +4952,12 @@ impl WindbgServer {
                         );
                     }
                 };
-                let mut candidates: Vec<structured::ProcessCandidate> = processes
+                let mut matches: Vec<crate::target::HostProcess> = processes
                     .into_iter()
-                    .filter(|process| process.executable.eq_ignore_ascii_case(&name))
-                    .map(|process| structured::ProcessCandidate {
-                        pid: process.pid,
-                        executable: process.executable,
-                    })
+                    .filter(|process| strings_equal_ignoring_case(&process.executable, &name))
                     .collect();
-                candidates.sort_by_key(|candidate| candidate.pid);
-                match candidates.as_slice() {
+                matches.sort_by_key(|candidate| candidate.pid);
+                match matches.as_slice() {
                     [] => {
                         return open_failure(
                             ErrorCategory::InvalidArgument,
@@ -4953,12 +4966,34 @@ impl WindbgServer {
                             TargetCreated::No,
                         );
                     }
-                    [candidate] => (
-                        candidate.pid,
-                        Some(candidate.executable.clone()),
-                        format!("{} (pid {})", candidate.executable, candidate.pid),
-                    ),
+                    [candidate] => {
+                        let Some(creation_time) = candidate.creation_time else {
+                            return open_failure(
+                                ErrorCategory::Debugger,
+                                format!(
+                                    "process {} (`{}`) could not be bound to a live process \
+                                     instance; no attach was attempted",
+                                    candidate.pid, candidate.executable
+                                ),
+                                None,
+                                TargetCreated::No,
+                            );
+                        };
+                        (
+                            candidate.pid,
+                            Some(candidate.executable.clone()),
+                            Some(creation_time),
+                            format!("{} (pid {})", candidate.executable, candidate.pid),
+                        )
+                    }
                     _ => {
+                        let candidates: Vec<structured::ProcessCandidate> = matches
+                            .iter()
+                            .map(|candidate| structured::ProcessCandidate {
+                                pid: candidate.pid,
+                                executable: candidate.executable.clone(),
+                            })
+                            .collect();
                         let listed = candidates
                             .iter()
                             .map(|candidate| {
@@ -4989,7 +5024,11 @@ impl WindbgServer {
         self.opened(
             SessionKind::Process,
             target,
-            EngineOp::AttachProcess { pid, expected_name },
+            EngineOp::AttachProcess {
+                pid,
+                expected_name,
+                expected_creation_time,
+            },
         )
         .await
     }
@@ -5028,10 +5067,10 @@ impl WindbgServer {
     }
 
     /// Write a user or kernel dump from the current stopped target. Existing files are refused
-    /// unless `overwrite` is true. The result always reports the absolute final path, file
-    /// metadata, and target execution status before and after the attempt. A failed write may
-    /// still have created a partial file, so its failure branch reports what exists rather than
-    /// claiming nothing was written; a call timeout means the worker may still be writing.
+    /// unless `overwrite` is true. Completed worker attempts report the final path, available file
+    /// metadata, and target status before and after the attempt. Failed writes may leave partial
+    /// files, so errors report what exists. Validation/routing failures and timeouts may omit
+    /// evidence the worker never returned; after timeout it may still be writing.
     #[rmcp::tool(
         annotations(
             title = "Create dump",
@@ -11567,6 +11606,14 @@ mod tests {
         // `?` still matches any single character, non-ASCII included — the escape hatch for a
         // name whose case does not fold per character at all.
         assert!(matches_module_pattern("nvhda?4v", "nvhdaé4v"));
+    }
+
+    #[test]
+    fn executable_name_equality_folds_unicode_on_both_attach_sides() {
+        assert!(strings_equal_ignoring_case("Äpp.exe", "äpp.EXE"));
+        assert!(strings_equal_ignoring_case("Σervice.exe", "ςERVICE.EXE"));
+        assert!(!strings_equal_ignoring_case("äpp.exe", "app.exe"));
+        assert!(!strings_equal_ignoring_case("tool.exe", "tool.exe.bak"));
     }
 
     /// `dx` reaches command execution through the data model, so it retires the handle too
