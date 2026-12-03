@@ -2,7 +2,7 @@
   "schemaDialects": [
     "https://json-schema.org/draft/2020-12/schema"
   ],
-  "toolCount": 104,
+  "toolCount": 105,
   "tools": [
     {
       "hints": {
@@ -90,7 +90,7 @@
             "status": "ok"
           },
           {
-            "payload": "#/$defs/OpenFailure",
+            "payload": "#/$defs/AttachFailure",
             "required": [
               "status"
             ],
@@ -101,11 +101,10 @@
         "root": "object"
       },
       "params": [
-        "pid: integer/uint32"
+        "name: string|null",
+        "pid: integer|null/uint32"
       ],
-      "required": [
-        "pid"
-      ],
+      "required": [],
       "title": "Attach to process"
     },
     {
@@ -322,6 +321,46 @@
       ],
       "required": [],
       "title": "Triage a bug check"
+    },
+    {
+      "hints": {
+        "destructive": true,
+        "idempotent": false,
+        "openWorld": true,
+        "readOnly": false
+      },
+      "name": "create_dump",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/DumpCapture",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/DumpCaptureFailure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "content: ref(#/$defs/DumpContent)",
+        "overwrite: boolean|null",
+        "path: string",
+        "session_id: string|null"
+      ],
+      "required": [
+        "content",
+        "path"
+      ],
+      "title": "Create dump"
     },
     {
       "hints": {
@@ -1391,7 +1430,10 @@
         "root": "object"
       },
       "params": [
-        "command_line: string"
+        "children: enum[\"ignore\"|\"debug\"]",
+        "command_line: string",
+        "environment: object|null",
+        "working_directory: string|null"
       ],
       "required": [
         "command_line"
