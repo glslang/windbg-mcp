@@ -7523,9 +7523,8 @@ fn created_user_dumps_reopen_with_measured_memory_and_handle_coverage() {
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["handle"] == handle))
         .unwrap_or_else(|| panic!("richer dump did not return handle {handle}: {richer_handle}"));
-    assert_eq!(
-        richer_row.get("inspection_error"),
-        Some(&Value::Null),
+    assert!(
+        richer_row.get("inspection_error").is_none(),
         "richer dump did not retain requested handle data: {richer_handle}"
     );
 
