@@ -553,10 +553,14 @@ pub struct EventFilterList {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventFilterChange {
-    /// The filter after mutation. Absent only when an arbitrary exception filter was removed.
+    /// The filter after mutation, absent when removal was confirmed or readback was unavailable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filter: Option<EventFilterInfo>,
-    pub removed: bool,
+    /// `true` for a confirmed removal, `false` for a set/change (or a removal that remained), and
+    /// `null` when a removal request was accepted but its readback failed.
+    pub removed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readback_error: Option<String>,
 }
 
 /// A tool's typed answer: the payload, or why there is none.

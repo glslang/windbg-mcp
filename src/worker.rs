@@ -7966,6 +7966,21 @@ fn event_filters(e: &DebugEngine) -> Result<Output, Failed> {
     Ok(Output::typed(text, structured::EventFilterList { filters }))
 }
 
+fn event_filter_removal_state(
+    requested_removal: bool,
+    filter_present: bool,
+    readback_failed: bool,
+) -> Option<bool> {
+    if !requested_removal {
+        return Some(false);
+    }
+    match (filter_present, readback_failed) {
+        (false, false) => Some(true),
+        (true, _) => Some(false),
+        (false, true) => None,
+    }
+}
+
 fn set_event_filter(
     e: &DebugEngine,
     selector: crate::proto::EventFilterSelector,
@@ -7986,7 +8001,7 @@ fn set_event_filter(
         crate::proto::EventFilterContinuation::Handled => DbgContinuation::Handled,
         crate::proto::EventFilterContinuation::NotHandled => DbgContinuation::NotHandled,
     };
-    let (filter, removed, what) = match selector {
+    let (write, requested_removal, what) = match selector {
         crate::proto::EventFilterSelector::SpecificEvent { index } => {
             if execution == DbgExecution::Remove {
                 return Err(Failed::categorised(
@@ -7994,38 +8009,62 @@ fn set_event_filter(
                     "a specific-event filter cannot be removed",
                 ));
             }
-            let filter = e
+            let write = e
                 .set_specific_event_filter(index, execution, continuation)
                 .map_err(failed)?;
-            (
-                Some(structured::EventFilterInfo::from(&filter)),
-                false,
-                format!("event filter {index}"),
-            )
+            (write, false, format!("event filter {index}"))
         }
         crate::proto::EventFilterSelector::Exception { code } => {
-            let removed = execution == DbgExecution::Remove;
-            let filter = e
+            let requested_removal = execution == DbgExecution::Remove;
+            let write = e
                 .set_exception_filter(code, execution, continuation)
-                .map_err(failed)?
-                .as_ref()
-                .map(structured::EventFilterInfo::from);
-            (filter, removed, format!("exception filter {code:#010x}"))
+                .map_err(failed)?;
+            (
+                write,
+                requested_removal,
+                format!("exception filter {code:#010x}"),
+            )
         }
     };
-    let text = if removed {
-        format!("{what} is absent after the removal request.\n")
+    let filter = write.filter.as_ref().map(structured::EventFilterInfo::from);
+    let readback_error = write.readback_error;
+    let removed = event_filter_removal_state(
+        requested_removal,
+        filter.is_some(),
+        readback_error.is_some(),
+    );
+    let text = if requested_removal && removed == Some(true) {
+        format!("{what} is absent after the accepted removal request.\n")
+    } else if requested_removal && removed == Some(false) {
+        format!(
+            "{what} removal was accepted, but engine readback still reports the filter: {}.\n",
+            structured::renderable(readback_error.as_deref().unwrap_or("state mismatch")),
+        )
+    } else if requested_removal {
+        format!(
+            "{what} removal was accepted, but post-mutation readback failed: {}. Do not retry the \
+             mutation blindly.\n",
+            structured::renderable(readback_error.as_deref().unwrap_or("unavailable")),
+        )
     } else if let Some(filter) = &filter {
         format!(
             "{what} now has execution {:?} and continuation {:?}; engine readback confirmed it.\n",
             filter.execution, filter.continuation,
         )
     } else {
-        format!("{what} mutation returned no readback.\n")
+        format!(
+            "{what} mutation was accepted, but post-mutation readback failed: {}. Do not retry \
+             the mutation blindly.\n",
+            structured::renderable(readback_error.as_deref().unwrap_or("unavailable")),
+        )
     };
     Ok(Output::typed(
         text,
-        structured::EventFilterChange { filter, removed },
+        structured::EventFilterChange {
+            filter,
+            removed,
+            readback_error,
+        },
     ))
 }
 
@@ -24652,6 +24691,23 @@ mod tests {
         assert!(!running.release(7), "no interrupt was ever raised for it");
         running.claim(8);
         assert_eq!(running.sealed(8), None, "the next job starts interruptible");
+    }
+
+    #[test]
+    fn an_accepted_filter_removal_keeps_readback_uncertainty_distinct() {
+        assert_eq!(
+            super::event_filter_removal_state(false, false, true),
+            Some(false)
+        );
+        assert_eq!(
+            super::event_filter_removal_state(true, false, false),
+            Some(true)
+        );
+        assert_eq!(
+            super::event_filter_removal_state(true, true, true),
+            Some(false)
+        );
+        assert_eq!(super::event_filter_removal_state(true, false, true), None);
     }
 
     #[test]

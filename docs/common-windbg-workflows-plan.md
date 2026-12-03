@@ -6,13 +6,14 @@ tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
 Implementation status, 2026-12-03: **W5 v1 is complete.** dbgscope revision
-`41af33a62107274294cbc1b10482a9088afeaba8` provides typed memory/register writes and typed event
-filter inspection/mutation, including a successful mutation report when register readback itself
-fails. This repository pins that exact revision. The five ordinary tools add compare-before-write,
-bounded verification, architecture-safe full-register selection, confirmed breakpoint state and
-separate read-only/mutating filter operations. The debugger tier passes against native
-ARM64/ARM64EC and emulated x64 sacrificial processes, restores every changed value and filter, and
-releases the session explicitly. The measured surface came from the Windows executable reporting
+`2706ae33d9195ff1cd7fa3df5114677f3a3fca8e` provides typed memory/register writes and typed event
+filter inspection/mutation, including a successful mutation report when register or filter
+readback itself fails. This repository pins that exact revision. The five ordinary tools add
+compare-before-write, bounded verification, architecture-safe full-register selection, confirmed
+breakpoint state and separate read-only/mutating filter operations. The debugger tier passes
+against native ARM64/ARM64EC and emulated x64 sacrificial processes, restores every changed value
+and filter, and releases the session explicitly. The measured surface came from the Windows
+executable reporting
 `initialize.serverInfo.version` as `0.24.0+g5764fa6a`.
 
 W4 v1 remains complete. dbgscope revision
