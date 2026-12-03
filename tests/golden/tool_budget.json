@@ -623,12 +623,12 @@
     },
     {
       "annotations": 115,
-      "description": 288,
+      "description": 426,
       "inputSchema": 881,
-      "modelVisible": 1226,
+      "modelVisible": 1364,
       "name": "set_event_filter",
-      "outputSchema": 3175,
-      "wire": 4547
+      "outputSchema": 3228,
+      "wire": 4738
     },
     {
       "annotations": 116,
@@ -939,14 +939,14 @@
   ],
   "totals": {
     "annotations": 11670,
-    "description": 57106,
+    "description": 57244,
     "inputSchema": 108981,
     "instructions": 2022,
-    "modelVisible": 171694,
-    "outputSchema": 332758,
-    "payload": 519237,
+    "modelVisible": 171832,
+    "outputSchema": 332811,
+    "payload": 519428,
     "tools": 104,
-    "wire": 519122,
+    "wire": 519313,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
