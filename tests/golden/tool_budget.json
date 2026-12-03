@@ -20,12 +20,12 @@
     },
     {
       "annotations": 117,
-      "description": 288,
-      "inputSchema": 233,
-      "modelVisible": 576,
+      "description": 497,
+      "inputSchema": 511,
+      "modelVisible": 1063,
       "name": "attach_process",
-      "outputSchema": 4742,
-      "wire": 5466
+      "outputSchema": 4990,
+      "wire": 6201
     },
     {
       "annotations": 68,
@@ -80,6 +80,15 @@
       "name": "crash_triage",
       "outputSchema": 3228,
       "wire": 6300
+    },
+    {
+      "annotations": 111,
+      "description": 437,
+      "inputSchema": 2198,
+      "modelVisible": 2687,
+      "name": "create_dump",
+      "outputSchema": 3887,
+      "wire": 6716
     },
     {
       "annotations": 69,
@@ -381,11 +390,11 @@
     {
       "annotations": 129,
       "description": 310,
-      "inputSchema": 258,
-      "modelVisible": 615,
+      "inputSchema": 994,
+      "modelVisible": 1351,
       "name": "launch",
       "outputSchema": 4742,
-      "wire": 5517
+      "wire": 6253
     },
     {
       "annotations": 78,
@@ -938,15 +947,15 @@
     }
   ],
   "totals": {
-    "annotations": 11670,
-    "description": 57244,
-    "inputSchema": 108981,
+    "annotations": 11781,
+    "description": 57890,
+    "inputSchema": 112193,
     "instructions": 2022,
-    "modelVisible": 171832,
-    "outputSchema": 332811,
-    "payload": 519428,
-    "tools": 104,
-    "wire": 519313,
+    "modelVisible": 175742,
+    "outputSchema": 336946,
+    "payload": 527616,
+    "tools": 105,
+    "wire": 527500,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
