@@ -382,23 +382,34 @@ fn open_failure(
     session_id: Option<String>,
     target: TargetCreated,
 ) -> Result<CallToolResult, ErrorData> {
-    open_failure_with_candidates(category, message, session_id, target, Vec::new())
-}
-
-/// [`open_failure`] with the exact process matches that made a name-based attach ambiguous.
-fn open_failure_with_candidates(
-    category: ErrorCategory,
-    message: String,
-    session_id: Option<String>,
-    target: TargetCreated,
-    candidates: Vec<structured::ProcessCandidate>,
-) -> Result<CallToolResult, ErrorData> {
     let structured = structured::OpenOutcome::Error(structured::OpenFailure {
         error: structured::FailureDetail {
             category,
             message: message.clone(),
             engine_output: None,
             session_id,
+        },
+        target,
+    });
+    Ok(with_structured(
+        CallToolResult::error(vec![ContentBlock::text(message)]),
+        payload(structured),
+    ))
+}
+
+/// An attach refusal with the exact process matches that made its name ambiguous.
+fn attach_failure(
+    category: ErrorCategory,
+    message: String,
+    target: TargetCreated,
+    candidates: Vec<structured::ProcessCandidate>,
+) -> Result<CallToolResult, ErrorData> {
+    let structured = structured::AttachOutcome::Error(structured::AttachFailure {
+        error: structured::FailureDetail {
+            category,
+            message: message.clone(),
+            engine_output: None,
+            session_id: None,
         },
         target,
         candidates,
@@ -4890,7 +4901,7 @@ impl WindbgServer {
             idempotent_hint = false,
             open_world_hint = true
         ),
-        output_schema = constraints_of::<structured::OpenOutcome>()
+        output_schema = constraints_of::<structured::AttachOutcome>()
     )]
     async fn attach_process(
         &self,
@@ -4955,12 +4966,11 @@ impl WindbgServer {
                             })
                             .collect::<Vec<_>>()
                             .join(", ");
-                        return open_failure_with_candidates(
+                        return attach_failure(
                             ErrorCategory::InvalidArgument,
                             format!(
                                 "`{name}` is ambiguous; pass one of these PIDs explicitly: {listed}"
                             ),
-                            None,
                             TargetCreated::No,
                             candidates,
                         );

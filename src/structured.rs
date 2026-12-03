@@ -834,6 +834,16 @@ pub enum OpenOutcome {
     Error(OpenFailure),
 }
 
+/// `attach_process` uses the ordinary opened-session shape and adds candidate PIDs only to an
+/// ambiguous name refusal. Keeping that one field out of [`OpenFailure`] avoids inlining it into
+/// every unrelated opener's output schema.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AttachOutcome {
+    Ok(OpenedSession),
+    Error(AttachFailure),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenedSession {
     /// The handle to pass as `session_id` on later calls. Previously recoverable only by
@@ -1042,7 +1052,13 @@ pub struct OpenFailure {
     /// again is a recovery or a second attach: getting it wrong means two processes, or two
     /// dials at one KD link.
     pub target: TargetCreated,
-    /// Candidate processes when a name-based attach was ambiguous. Empty for every other open.
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AttachFailure {
+    pub error: FailureDetail,
+    pub target: TargetCreated,
+    /// Exact executable-name matches when the supervisor could not choose one PID safely.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ProcessCandidate>,
 }
