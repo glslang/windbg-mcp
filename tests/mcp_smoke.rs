@@ -7282,7 +7282,7 @@ fn launch_child_policy_is_separate_from_the_primary_process() {
         TARGET_STEP,
     );
     assert!(
-        processes["total"].as_u64().is_some_and(|total| total >= 1) && image_is_running(&name),
+        processes["total"].as_u64().is_some_and(|total| total >= 2),
         "the debug-children session did not retain its child: {processes}"
     );
     server.tool_data(
