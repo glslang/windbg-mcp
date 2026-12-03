@@ -1,7 +1,7 @@
 //! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 171,694 bytes — roughly 43k tokens (measured 2026-12-02; every figure here moves with any edit
+//! 171,694 bytes — roughly 43k tokens (measured 2026-12-03; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one
@@ -38,7 +38,7 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-02** and move with any edit to a description — the
+//! Those bytes are a measurement of **2026-12-03** and move with any edit to a description — the
 //! whole surface they are shares of is 104 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!

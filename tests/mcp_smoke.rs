@@ -3114,10 +3114,10 @@ const MODEL_VISIBLE_CEILING: usize = 176_000;
 /// closure; no shared type was added to an existing tool, so no existing row moves. The new
 /// ceiling leaves 10,125 B (2.0%).
 ///
-/// **505,000 -> 530,000 for W5 verified state mutation** (2026-12-02). The five new rows and
-/// their array commas move the payload 494,875 -> 519,195 B. Each mutation result keeps its own
+/// **505,000 -> 530,000 for W5 verified state mutation** (2026-12-03). The five new rows and
+/// their array commas move the payload 494,875 -> 519,237 B. Each mutation result keeps its own
 /// before/requested/observed or policy-readback evidence; no existing output closure grew. The
-/// new ceiling leaves 10,805 B (2.1%).
+/// new ceiling leaves 10,763 B (2.0%).
 const WIRE_CEILING: usize = 530_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296

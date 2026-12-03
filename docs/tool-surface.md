@@ -8,7 +8,8 @@ how much of that surface a run serves, and four behaviours the table has no room
 The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
 serves all 104 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
-figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-02, rather than
+figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-03 by the executable
+reporting `initialize.serverInfo.version` as `0.24.0+g5764fa6a`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
