@@ -7213,6 +7213,96 @@ fn launch_sets_a_direct_working_directory_and_complete_environment() {
     ran("the W6 launch options tier");
 }
 
+fn image_is_running(name: &str) -> bool {
+    let output = Command::new(r"C:\Windows\System32\tasklist.exe")
+        .args(["/fi", &format!("imagename eq {name}"), "/fo", "csv", "/nh"])
+        .output()
+        .expect("query the process image fixture");
+    output.status.success()
+        && String::from_utf8_lossy(&output.stdout)
+            .to_ascii_lowercase()
+            .contains(&name.to_ascii_lowercase())
+}
+
+#[test]
+fn launch_child_policy_is_separate_from_the_primary_process() {
+    if !launch_tier() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "windbg-mcp-w6-children-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&root).expect("create W6 child-policy fixture directory");
+    let child = root.join(format!("w6-child-{}.exe", std::process::id()));
+    std::fs::copy(r"C:\Windows\System32\ping.exe", &child)
+        .expect("copy the child-policy fixture executable");
+    let name = child.file_name().unwrap().to_string_lossy().into_owned();
+    let command_line = format!(
+        r#""C:\Windows\System32\cmd.exe" /d /c "start "" /b "{}" -n 3000 127.0.0.1 > nul""#,
+        child.display()
+    );
+    let mut server = Server::started();
+
+    let ignored = server.open_session(
+        "launch",
+        json!({ "command_line": &command_line, "children": "ignore" }),
+        TARGET_STEP,
+    );
+    let ignored_stop = server.tool_data("go", json!({ "session_id": ignored }), TARGET_STEP);
+    assert_eq!(ignored_stop["target_gone"], true, "{ignored_stop}");
+    let child_deadline = Instant::now() + Duration::from_secs(5);
+    while !image_is_running(&name) && Instant::now() < child_deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        image_is_running(&name),
+        "the ignored-child fixture never started"
+    );
+    let killed = Command::new(r"C:\Windows\System32\taskkill.exe")
+        .args(["/f", "/im", &name])
+        .output()
+        .expect("stop the ignored child fixture");
+    assert!(killed.status.success(), "could not stop ignored child");
+
+    let debugged = server.open_session(
+        "launch",
+        json!({ "command_line": &command_line, "children": "debug" }),
+        TARGET_STEP,
+    );
+    let debugged_stop = server.tool_data("go", json!({ "session_id": &debugged }), TARGET_STEP);
+    assert_ne!(
+        debugged_stop["target_gone"], true,
+        "the debug-children session ended with its primary process: {debugged_stop}"
+    );
+    let processes = server.tool_data(
+        "processes",
+        json!({ "session_id": &debugged, "limit": 32 }),
+        TARGET_STEP,
+    );
+    assert!(
+        processes["total"].as_u64().is_some_and(|total| total >= 1) && image_is_running(&name),
+        "the debug-children session did not retain its child: {processes}"
+    );
+    server.tool_data(
+        "end_session",
+        json!({ "session_id": debugged }),
+        TARGET_STEP,
+    );
+    let ended_deadline = Instant::now() + Duration::from_secs(5);
+    while image_is_running(&name) && Instant::now() < ended_deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !image_is_running(&name),
+        "ending the debug-children session left its child running"
+    );
+    let _ = std::fs::remove_file(child);
+    let _ = std::fs::remove_dir(root);
+    ran("the W6 child-policy tier");
+}
+
 #[test]
 fn created_user_dumps_reopen_with_measured_memory_and_handle_coverage() {
     if !launch_tier() {
