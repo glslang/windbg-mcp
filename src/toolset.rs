@@ -1,7 +1,7 @@
 //! Which tools a run advertises.
 //!
 //! The tool surface is paid **once per conversation, before anything is debugged**, and it is
-//! 171,694 bytes — roughly 43k tokens (measured 2026-12-03; every figure here moves with any edit
+//! 171,832 bytes — roughly 43k tokens (measured 2026-12-03; every figure here moves with any edit
 //! to a description, so re-derive rather than cite). Seven tenths of that is prose, and the prose is what tells
 //! a model how to drive the tools, so there is no strip here the way there was in
 //! [`crate::schema`]: `FOLLOWUPS.md` item 24 measured it and the only honest lever left is the one
@@ -27,7 +27,7 @@
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         10   14,380  opening a target, ending it, and watching this server
-//!   exec            14   22,706  breakpoints, state mutation and execution control
+//!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
 //!   ttd              9    7,090  recording, indexing and querying a Time Travel trace

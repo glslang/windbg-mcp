@@ -9,7 +9,7 @@ The default serves every ordinary group and omits the `securekernel` extra. Expl
 serves all 104 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-03 by the executable
-reporting `initialize.serverInfo.version` as `0.24.0+g5764fa6a`, rather than
+reporting `initialize.serverInfo.version` as `0.24.0+g3e9a3b19`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -26,9 +26,9 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 81 | 135,722 B |
-| `all` | 104 | 171,694 B |
-| `session,inspect,exec,crash` | 48 | 81,520 B |
+| *(absent)* — ordinary groups | 81 | 135,860 B |
+| `all` | 104 | 171,832 B |
+| `session,inspect,exec,crash` | 48 | 81,658 B |
 | `session,inspect,crash` | 34 | 58,661 B |
 | `crash` | 13 | 20,687 B |
 

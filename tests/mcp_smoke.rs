@@ -2884,9 +2884,9 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 ///
 /// **167,000 -> 176,000 for W5 verified state mutation** (2026-12-02). `write_memory`,
 /// `write_register`, `set_breakpoint_enabled`, `event_filters` and `set_event_filter` move the
-/// measured surface 163,500 -> 171,694 B across 99 -> 104 tools. The 8,194 B buy guarded writes
+/// measured surface 163,500 -> 171,832 B across 99 -> 104 tools. The 8,332 B buy guarded writes
 /// with explicit readback, breakpoint state confirmation, and separate read-only/mutating event
-/// filter contracts. The new ceiling leaves 4,306 B (2.5%).
+/// filter contracts. The new ceiling leaves 4,168 B (2.4%).
 const MODEL_VISIBLE_CEILING: usize = 176_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3115,9 +3115,9 @@ const MODEL_VISIBLE_CEILING: usize = 176_000;
 /// ceiling leaves 10,125 B (2.0%).
 ///
 /// **505,000 -> 530,000 for W5 verified state mutation** (2026-12-03). The five new rows and
-/// their array commas move the payload 494,875 -> 519,237 B. Each mutation result keeps its own
+/// their array commas move the payload 494,875 -> 519,428 B. Each mutation result keeps its own
 /// before/requested/observed or policy-readback evidence; no existing output closure grew. The
-/// new ceiling leaves 10,763 B (2.0%).
+/// new ceiling leaves 10,572 B (2.0%).
 const WIRE_CEILING: usize = 530_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296

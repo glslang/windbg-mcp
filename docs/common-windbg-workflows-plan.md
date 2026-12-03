@@ -14,7 +14,7 @@ breakpoint state and separate read-only/mutating filter operations. The debugger
 against native ARM64/ARM64EC and emulated x64 sacrificial processes, restores every changed value
 and filter, and releases the session explicitly. The measured surface came from the Windows
 executable reporting
-`initialize.serverInfo.version` as `0.24.0+g5764fa6a`.
+`initialize.serverInfo.version` as `0.24.0+g3e9a3b19`.
 
 W4 v1 remains complete. dbgscope revision
 `53c3065522bc661bb7eeca5be1abb7e19ff46ae9` adds typed virtual-region and

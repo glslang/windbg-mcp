@@ -344,26 +344,26 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-03** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+g5764fa6a`; they move with any edit to a description. The `securekernel` row is an extra
+   `0.24.0+g3e9a3b19`; they move with any edit to a description. The `securekernel` row is an extra
    group: the absent spec omits it, while `all` includes it.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
    | `allocator` | 12 | 19,807 | 11.5% |
    | `ioctl` | 11 | 16,088 | 9.4% |
-   | `securekernel` | 23 | 35,972 | 21.0% |
-   | `exec` | 14 | 22,706 | 13.2% |
+   | `securekernel` | 23 | 35,972 | 20.9% |
+   | `exec` | 14 | 22,844 | 13.3% |
    | `session` | 10 | 14,380 | 8.4% |
-   | `inspect` | 21 | 37,882 | 22.1% |
+   | `inspect` | 21 | 37,882 | 22.0% |
    | `batch` | 1 | 10,296 | 6.0% |
-   | `crash` | 3 | 7,473 | 4.4% |
+   | `crash` | 3 | 7,473 | 4.3% |
    | `ttd` | 9 | 7,090 | 4.1% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 81 | 135,722 |
-   | `all` | 104 | 171,694 |
-   | `session,inspect,exec,crash` | 48 | 81,520 |
+   | *(absent)* | 81 | 135,860 |
+   | `all` | 104 | 171,832 |
+   | `session,inspect,exec,crash` | 48 | 81,658 |
    | `session,inspect,crash` | 34 | 58,661 |
    | `crash` | 13 | 20,687 |
 
@@ -477,13 +477,13 @@ None of these is a bug. They are recorded because they were invisible, and
    executable reporting `initialize.serverInfo.version` as `0.24.0+gcf8fa07f`.
 
    W5 adds `write_memory`, `write_register`, `set_breakpoint_enabled`, `event_filters` and
-   `set_event_filter`, moving the complete surface to **104 tools and 171,694 B**. Their 8,194 B
+   `set_event_filter`, moving the complete surface to **104 tools and 171,832 B**. Their 8,332 B
    model-visible contracts buy compare-before-write, explicit before/requested/observed evidence,
    architecture-safe full-register names, confirmed breakpoint state, and separate read-only and
-   mutating filter operations. The wire payload moves **494,875 -> 519,237 B**; each result owns
+   mutating filter operations. The wire payload moves **494,875 -> 519,428 B**; each result owns
    its verification/readback closure, and no existing output closure grows. The ceilings
-   deliberately move to **176,000 B** and **530,000 B**, leaving 4,306 B (2.5%) and 10,763 B
-   (2.0%). These W5 measurements came from the same `0.24.0+g5764fa6a` executable named above.
+   deliberately move to **176,000 B** and **530,000 B**, leaving 4,168 B (2.4%) and 10,572 B
+   (2.0%). These W5 measurements came from the same `0.24.0+g3e9a3b19` executable named above.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
