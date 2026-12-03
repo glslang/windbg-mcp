@@ -5,6 +5,7 @@
 //! Most tools are thin wrappers over `execute_command` (the universal DbgEng escape hatch,
 //! returning full text); session-management tools drive the typed `dbgscope` openers.
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -381,6 +382,17 @@ fn open_failure(
     session_id: Option<String>,
     target: TargetCreated,
 ) -> Result<CallToolResult, ErrorData> {
+    open_failure_with_candidates(category, message, session_id, target, Vec::new())
+}
+
+/// [`open_failure`] with the exact process matches that made a name-based attach ambiguous.
+fn open_failure_with_candidates(
+    category: ErrorCategory,
+    message: String,
+    session_id: Option<String>,
+    target: TargetCreated,
+    candidates: Vec<structured::ProcessCandidate>,
+) -> Result<CallToolResult, ErrorData> {
     let structured = structured::OpenOutcome::Error(structured::OpenFailure {
         error: structured::FailureDetail {
             category,
@@ -389,6 +401,7 @@ fn open_failure(
             session_id,
         },
         target,
+        candidates,
     });
     Ok(with_structured(
         CallToolResult::error(vec![ContentBlock::text(message)]),
@@ -493,6 +506,53 @@ fn engine_result_for(
         )),
         Err(e) => engine_failure(&e, session_id.map(str::to_string)),
     }
+}
+
+/// Renders `create_dump`, whose failure still carries file and target-state evidence.
+fn dump_result_for(
+    session_id: Option<&str>,
+    r: Result<Output, EngineError>,
+) -> Result<CallToolResult, ErrorData> {
+    let out = match r {
+        Ok(out) => out,
+        Err(error) => return engine_failure(&error, session_id.map(str::to_string)),
+    };
+    let Some(data) = out.data else {
+        return typed_error(
+            ErrorCategory::Debugger,
+            format!(
+                "the dump worker returned no structured capture result\n\n{}",
+                out.text
+            ),
+            session_id.map(str::to_string),
+        );
+    };
+    let mut outcome: structured::DumpOutcome = match serde_json::from_value(data) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return typed_error(
+                ErrorCategory::Debugger,
+                format!(
+                    "the dump worker returned an invalid structured capture result: {error}\n\n{}",
+                    out.text
+                ),
+                session_id.map(str::to_string),
+            );
+        }
+    };
+    let failed = match &mut outcome {
+        structured::DumpOutcome::Ok(_) => false,
+        structured::DumpOutcome::Error(failure) => {
+            failure.error.session_id = session_id.map(str::to_string);
+            true
+        }
+    };
+    let result = if failed {
+        CallToolResult::error(vec![ContentBlock::text(out.text)])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(out.text)])
+    };
+    Ok(with_structured(result, payload(outcome)))
 }
 
 /// Renders a `debug_batch` outcome, where "did the tool fail?" and "did the engine call fail?" are
@@ -1307,16 +1367,56 @@ pub struct ConnectionArgs {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PidArgs {
-    /// Process ID to attach to.
-    pub pid: u32,
+pub struct AttachProcessArgs {
+    /// Process ID to attach to. Pass exactly one of `pid` or `name`.
+    #[serde(default)]
+    pub pid: Option<u32>,
+    /// Exact executable basename, matched case-insensitively (for example `notepad.exe`). Pass
+    /// exactly one of `pid` or `name`. An ambiguous name is refused with candidate PIDs.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CommandLineArgs {
+pub struct LaunchArgs {
     /// Full command line of the program to launch under the debugger.
     pub command_line: String,
+    /// Initial directory for the new process. Omit to inherit the server's directory.
+    #[serde(default)]
+    pub working_directory: Option<String>,
+    /// Complete replacement environment for the new process. Omit to inherit the server's
+    /// environment; supplying a map replaces it rather than overlaying it, and `{}` creates an
+    /// empty environment. Names and values are passed directly, without shell interpolation.
+    #[serde(default)]
+    pub environment: Option<BTreeMap<String, String>>,
+    /// Whether child processes join this debugging session. Defaults to `ignore`.
+    #[serde(default)]
+    pub children: LaunchChildren,
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchChildren {
+    #[default]
+    Ignore,
+    Debug,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateDumpArgs {
+    /// Windows host path to write. Relative paths are resolved in the engine worker and the
+    /// absolute final path is returned.
+    pub path: String,
+    /// User or kernel dump content. The selected family must match the current target.
+    pub content: structured::DumpContent,
+    /// Permit replacement of an existing path. Defaults to false and is enforced by DbgEng.
+    #[serde(default)]
+    pub overwrite: Option<bool>,
+    /// Which stopped session to capture. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -4776,7 +4876,9 @@ impl WindbgServer {
         structured_result(text, decoded)
     }
 
-    /// Attach to an existing user-mode process by PID and break in.
+    /// Attach to an existing user-mode process by PID or exact executable basename and break in.
+    /// Pass exactly one of `pid` or `name`. Name matching is case-insensitive; when more than one
+    /// process has that basename, no attach is attempted and the candidate PIDs are returned.
     /// Opens a new session in its own engine process — sessions already open are left alone —
     /// and returns a `session_id` that routes later calls to it. End it with `end_session`, which
     /// detaches and leaves the process running.
@@ -4792,12 +4894,92 @@ impl WindbgServer {
     )]
     async fn attach_process(
         &self,
-        Parameters(args): Parameters<PidArgs>,
+        Parameters(args): Parameters<AttachProcessArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        let (pid, expected_name, target) = match (args.pid, args.name) {
+            (Some(pid), None) => (pid, None, format!("pid {pid}")),
+            (None, Some(name)) => {
+                let name = name.trim().to_string();
+                if name.is_empty()
+                    || name.contains('\0')
+                    || name.contains('\\')
+                    || name.contains('/')
+                {
+                    return open_failure(
+                        ErrorCategory::InvalidArgument,
+                        "`name` must be an executable basename such as `notepad.exe`, with no path"
+                            .to_string(),
+                        None,
+                        TargetCreated::No,
+                    );
+                }
+                let processes = match crate::target::running_processes() {
+                    Ok(processes) => processes,
+                    Err(error) => {
+                        return open_failure(
+                            ErrorCategory::Debugger,
+                            format!("could not enumerate host processes before attaching: {error}"),
+                            None,
+                            TargetCreated::No,
+                        );
+                    }
+                };
+                let mut candidates: Vec<structured::ProcessCandidate> = processes
+                    .into_iter()
+                    .filter(|process| process.executable.eq_ignore_ascii_case(&name))
+                    .map(|process| structured::ProcessCandidate {
+                        pid: process.pid,
+                        executable: process.executable,
+                    })
+                    .collect();
+                candidates.sort_by_key(|candidate| candidate.pid);
+                match candidates.as_slice() {
+                    [] => {
+                        return open_failure(
+                            ErrorCategory::InvalidArgument,
+                            format!("no running process has the executable basename `{name}`"),
+                            None,
+                            TargetCreated::No,
+                        );
+                    }
+                    [candidate] => (
+                        candidate.pid,
+                        Some(candidate.executable.clone()),
+                        format!("{} (pid {})", candidate.executable, candidate.pid),
+                    ),
+                    _ => {
+                        let listed = candidates
+                            .iter()
+                            .map(|candidate| {
+                                format!("{} (pid {})", candidate.executable, candidate.pid)
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        return open_failure_with_candidates(
+                            ErrorCategory::InvalidArgument,
+                            format!(
+                                "`{name}` is ambiguous; pass one of these PIDs explicitly: {listed}"
+                            ),
+                            None,
+                            TargetCreated::No,
+                            candidates,
+                        );
+                    }
+                }
+            }
+            (Some(_), Some(_)) | (None, None) => {
+                return open_failure(
+                    ErrorCategory::InvalidArgument,
+                    "pass exactly one of `pid` or `name`".to_string(),
+                    None,
+                    TargetCreated::No,
+                );
+            }
+        };
         self.opened(
             SessionKind::Process,
-            format!("pid {}", args.pid),
-            EngineOp::AttachProcess { pid: args.pid },
+            target,
+            EngineOp::AttachProcess { pid, expected_name },
         )
         .await
     }
@@ -4818,16 +5000,60 @@ impl WindbgServer {
     )]
     async fn launch(
         &self,
-        Parameters(args): Parameters<CommandLineArgs>,
+        Parameters(args): Parameters<LaunchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.opened(
             SessionKind::Launch,
             args.command_line.clone(),
             EngineOp::Launch {
                 command_line: args.command_line,
+                working_directory: args.working_directory,
+                environment: args
+                    .environment
+                    .map(|environment| environment.into_iter().collect()),
+                debug_children: matches!(args.children, LaunchChildren::Debug),
             },
         )
         .await
+    }
+
+    /// Write a user or kernel dump from the current stopped target. Existing files are refused
+    /// unless `overwrite` is true. The result always reports the absolute final path, file
+    /// metadata, and target execution status before and after the attempt. A failed write may
+    /// still have created a partial file, so its failure branch reports what exists rather than
+    /// claiming nothing was written; a call timeout means the worker may still be writing.
+    #[rmcp::tool(
+        annotations(
+            title = "Create dump",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<structured::DumpOutcome>()
+    )]
+    async fn create_dump(
+        &self,
+        Parameters(args): Parameters<CreateDumpArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if args.path.trim().is_empty() || args.path.contains('\0') {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`path` must be non-empty and contain no NUL".to_string(),
+                args.session_id,
+            );
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::CreateDump {
+                    path: args.path,
+                    content: args.content,
+                    overwrite: args.overwrite.unwrap_or(false),
+                },
+            )
+            .await;
+        dump_result_for(args.session_id.as_deref(), out)
     }
 
     /// Open a Hyper-V saved state (a **standard checkpoint**) and decode the Secure Kernel in the
