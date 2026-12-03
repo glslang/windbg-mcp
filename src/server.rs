@@ -7587,10 +7587,11 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
-    /// Change one debugger event filter and read it back. Non-exception events are selected by
-    /// their stable table index; exceptions are selected by code because removing a caller-added
-    /// exception renumbers the arbitrary-filter range. `remove` is valid only for an arbitrary
-    /// exception filter.
+    /// Change one debugger event filter and read it back. If the engine accepts the mutation but
+    /// readback fails, the successful result retains `readback_error` and does not invite a blind
+    /// retry. Non-exception events are selected by their stable table index; exceptions are
+    /// selected by code because removing a caller-added exception renumbers the arbitrary-filter
+    /// range. `remove` is valid only for an arbitrary exception filter.
     #[rmcp::tool(
         annotations(
             title = "Set event filter",
