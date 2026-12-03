@@ -2750,22 +2750,28 @@ struct TargetFingerprint {
     /// new pid. Those are the same commands the by-name list already refuses, so the two agree
     /// about what counts as taking a session's target away.
     ///
-    /// **A child process appearing changes the set, and that is deliberately treated as a
-    /// replacement rather than tolerated as churn** — raised the other way on
+    /// **A child process appearing changes the set, and is a replacement unless the caller
+    /// explicitly launched with `children: debug`.** The default remains strict — raised the
+    /// other way on
     /// [#389](https://github.com/glslang/windbg-mcp/pull/389) and settled by measuring, because
     /// the question is not whether the set moves but whether a caller's reads still land where
     /// they think. They do not: on dbgeng 10.0.26100.1 (ARM64, 2026-09-25, dbgscope's
     /// `examples/child_process_identity.rs`), `.childdbg 1` and a `g` stop at the child's create
     /// event with the set `[2368] -> [1000, 2368]` **and the current process `2368 -> 1000`**. The
     /// engine makes the child current, and every typed tool here reads the current process — so a
-    /// handle that went on certifying the original would be certifying something the next
-    /// `registers` cannot deliver.
+    /// handle that went on certifying only the original would be certifying something the next
+    /// `registers` cannot deliver. The explicit child-debugging policy changes that contract: the
+    /// process inventory and context identify which member a read reaches, and descendant
+    /// additions/exits are expected. [`admit_debug_child_processes`] verifies each new PID is a
+    /// host-observed descendant of an already admitted process; a hidden `.attach`, `.create` or
+    /// `.restart` therefore remains a replacement rather than being waved through as churn.
     ///
     /// That is also the line between this field and the selection, and it is not arbitrary: **the
     /// set changing is something that happened to the session, while the selection moving on
     /// `|Ns` is something a caller did** through the raw hatch, deliberately, and does not move
     /// the set. So the one the caller did not ask for is the one that retires the handle. Nothing
-    /// here enables `.childdbg`; it is reachable only through `execute`.
+    /// here admits a raw `.childdbg`; the typed launch option establishes its different contract
+    /// before the process exists, and the raw command remains strict.
     ///
     /// Left out of a kernel fingerprint deliberately, and it is the one field that had to be.
     /// On a kernel target there is no process set to read — `GetProcessIdsByIndex` is a user-mode
@@ -2847,6 +2853,47 @@ fn process_set(held: Vec<(u32, u32)>) -> Vec<u32> {
     let mut pids: Vec<u32> = held.into_iter().map(|(_id, pid)| pid).collect();
     pids.sort_unstable();
     pids
+}
+
+/// Extends one explicitly child-debugging launch's admitted process lineage.
+///
+/// Removals are expected exits. Every addition must be a descendant, through the host process
+/// snapshot, of a PID already admitted by this session. This is the distinction a process-set
+/// comparison alone cannot make: DbgEng presents a requested child and a hidden `.attach` as the
+/// same extra row, while the OS still knows which one the launched process created.
+fn admit_debug_child_processes(
+    admitted: &mut BTreeSet<u32>,
+    current: &[u32],
+    inventory: &[crate::target::HostProcess],
+) -> bool {
+    let parents: HashMap<u32, u32> = inventory
+        .iter()
+        .map(|process| (process.pid, process.parent_pid))
+        .collect();
+
+    for &pid in current {
+        if admitted.contains(&pid) {
+            continue;
+        }
+        let mut ancestor = pid;
+        let mut visited = BTreeSet::new();
+        let mut descendant = false;
+        while let Some(&parent) = parents.get(&ancestor) {
+            if admitted.contains(&parent) {
+                descendant = true;
+                break;
+            }
+            if parent == 0 || !visited.insert(parent) {
+                break;
+            }
+            ancestor = parent;
+        }
+        if !descendant {
+            return false;
+        }
+    }
+    admitted.extend(current.iter().copied());
+    true
 }
 
 /// Whether a fingerprint of this kind of target may carry a process set.
@@ -2947,6 +2994,17 @@ fn load_an_image_targets_module(e: &DebugEngine) {
 /// baseline taken over an empty engine would differ from every later reading and retire a session
 /// that had just become usable.
 static OPENED_AS: OnceLock<TargetFingerprint> = OnceLock::new();
+
+/// Whether this worker's one opener explicitly asked DbgEng to debug descendants.
+///
+/// Set before the launch begins and read only on the engine thread. A separate value from
+/// [`TARGET_ORIGIN`]: every launch has that origin, while only this policy changes which process
+/// set transitions belong to the session rather than replace it.
+static DEBUG_CHILDREN: OnceLock<bool> = OnceLock::new();
+
+/// Every PID proved to belong to an explicitly child-debugging launch, retained after exit so a
+/// grandchild remains attributable when its immediate parent has left the current DbgEng set.
+static DEBUG_CHILD_LINEAGE: OnceLock<Mutex<BTreeSet<u32>>> = OnceLock::new();
 
 /// What this worker saw when it first noticed its target replaced, once it has.
 ///
@@ -3105,7 +3163,15 @@ fn watch_for(op: &EngineOp) -> Watch {
 fn replacement_now(e: &DebugEngine) -> Option<String> {
     let opened_as = OPENED_AS.get()?;
     match engine_reading(e) {
-        Ok(Some(now)) => replacement(opened_as, &now, Some(true)),
+        Ok(Some(mut now)) => {
+            if expected_debug_child_change(opened_as, &now) {
+                // All other fields were compared before admission. Normalize only the process
+                // set so the ordinary replacement classifier still owns kind/file/connection
+                // changes and its wording.
+                now.processes.clone_from(&opened_as.processes);
+            }
+            replacement(opened_as, &now, Some(true))
+        }
         // **A target that has gone is not one that has been replaced**, and neither is an engine
         // that will not say — the second being this caller's decision rather than the other's:
         // retiring a session on a reading nobody got costs a caller their handle in the one state
@@ -3113,6 +3179,36 @@ fn replacement_now(e: &DebugEngine) -> Option<String> {
         // value ([`Held::Uncertain`]) because what it is deciding is whether to *write*.
         Ok(None) | Err(_) => None,
     }
+}
+
+/// Whether a changed process set is descendant churn the caller explicitly requested.
+///
+/// The non-process fields are checked first so a dump/kernel replacement cannot be admitted by a
+/// coincidental PID lineage. A missing host snapshot is not evidence: preserve the strict
+/// fingerprint and retire rather than certifying an unrelated process.
+fn expected_debug_child_change(opened_as: &TargetFingerprint, now: &TargetFingerprint) -> bool {
+    if DEBUG_CHILDREN.get() != Some(&true)
+        || opened_as.kind != now.kind
+        || opened_as.dumps != now.dumps
+        || opened_as.connection != now.connection
+    {
+        return false;
+    }
+    let (Some(_), Some(current), Some(lineage)) = (
+        opened_as.processes.as_deref(),
+        now.processes.as_deref(),
+        DEBUG_CHILD_LINEAGE.get(),
+    ) else {
+        return false;
+    };
+    let mut admitted = lineage.lock().unwrap_or_else(|poison| poison.into_inner());
+    if current.iter().all(|pid| admitted.contains(pid)) {
+        return true;
+    }
+    let Ok(inventory) = crate::target::running_processes() else {
+        return false;
+    };
+    admit_debug_child_processes(&mut admitted, current, &inventory)
 }
 
 /// The engine's own reading, with the two states that are **not** a fingerprint kept apart from
@@ -3390,7 +3486,15 @@ fn watch_the_target(e: &DebugEngine, id: u64, watch: Watch) {
         if matches!(e.has_target(), Ok(true)) {
             // `set` rather than an assignment because a worker is sent exactly one opener; if
             // that ever stops being true, the *first* target is the one the handles name.
-            let _ = OPENED_AS.set(TargetFingerprint::read(e));
+            let fingerprint = TargetFingerprint::read(e);
+            if DEBUG_CHILDREN.get() == Some(&true)
+                && let Some(processes) = fingerprint.processes.as_deref()
+            {
+                let _ = DEBUG_CHILD_LINEAGE.set(Mutex::new(
+                    processes.iter().copied().collect::<BTreeSet<_>>(),
+                ));
+            }
+            let _ = OPENED_AS.set(fingerprint);
         }
         return;
     }
@@ -3979,41 +4083,44 @@ fn execute(
             working_directory,
             environment,
             debug_children,
-        } => open(
-            e,
-            id,
-            |commit| {
-                // The commit point is *before* the process actually starts: CreateProcessWide is
-                // deferred into the wait. That is still the right moment — once `_begin` returns
-                // Ok the spawn is committed, so a retry from here means two processes.
-                //
-                // It is also not too early, which is the natural worry: only the *spawn* is
-                // deferred, not validation. CreateProcessWide resolves and checks the image
-                // synchronously, so the ways a launch fails with nothing created all land on
-                // this `?`, before the commit — verified against a live engine for a missing
-                // path (0x80070002), a directory (0x80070005), a non-PE file (0x800700C1) and
-                // an empty command line (0x80070057). A failure from `wait` below therefore
-                // means the process really was created, which is what makes the post-commit
-                // message ("a session exists, do not open again") true rather than a guess.
-                let pending = e
-                    .launch_process_begin_with(
-                        &command_line,
-                        &LaunchOptions {
-                            working_directory,
-                            environment,
-                            children: if debug_children {
-                                ChildProcessPolicy::Debug
-                            } else {
-                                ChildProcessPolicy::Ignore
+        } => {
+            let _ = DEBUG_CHILDREN.set(debug_children);
+            open(
+                e,
+                id,
+                |commit| {
+                    // The commit point is *before* the process actually starts: CreateProcessWide is
+                    // deferred into the wait. That is still the right moment — once `_begin` returns
+                    // Ok the spawn is committed, so a retry from here means two processes.
+                    //
+                    // It is also not too early, which is the natural worry: only the *spawn* is
+                    // deferred, not validation. CreateProcessWide resolves and checks the image
+                    // synchronously, so the ways a launch fails with nothing created all land on
+                    // this `?`, before the commit — verified against a live engine for a missing
+                    // path (0x80070002), a directory (0x80070005), a non-PE file (0x800700C1) and
+                    // an empty command line (0x80070057). A failure from `wait` below therefore
+                    // means the process really was created, which is what makes the post-commit
+                    // message ("a session exists, do not open again") true rather than a guess.
+                    let pending = e
+                        .launch_process_begin_with(
+                            &command_line,
+                            &LaunchOptions {
+                                working_directory,
+                                environment,
+                                children: if debug_children {
+                                    ChildProcessPolicy::Debug
+                                } else {
+                                    ChildProcessPolicy::Ignore
+                                },
                             },
-                        },
-                    )
-                    .map_err(es)?;
-                commit();
-                pending.wait().map_err(es)
-            },
-            || e.execute_command("r").map_err(es),
-        ),
+                        )
+                        .map_err(es)?;
+                    commit();
+                    pending.wait().map_err(es)
+                },
+                || e.execute_command("r").map_err(es),
+            )
+        }
 
         // ---- ordinary work ----
         EngineOp::CreateDump {
@@ -19993,6 +20100,8 @@ fn reachable(e: &DebugEngine, args: ReachabilityOp, deadline: Instant) -> Result
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use dbgscope::dbgeng::DebuggeeType;
     use windows_sys::Win32::System::Diagnostics::Debug::Extensions::{
         DEBUG_CLASS_KERNEL, DEBUG_CLASS_USER_WINDOWS, DEBUG_KERNEL_CONNECTION,
@@ -20745,6 +20854,40 @@ mod tests {
             Some(crate::structured::ErrorCategory::StaleSession)
         );
         assert!(refusal.message.contains("no break was raised"));
+    }
+
+    #[test]
+    fn explicit_child_debugging_admits_only_host_observed_descendants() {
+        let process = |pid, parent_pid| crate::target::HostProcess {
+            pid,
+            parent_pid,
+            executable: format!("p{pid}.exe"),
+        };
+        let inventory = vec![
+            process(10, 1),
+            process(20, 10),
+            process(30, 20),
+            process(40, 1),
+        ];
+        let mut admitted = BTreeSet::from([10]);
+        assert!(
+            super::admit_debug_child_processes(&mut admitted, &[10, 20, 30], &inventory),
+            "a direct child and its descendant belong to the requested debug tree"
+        );
+        assert_eq!(admitted, BTreeSet::from([10, 20, 30]));
+        assert!(
+            super::admit_debug_child_processes(&mut admitted, &[30], &inventory),
+            "parent/child exits do not replace the surviving descendant"
+        );
+        let before = admitted.clone();
+        assert!(
+            !super::admit_debug_child_processes(&mut admitted, &[30, 40], &inventory),
+            "an unrelated process is still a target replacement"
+        );
+        assert_eq!(
+            admitted, before,
+            "a refused process set must not poison later lineage checks"
+        );
     }
 
     /// The three replacements the fingerprint is for, and the two readings that are not one.

@@ -7294,6 +7294,15 @@ fn launch_child_policy_is_separate_from_the_primary_process() {
         processes["total"].as_u64().is_some_and(|total| total >= 2),
         "the debug-children session did not retain its child: {processes}"
     );
+    let retained = server.tool_data(
+        "processes",
+        json!({ "session_id": &debugged, "limit": 32 }),
+        TARGET_STEP,
+    );
+    assert!(
+        retained["total"].as_u64().is_some_and(|total| total >= 1),
+        "expected child creation retired the session handle: {retained}"
+    );
     server.tool_data(
         "end_session",
         json!({ "session_id": debugged }),
