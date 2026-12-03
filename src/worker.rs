@@ -5632,16 +5632,6 @@ fn write_register(
             "target is running; stop it before changing a register",
         ));
     }
-    let instruction_set = e.instruction_set();
-    if !canonical_writable_register(instruction_set, name) {
-        return Err(Failed::categorised(
-            structured::ErrorCategory::InvalidArgument,
-            format!(
-                "`{name}` is not a full writable register in the {instruction_set:?} namespace; \
-                 subregisters and aliases are refused"
-            ),
-        ));
-    }
     if selector
         .as_ref()
         .is_some_and(|context| context.frame.is_some())
@@ -5653,6 +5643,20 @@ fn write_register(
     }
     let kernel = e.is_kernel_target().map_err(failed)?;
     let guard = scoped_context(e, selector, kernel)?;
+    let instruction_set = e.instruction_set();
+    if !canonical_writable_register(instruction_set, name) {
+        let error = Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!(
+                "`{name}` is not a full writable register in the {instruction_set:?} namespace; \
+                 subregisters and aliases are refused"
+            ),
+        );
+        return Err(match guard.as_ref() {
+            Some(guard) => restore_failed_operation(e, guard, kernel, error),
+            None => error,
+        });
+    }
     let context = current_context_identity(e, kernel);
     let previous = match e.integer_register(name) {
         Ok(previous) => previous,
@@ -24708,6 +24712,36 @@ mod tests {
             Some(false)
         );
         assert_eq!(super::event_filter_removal_state(true, false, true), None);
+    }
+
+    /// A process selector can cross an effective-machine boundary inside one live session. The
+    /// allowlist therefore belongs to the selected process, and a refusal must still restore the
+    /// ambient one. This is an ordering property around real DbgEng context calls, so keep it at
+    /// the source seam rather than replacing it with a helper that cannot observe selection.
+    #[test]
+    fn register_namespace_validation_follows_context_selection_and_restores_on_refusal() {
+        let body = bodies_of(&["write_register"], 4_000);
+        let selected = body
+            .find("let guard = scoped_context")
+            .expect("write_register selects the requested context");
+        let namespace = body
+            .find("let instruction_set = e.instruction_set()")
+            .expect("write_register reads the selected process's instruction set");
+        assert!(
+            selected < namespace,
+            "the ambient process's register namespace was validated before selecting the caller's"
+        );
+        let refusal = body
+            .split_once("if !canonical_writable_register")
+            .expect("write_register validates a canonical full-register name")
+            .1
+            .split_once("let context = current_context_identity")
+            .expect("the namespace refusal precedes the register read")
+            .0;
+        assert!(
+            refusal.contains("restore_failed_operation"),
+            "a namespace refusal after selection must restore the ambient context"
+        );
     }
 
     #[test]
