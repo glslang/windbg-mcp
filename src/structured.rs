@@ -810,15 +810,28 @@ pub struct DumpCapture {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DumpCaptureFailure {
     pub error: FailureDetail,
-    pub path: String,
-    pub content: DumpContent,
-    pub overwrite: bool,
-    pub file: DumpFileState,
-    pub target: DumpTargetState,
+    /// Absolute final path once the worker resolved it. Absent when routing failed before the
+    /// worker could inspect the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Selected content once the request reached the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<DumpContent>,
+    /// Effective overwrite policy once the request reached the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+    /// Post-attempt file evidence. Absent when no completed worker result was available, including
+    /// a timeout whose write may still be running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<DumpFileState>,
+    /// Execution status around the attempt. Absent when no completed worker result was available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<DumpTargetState>,
 }
 
-/// `create_dump`'s result. Its failure branch carries evidence that the generic tool failure
-/// cannot: whether a file now exists and whether the target's execution status changed.
+/// `create_dump`'s result. A completed attempt's failure branch carries evidence that the generic
+/// tool failure cannot: whether a file now exists and whether the target's execution status
+/// changed. Those fields remain absent when routing failed or a timeout left the worker running.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum DumpOutcome {

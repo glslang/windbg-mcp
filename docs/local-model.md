@@ -291,15 +291,16 @@ spec. Re-read them rather than trusting this table, which has been stale before.
 
 | | bytes | ≈tokens |
 |---|---|---|
-| The tool surface, paid once per conversation | 94,921 (63 tools) | ~24k |
-| — the same surface as `--tools session,inspect,crash` | 33,187 (23 tools) | ~8k |
-| — as `--tools crash` | 19,943 (13 tools) | ~5k |
-| Its worst single tool (`debug_batch`) | 10,021 | ~2.5k |
+| The tool surface, paid once per conversation | 175,742 (105 tools) | ~44k |
+| — the same surface as `--tools session,inspect,crash` | 62,571 (35 tools) | ~16k |
+| — as `--tools crash` | 24,597 (14 tools) | ~6k |
+| Its worst single tool (`debug_batch`) | 10,296 | ~2.6k |
 | The largest answer this server gives (`modules`) | 53,875 | ~13k |
 | `read_memory` at its design limit | ~4 MiB of hex | ~1M |
 
-So the surface is a rounding error against a 256k window and roughly twice an 8k one. **The
-question is never the model's advertised maximum — it is what the runtime actually serves.**
+So the complete surface fits comfortably inside a 256k window, exceeds a 32k one before the
+debugging conversation starts, and is roughly five and a half times an 8k one. **The question is
+never the model's advertised maximum — it is what the runtime actually serves.**
 
 ## The context your runtime serves is not the model's maximum
 
