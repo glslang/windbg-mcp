@@ -4288,15 +4288,20 @@ fn execute(
             coordinate,
             context,
             patience_ms,
-        } => write_memory(
-            e,
-            coordinate.as_deref(),
-            &address,
-            &data,
-            expected.as_deref(),
-            context,
-            watchdog_budget_ms(Duration::from_millis(u64::from(patience_ms)), spent()),
-        ),
+        } => {
+            let readback_deadline =
+                walk_budget(Duration::from_millis(u64::from(patience_ms)), spent())
+                    .and_then(|budget| Instant::now().checked_add(budget));
+            write_memory(
+                e,
+                coordinate.as_deref(),
+                &address,
+                &data,
+                expected.as_deref(),
+                context,
+                readback_deadline,
+            )
+        }
         // The caller's own deadline, on the same arithmetic as a pool walk's and for the same
         // reason — with one difference that makes it matter more here. A pool walk is bounded by
         // dbgscope *as well*; this one has no command behind it, so between-node checking is the
@@ -5692,22 +5697,35 @@ fn write_register(
         name: name.to_string(),
         previous: structured::addr(written.previous),
         requested: structured::addr(written.requested),
-        observed: structured::addr(written.observed),
-        verified: written.observed == written.requested,
+        observed: written.observed.map(structured::addr),
+        readback_error: written.readback_error.clone(),
+        verified: written.observed == Some(written.requested),
         context,
         restoration,
     };
-    let mut text = format!(
-        "Register {name}: {:#x} -> requested {:#x}, observed {:#x} ({}).\n",
-        written.previous,
-        written.requested,
-        written.observed,
-        if result.verified {
-            "verified"
-        } else {
-            "readback mismatch"
-        }
-    );
+    let mut text = match written.observed {
+        Some(observed) => format!(
+            "Register {name}: {:#x} -> requested {:#x}, observed {observed:#x} ({}).\n",
+            written.previous,
+            written.requested,
+            if result.verified {
+                "verified"
+            } else {
+                "readback mismatch"
+            }
+        ),
+        None => format!(
+            "Register {name}: {:#x} -> requested {:#x}; readback was unavailable. The mutation \
+             was accepted, so do not retry without inspecting the register.\n",
+            written.previous, written.requested,
+        ),
+    };
+    if let Some(error) = &written.readback_error {
+        text.push_str(&format!(
+            "Readback failed: {}.\n",
+            structured::renderable(error),
+        ));
+    }
     render_restoration(&mut text, &result.restoration);
     Ok(Output::typed(text, result))
 }
@@ -11852,7 +11870,7 @@ fn write_memory(
     requested: &[u8],
     expected: Option<&[u8]>,
     selector: Option<structured::ContextSelector>,
-    readback_budget_ms: u32,
+    readback_deadline: Option<Instant>,
 ) -> Result<Output, Failed> {
     if requested.is_empty() || requested.len() > MAX_WRITE_BYTES {
         return Err(Failed::categorised(
@@ -11914,7 +11932,9 @@ fn write_memory(
             ));
         }
 
-        let (reported_written, write_error) = match e.write_memory(address, requested) {
+        let write = e.write_memory(address, requested);
+        query::invalidate_allocator_snapshots();
+        let (reported_written, write_error) = match write {
             Ok(write) => (write.written as u32, None),
             Err(error @ DbgEngError::MemoryWriteFailed { written, .. }) => {
                 (written as u32, Some(error.to_string()))
@@ -11922,11 +11942,17 @@ fn write_memory(
             Err(error) => return Err(failed(error)),
         };
 
-        let (observed, readback_stopped, readback_error) =
-            match e.read_memory_bounded(address, requested.len(), readback_budget_ms) {
-                Ok(readback) => (Some(readback.bytes), readback.cut_short.map(halt_of), None),
-                Err(error) => (None, None, Some(error.to_string())),
-            };
+        let (observed, readback_stopped, readback_error) = match readback_deadline
+            .and_then(|deadline| walk_budget_ms(deadline, Instant::now()))
+        {
+            Some(readback_budget_ms) => {
+                match e.read_memory_bounded(address, requested.len(), readback_budget_ms) {
+                    Ok(readback) => (Some(readback.bytes), readback.cut_short.map(halt_of), None),
+                    Err(error) => (None, None, Some(error.to_string())),
+                }
+            }
+            None => (None, Some(structured::WalkHalt::Deadline), None),
+        };
         let verification = match observed.as_deref() {
             Some(observed) if observed.len() == requested.len() && observed == requested => {
                 structured::WriteVerification::Confirmed

@@ -47,7 +47,6 @@ entry's own title does not: **half landed** (the rest of it is still open) and *
 (it was decided against, and the entry holds what settled that and the condition that would
 reopen it). An unmarked line is simply open.
 
-- [Item 2](#2-dbgscope-typed-write-primitives) — [dbgscope] Typed write primitives — **half landed**
 - [Item 3](#3-windbg-mcp--dbgscope-state-injection-confirmation-path-decisionsmd-d4) — [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 - [Item 5](#5-windbg-mcp-path-recipe-decode-limits-heuristic-boundary) — [windbg-mcp] Path-recipe decode limits (heuristic boundary)
 - [Item 6](#6-windbg-mcp-concolicsymbolic-buffer-synthesis-decisionsmd-d2--declined-2026-07-04) — [windbg-mcp] Concolic/symbolic buffer synthesis (DECISIONS.md D2) — **declined** (2026-07-04)
@@ -73,7 +72,6 @@ reopen it). An unmarked line is simply open.
 - [Item 87](#87-windbg-mcp-a-code-materialised-in-the-previous-block-is-lost-at-the-join) — [windbg-mcp] A code materialised in the previous block is lost at the join
 - [Item 91](#91-windbg-mcp-a-refusal-that-returns-through-a-shared-epilogue-is-not-recognised) — [windbg-mcp] A refusal that returns through a shared epilogue is not recognised
 - [Item 88](#88-windbg-mcp-a-call-that-outlives-its-budget-finishes-its-work-and-has-the-answer-discarded) — [windbg-mcp] A call that outlives its budget finishes its work and has the answer discarded
-- [Item 94](#94-windbg-mcp-disabling-a-breakpoint-has-no-typed-tool) — [windbg-mcp] Disabling a breakpoint has no typed tool
 - [Item 97](#97-dbgscope-an-lfh-block-awaiting-a-delayed-free-is-reported-allocated) — [dbgscope] An LFH block awaiting a delayed free is reported allocated
 - [Item 100](#100-dbgscope-the-vs-chunk-chain-comes-apart-on-29671--the-targets-paging-not-the-build) — [dbgscope] The VS chunk chain comes apart on 29671 — the target's paging, not the build — **declined** (2026-09-24)
 - [Item 104](#104-windbg-mcp-a-fingerprint-field-that-was-refused-is-indistinguishable-from-one-that-does-not-apply) — [windbg-mcp] A fingerprint field that was *refused* is indistinguishable from one that does not apply
@@ -92,34 +90,6 @@ reopen it). An unmarked line is simply open.
 - [Item 134](#134-windbg-mcp-the-transition-drain-faults-on-an-unattributed-ntdlldbgbreakpoint-stop-in-vmwp) — [windbg-mcp] The transition drain faults on an unattributed `ntdll!DbgBreakPoint` stop in `vmwp` — **implementation landed; live drain unexercised**
 - [Item 135](#135-windbg-mcp-a-secure-kernel-debuggers-public-peer-is-kept-unresolved-after-its-controller-has-released) — [windbg-mcp] A Secure Kernel debugger's public peer is kept unresolved after its controller has released
 - [Item 136](#136-windbg-mcp-dispatcher-discovery-waits-sixty-seconds-for-one-arrival-that-sometimes-never-comes) — [windbg-mcp] Dispatcher discovery waits sixty seconds for one arrival that sometimes never comes
-
-## 2. [dbgscope] Typed write primitives
-
-`write_virtual` and a typed register **write**. Today only the `execute` raw text path exists
-(`eb`/`ed`/`r reg=`).
-
-- **Narrowed 2026-09-02**: the `ba` (data) breakpoint half is **done**. dbgscope's `BreakpointSpec`
-  takes a `DataWatch` — access and size — and `BreakpointInfo` reads the pair back through
-  `GetDataParameters`, so a data breakpoint can be set and confirmed rather than only reported
-  ([dbgscope#126](https://github.com/glslang/dbgscope/issues/126),
-  [dbgscope#127](https://github.com/glslang/dbgscope/pull/127)). Size and alignment are refused
-  before the engine sees them, on the **resolved** address, because the engine takes a bad pair at
-  the set and rejects it at the next *resume* — against a `go` that did nothing wrong. **And the
-  tool surface caught up on 2026-09-17**: `set_breakpoint` takes a `watch`, so `ba` no longer needs
-  `execute`, and the whole of dbgscope#126 is closed with it. What remains under this item is the
-  rest of the first line — `write_virtual` and a typed register write — and nothing about
-  breakpoints.
-- **The register half has had a consumer since 2026-10-03** (`500bc36`), which this entry still
-  said it did not; noticed on 2026-10-10 while closing item 4.
-  `skdispatch::write_register` writes `rax`/`rcx`/`rdx`/`r8`/`r9`/`rip` on a held `vmwp` thread
-  through `execute_command("r {name}={value:016x}")`, and verifies each write by reading the
-  register back — typed, since item 4 closed. So the text hatch is down to the write alone there.
-- **Why the rest is deferred:** `write_virtual` is needed primarily by the state-injection path
-  (item 3), which has no consumer without it. The register write has the one above, and is deferred
-  on a different ground: that call site passes six whitelisted names and reads each write back, so
-  nothing it does is blocked on a typed write.
-- **Note:** dbgscope is the right home for these (DECISIONS.md D3 — typed `DebugEngine` methods, not the
-  text hatch), mirroring how `run_to_address`/`instruction_pointer` were added.
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -1239,25 +1209,6 @@ no one constant fits a small dump and a live kernel both.
 **Picks up at** `engine::reader`'s `WorkerMessage::Done` arm, `Sessions::call_within`'s timeout
 path, and `continue_async`'s filing task as the worked example. Independent of item 8, and cheaper:
 no capability negotiation, no extension, and it works for the client item 8 measured.
-
-## 94. [windbg-mcp] Disabling a breakpoint has no typed tool
-
-`clear_breakpoints` removes; nothing arms or disarms one in place. dbgscope has had
-`DebugEngine::enable_breakpoint` since its typed breakpoint API landed, so this is a tool-surface
-gap rather than a missing primitive -- the same shape item 2 records for `ba`, which was
-*reported* for weeks before `set_breakpoint` grew a `watch` to set it.
-
-- **Why deferred:** no consumer asked for it. The two tools added on 2026-09-20 were filed against
-  a measured need -- a hypervisor regression calling a listing tool that did not exist, and a
-  narrowed `session,exec` surface that could arm a breakpoint on a live kernel and had no typed
-  way to take it off -- and `bd`/`be` has neither half of that. `execute` still reaches it.
-- **What closes it:** a consumer, then `enabled` on the existing removal tool or a tool of its
-  own, plus the debugger-tier round trip the other two have. Decide which *before* writing it: a
-  disable that shares `clear_breakpoints`' argument shape would make `ids` mean two different
-  mutations depending on a second field, which is the combination that tool refuses to guess at
-  today.
-- **Picks up at:** `worker::clear_breakpoints` and `ClearBreakpointsArgs`, and
-  `breakpoints_are_listed_and_cleared_through_their_own_tools` for the round trip.
 
 ## 97. [dbgscope] An LFH block awaiting a delayed free is reported allocated
 
