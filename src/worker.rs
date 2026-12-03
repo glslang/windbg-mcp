@@ -45,12 +45,13 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dbgscope::dbgeng::{
-    BreakpointAt, BreakpointSpec, CommandRun, DataAccess, DataWatch, DbgEngError, DebugEngine,
-    DebuggeeType, DebuggerContextGuard, Disassembly, FunctionExtent, Instruction, InterruptHandle,
-    Interruption, ReplayLanding, RunToOutcome, WaitOutcome,
+    BreakpointAt, BreakpointSpec, ChildProcessPolicy, CommandRun, DataAccess, DataWatch,
+    DbgEngError, DebugEngine, DebuggeeType, DebuggerContextGuard, Disassembly,
+    DumpContent as EngineDumpContent, FunctionExtent, Instruction, InterruptHandle, Interruption,
+    LaunchOptions, ReplayLanding, RunToOutcome, UserMiniDumpOptions, WaitOutcome,
 };
 use dbgscope::heap::{self as heap_query, HeapAllocation, HeapBackend, HeapState, HeapWalk};
 use dbgscope::pool::query::{self, PoolPageFilter, PoolWalk};
@@ -3696,10 +3697,33 @@ fn execute(
             )
         }
 
-        EngineOp::AttachProcess { pid } => open(
+        EngineOp::AttachProcess { pid, expected_name } => open(
             e,
             id,
             |commit| {
+                if let Some(expected) = expected_name.as_deref() {
+                    let observed = e
+                        .running_processes()
+                        .map_err(es)?
+                        .into_iter()
+                        .find(|process| process.pid == pid)
+                        .and_then(|process| process.executable);
+                    if !observed
+                        .as_deref()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
+                    {
+                        return Err(match observed {
+                            Some(name) => format!(
+                                "process {pid} is now `{name}`, not the resolved executable \
+                                 `{expected}`; no attach was attempted"
+                            ),
+                            None => format!(
+                                "process {pid} no longer reports the resolved executable \
+                                 `{expected}`; no attach was attempted"
+                            ),
+                        });
+                    }
+                }
                 // Attached once `_begin` returns; the break-in wait follows the commit, so a
                 // wait that fails cannot read as "never attached" and get retried into a second
                 // attach on the same PID.
@@ -3950,7 +3974,12 @@ fn execute(
             service_trace_output(&published, &trace_id)
         }
 
-        EngineOp::Launch { command_line } => open(
+        EngineOp::Launch {
+            command_line,
+            working_directory,
+            environment,
+            debug_children,
+        } => open(
             e,
             id,
             |commit| {
@@ -3966,7 +3995,20 @@ fn execute(
                 // an empty command line (0x80070057). A failure from `wait` below therefore
                 // means the process really was created, which is what makes the post-commit
                 // message ("a session exists, do not open again") true rather than a guess.
-                let pending = e.launch_process_begin(&command_line).map_err(es)?;
+                let pending = e
+                    .launch_process_begin_with(
+                        &command_line,
+                        &LaunchOptions {
+                            working_directory,
+                            environment,
+                            children: if debug_children {
+                                ChildProcessPolicy::Debug
+                            } else {
+                                ChildProcessPolicy::Ignore
+                            },
+                        },
+                    )
+                    .map_err(es)?;
                 commit();
                 pending.wait().map_err(es)
             },
@@ -3974,6 +4016,11 @@ fn execute(
         ),
 
         // ---- ordinary work ----
+        EngineOp::CreateDump {
+            path,
+            content,
+            overwrite,
+        } => create_dump(e, &path, content, overwrite),
         // Bounded with a zero deadline, which is `execute_command` plus one thing: the recovery
         // that keeps the output an *interrupted* command had already produced. Without it a break
         // makes `Execute` fail and the captured buffer goes with the error, so the caller of a long
@@ -4789,6 +4836,210 @@ fn execute(
             query::invalidate_allocator_caches();
             ended
         }
+    }
+}
+
+fn create_dump(
+    e: &DebugEngine,
+    requested_path: &str,
+    content: structured::DumpContent,
+    overwrite: bool,
+) -> Result<Output, Failed> {
+    let absolute = std::path::absolute(requested_path).map_err(|error| {
+        Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            format!("could not resolve dump path `{requested_path}`: {error}"),
+        )
+    })?;
+    let path = absolute.to_str().ok_or_else(|| {
+        Failed::categorised(
+            structured::ErrorCategory::InvalidArgument,
+            "the absolute dump path is not representable as Unicode",
+        )
+    })?;
+    let before = e.execution_status();
+    let written = e.write_dump_file(path, engine_dump_content(&content), overwrite);
+    // Read both pieces even after a failed write. The failure may have arrived after DbgEng
+    // created a partial file, and its target may still have changed state.
+    let after = e.execution_status();
+    let file = dump_file_state(&absolute);
+    let target = dump_target_state(before, after);
+
+    match written {
+        Ok(()) => {
+            let capture = structured::DumpCapture {
+                path: path.to_string(),
+                content,
+                overwrite,
+                file,
+                target,
+            };
+            let text = format!(
+                "Dump written to `{}` ({}). Target execution status {}.",
+                capture.path,
+                dump_file_phrase(&capture.file),
+                if capture.target.unchanged == Some(true) {
+                    "was unchanged"
+                } else {
+                    "is reported in the structured result"
+                }
+            );
+            Ok(Output::outcome(text, structured::DumpOutcome::Ok(capture)))
+        }
+        Err(error) => {
+            let message = format!(
+                "dump write to `{path}` failed: {error}. After the attempt, {}; target execution \
+                 status {}.",
+                dump_file_phrase(&file),
+                if target.unchanged == Some(true) {
+                    "was unchanged"
+                } else {
+                    "is reported in the structured result"
+                }
+            );
+            let failure = structured::DumpCaptureFailure {
+                error: structured::FailureDetail {
+                    category: structured::ErrorCategory::Debugger,
+                    message: message.clone(),
+                    engine_output: None,
+                    session_id: None,
+                },
+                path: path.to_string(),
+                content,
+                overwrite,
+                file,
+                target,
+            };
+            Ok(Output::outcome(
+                message,
+                structured::DumpOutcome::Error(failure),
+            ))
+        }
+    }
+}
+
+fn engine_dump_content(content: &structured::DumpContent) -> EngineDumpContent {
+    match content {
+        structured::DumpContent::UserMini {
+            full_memory,
+            handle_data,
+            unloaded_modules,
+            indirect_memory,
+            data_segments,
+            process_thread_data,
+            private_read_write_memory,
+            full_memory_info,
+            thread_info,
+            code_segments,
+        } => EngineDumpContent::UserMini(UserMiniDumpOptions {
+            full_memory: *full_memory,
+            handle_data: *handle_data,
+            unloaded_modules: *unloaded_modules,
+            indirect_memory: *indirect_memory,
+            data_segments: *data_segments,
+            process_thread_data: *process_thread_data,
+            private_read_write_memory: *private_read_write_memory,
+            full_memory_info: *full_memory_info,
+            thread_info: *thread_info,
+            code_segments: *code_segments,
+        }),
+        structured::DumpContent::UserFull => EngineDumpContent::UserFull,
+        structured::DumpContent::KernelSmall => EngineDumpContent::KernelSmall,
+        structured::DumpContent::KernelSummary => EngineDumpContent::KernelSummary,
+        structured::DumpContent::KernelFull => EngineDumpContent::KernelFull,
+    }
+}
+
+fn dump_file_state(path: &std::path::Path) -> structured::DumpFileState {
+    match std::fs::metadata(path) {
+        Ok(metadata) => structured::DumpFileState {
+            exists: Some(true),
+            size: Some(metadata.len()),
+            modified_unix_ms: metadata.modified().ok().and_then(unix_ms),
+            created_unix_ms: metadata.created().ok().and_then(unix_ms),
+            metadata_error: None,
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => structured::DumpFileState {
+            exists: Some(false),
+            size: None,
+            modified_unix_ms: None,
+            created_unix_ms: None,
+            metadata_error: None,
+        },
+        Err(error) => structured::DumpFileState {
+            exists: None,
+            size: None,
+            modified_unix_ms: None,
+            created_unix_ms: None,
+            metadata_error: Some(error.to_string()),
+        },
+    }
+}
+
+fn unix_ms(time: SystemTime) -> Option<u64> {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok())
+}
+
+fn dump_target_state(
+    before: Result<u32, DbgEngError>,
+    after: Result<u32, DbgEngError>,
+) -> structured::DumpTargetState {
+    let before_error = before.as_ref().err().map(ToString::to_string);
+    let after_error = after.as_ref().err().map(ToString::to_string);
+    let before = before.ok().map(dump_execution_state);
+    let after = after.ok().map(dump_execution_state);
+    let unchanged = before
+        .as_ref()
+        .zip(after.as_ref())
+        .map(|(before, after)| before.code == after.code);
+    structured::DumpTargetState {
+        before,
+        after,
+        unchanged,
+        before_error,
+        after_error,
+    }
+}
+
+fn dump_execution_state(code: u32) -> structured::DumpExecutionState {
+    // The low status value is DEBUG_STATUS_*. Higher bits are engine flags and remain preserved
+    // in `code`; masking only chooses a readable label.
+    let state = match code & 0xff {
+        0 => "no_change",
+        1 => "go",
+        2 => "go_handled",
+        3 => "go_not_handled",
+        4 => "step_over",
+        5 => "step_into",
+        6 => "break",
+        7 => "no_debuggee",
+        8 => "step_branch",
+        9 => "ignore_event",
+        10 => "restart_requested",
+        11 => "reverse_go",
+        12 => "reverse_step_branch",
+        13 => "reverse_step_over",
+        14 => "reverse_step_into",
+        15 => "out_of_sync",
+        16 => "wait_input",
+        17 => "timeout",
+        _ => "unknown",
+    };
+    structured::DumpExecutionState {
+        code,
+        state: state.to_string(),
+    }
+}
+
+fn dump_file_phrase(file: &structured::DumpFileState) -> String {
+    match (file.exists, file.size, file.metadata_error.as_deref()) {
+        (Some(true), Some(size), _) => format!("a file exists with {size} bytes"),
+        (Some(true), None, _) => "a file exists but its size is unavailable".to_string(),
+        (None, _, Some(error)) => format!("file existence could not be determined ({error})"),
+        (Some(false), _, _) => "no file is visible at the path".to_string(),
+        (None, _, None) => "file existence is unknown".to_string(),
     }
 }
 
@@ -22960,11 +23211,17 @@ mod tests {
             (
                 EngineOp::Launch {
                     command_line: "cmd.exe".into(),
+                    working_directory: None,
+                    environment: None,
+                    debug_children: false,
                 },
                 Some(TargetOrigin::LocalProcess),
             ),
             (
-                EngineOp::AttachProcess { pid: 4242 },
+                EngineOp::AttachProcess {
+                    pid: 4242,
+                    expected_name: None,
+                },
                 Some(TargetOrigin::LocalProcess),
             ),
             (
@@ -23032,9 +23289,15 @@ mod tests {
             EngineOp::OpenDump { path: "d".into() },
             EngineOp::OpenTrace { path: "t".into() },
             EngineOp::AttachKernelLocal,
-            EngineOp::AttachProcess { pid: 1 },
+            EngineOp::AttachProcess {
+                pid: 1,
+                expected_name: None,
+            },
             EngineOp::Launch {
                 command_line: "c".into(),
+                working_directory: None,
+                environment: None,
+                debug_children: false,
             },
             EngineOp::OpenSecureKernel(Box::new(crate::sksession::Request {
                 capture: crate::savedstate::CaptureSpec::Vmrs("c".into()),

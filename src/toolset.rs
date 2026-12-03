@@ -116,6 +116,7 @@ const GROUPS: &[Group] = &[
             "attach_kernel_local",
             "attach_process",
             "launch",
+            "create_dump",
             "end_session",
             "session_status",
             "server_log",

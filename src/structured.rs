@@ -722,6 +722,110 @@ impl ErrorCategory {
 
 // ---- sessions -------------------------------------------------------------
 
+/// The content written by `create_dump`.
+///
+/// User minidump additions are explicit because each one materially changes what a later
+/// debugger can answer. The other variants are the complete user dump and DbgEng's three kernel
+/// dump qualifiers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DumpContent {
+    UserMini {
+        #[serde(default)]
+        full_memory: bool,
+        #[serde(default)]
+        handle_data: bool,
+        #[serde(default)]
+        unloaded_modules: bool,
+        #[serde(default)]
+        indirect_memory: bool,
+        #[serde(default)]
+        data_segments: bool,
+        #[serde(default)]
+        process_thread_data: bool,
+        #[serde(default)]
+        private_read_write_memory: bool,
+        #[serde(default)]
+        full_memory_info: bool,
+        #[serde(default)]
+        thread_info: bool,
+        #[serde(default)]
+        code_segments: bool,
+    },
+    UserFull,
+    KernelSmall,
+    KernelSummary,
+    KernelFull,
+}
+
+/// The file found at the requested path after a dump-write attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DumpFileState {
+    /// `None` when metadata itself could not be read, so absence is not inferred.
+    pub exists: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_error: Option<String>,
+}
+
+/// DbgEng's execution status around a dump-write attempt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DumpExecutionState {
+    pub code: u32,
+    pub state: String,
+}
+
+/// Whether dump capture changed the target's execution status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DumpTargetState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<DumpExecutionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<DumpExecutionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_error: Option<String>,
+}
+
+/// A completed dump capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DumpCapture {
+    pub path: String,
+    pub content: DumpContent,
+    pub overwrite: bool,
+    pub file: DumpFileState,
+    pub target: DumpTargetState,
+}
+
+/// A failed dump write which still reports what exists at the path and what state the target is
+/// in. DbgEng may create a partial file before returning an error, so absence is never inferred.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct DumpCaptureFailure {
+    pub error: FailureDetail,
+    pub path: String,
+    pub content: DumpContent,
+    pub overwrite: bool,
+    pub file: DumpFileState,
+    pub target: DumpTargetState,
+}
+
+/// `create_dump`'s result. Its failure branch carries evidence that the generic tool failure
+/// cannot: whether a file now exists and whether the target's execution status changed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DumpOutcome {
+    Ok(DumpCapture),
+    Error(DumpCaptureFailure),
+}
+
 /// What an opener produced.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -938,6 +1042,16 @@ pub struct OpenFailure {
     /// again is a recovery or a second attach: getting it wrong means two processes, or two
     /// dials at one KD link.
     pub target: TargetCreated,
+    /// Candidate processes when a name-based attach was ambiguous. Empty for every other open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<ProcessCandidate>,
+}
+
+/// One exact executable-name match returned when `attach_process` cannot choose a PID safely.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProcessCandidate {
+    pub pid: u32,
+    pub executable: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

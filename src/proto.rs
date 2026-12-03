@@ -106,9 +106,20 @@ pub enum EngineOp {
     },
     AttachProcess {
         pid: u32,
+        /// Executable basename resolved by the supervisor for a name-based attach. The worker
+        /// revalidates it immediately before attaching so PID reuse cannot select another image.
+        #[serde(default)]
+        expected_name: Option<String>,
     },
     Launch {
         command_line: String,
+        #[serde(default)]
+        working_directory: Option<String>,
+        /// A complete replacement environment. `None` inherits; `Some([])` is deliberately empty.
+        #[serde(default)]
+        environment: Option<Vec<(String, String)>>,
+        #[serde(default)]
+        debug_children: bool,
     },
     /// Open a Hyper-V capture and decode the Secure Kernel in its VTL1 — `FOLLOWUPS.md` item 103,
     /// gate S3's opener.
@@ -212,6 +223,11 @@ pub enum EngineOp {
     },
 
     // ---- ordinary work ----
+    CreateDump {
+        path: String,
+        content: crate::structured::DumpContent,
+        overwrite: bool,
+    },
     /// A raw command run with **no watchdog at all** — `index_trace`'s, and nothing else's.
     ///
     /// Every other command-executing tool takes [`Self::BoundedCommand`]. The split used to be
@@ -1040,7 +1056,7 @@ impl EngineOp {
     pub fn opening(&self) -> Option<Opening> {
         match self {
             Self::OpenDump { path } => Some(Opening::Dump(PathBuf::from(path))),
-            Self::AttachProcess { pid } => Some(Opening::Process(*pid)),
+            Self::AttachProcess { pid, .. } => Some(Opening::Process(*pid)),
             _ => None,
         }
     }
@@ -2098,6 +2114,30 @@ impl Output {
                 Ok(value) => Some(value),
                 Err(error) => {
                     tracing::error!("structured payload did not serialize: {error}");
+                    None
+                }
+            },
+            summary: None,
+            stop: None,
+            target_left_running: None,
+            raised: None,
+            sk: None,
+        }
+    }
+
+    /// A reply whose payload already has its own success/failure discriminator.
+    ///
+    /// `create_dump` uses this because even a failed write must carry file and target-state
+    /// evidence; wrapping it in the generic [`crate::structured::Outcome`] would discard that
+    /// evidence on the error branch.
+    pub fn outcome<T: Serialize>(text: impl Into<String>, outcome: T) -> Self {
+        let data = serde_json::to_value(outcome);
+        Self {
+            text: text.into(),
+            data: match data {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    tracing::error!("structured outcome did not serialize: {error}");
                     None
                 }
             },

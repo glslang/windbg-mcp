@@ -31,7 +31,10 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::SystemInformation::{
     IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM64,
     IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386, IMAGE_FILE_MACHINE_UNKNOWN,
@@ -124,6 +127,16 @@ pub enum DumpTarget {
     /// Anything else — a kernel dump, a TTD trace, a file this does not recognise. Says nothing
     /// about whether the engine can open it.
     Other,
+}
+
+/// One process visible to the host snapshot used by name-based attach.
+///
+/// Only the executable basename travels out of this module. A command line would expose unrelated
+/// process arguments and is unnecessary for deciding which PID the caller named.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostProcess {
+    pub pid: u32,
+    pub executable: String,
 }
 
 /// What a worker is being started for, as far as choosing its *architecture* goes.
@@ -249,6 +262,68 @@ pub fn process_arch(pid: u32) -> io::Result<Option<Arch>> {
         );
     }
     Ok(arch)
+}
+
+/// Enumerates host processes as PID plus executable basename.
+///
+/// This runs in the supervisor before a name-based attach is submitted: a worker image must be
+/// chosen from the resolved PID's architecture before DbgEng exists. The worker revalidates the
+/// name immediately before attaching, so a PID recycled between these two snapshots is refused
+/// rather than attached to a different process.
+pub fn running_processes() -> io::Result<Vec<HostProcess>> {
+    // SAFETY: no pointers are passed. The returned snapshot is either the documented invalid
+    // sentinel or a handle owned and closed below.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+
+    let result = (|| {
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `snapshot` is a live process snapshot and `entry` points to a writable value
+        // whose `dwSize` names its complete layout.
+        if unsafe { Process32FirstW(snapshot, &mut entry) } == 0 {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                Ok(Vec::new())
+            } else {
+                Err(error)
+            };
+        }
+
+        let mut processes = Vec::new();
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|character| *character == 0)
+                .unwrap_or(entry.szExeFile.len());
+            processes.push(HostProcess {
+                pid: entry.th32ProcessID,
+                executable: String::from_utf16_lossy(&entry.szExeFile[..end]),
+            });
+
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            // SAFETY: the same live snapshot and writable, correctly sized entry as above.
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                let error = io::Error::last_os_error();
+                break if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                    Ok(processes)
+                } else {
+                    Err(error)
+                };
+            }
+        }
+    })();
+
+    // SAFETY: this function owns the valid snapshot handle and no call can use it after here.
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    result
 }
 
 /// Reads what `path` is, touching only its header rather than its contents.
@@ -391,6 +466,30 @@ mod tests {
         assert_eq!(
             process_arch(std::process::id()).expect("this process can be asked about itself"),
             Some(expected)
+        );
+    }
+
+    #[test]
+    fn process_inventory_names_this_process_without_its_path() {
+        let executable = std::env::current_exe()
+            .expect("this process has an executable path")
+            .file_name()
+            .expect("this process has an executable basename")
+            .to_string_lossy()
+            .into_owned();
+        let process = running_processes()
+            .expect("the host process inventory is readable")
+            .into_iter()
+            .find(|process| process.pid == std::process::id())
+            .expect("this process is present in its own host inventory");
+        assert_eq!(
+            process.executable.to_ascii_lowercase(),
+            executable.to_ascii_lowercase()
+        );
+        assert!(
+            !process.executable.contains(['\\', '/']),
+            "the inventory exposed a path: {}",
+            process.executable
         );
     }
 
