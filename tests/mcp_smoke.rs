@@ -7193,7 +7193,8 @@ fn launch_sets_a_direct_working_directory_and_complete_environment() {
     ));
     std::fs::create_dir_all(&root).expect("create W6 launch fixture directory");
     let command_line =
-        format!(r#""C:\Windows\System32\cmd.exe" /d /c "cd > cwd.txt & set W6_TOKEN > env.txt""#);
+        r#""C:\Windows\System32\cmd.exe" /d /c "cd > cwd.txt & set W6_TOKEN > env.txt""#
+            .to_string();
     let mut server = Server::started();
     let session = server.open_session(
         "launch",
