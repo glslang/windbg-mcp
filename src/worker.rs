@@ -4904,11 +4904,11 @@ fn create_dump(
                     engine_output: None,
                     session_id: None,
                 },
-                path: path.to_string(),
-                content,
-                overwrite,
-                file,
-                target,
+                path: Some(path.to_string()),
+                content: Some(content),
+                overwrite: Some(overwrite),
+                file: Some(file),
+                target: Some(target),
             };
             Ok(Output::outcome(
                 message,

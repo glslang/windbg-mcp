@@ -3685,7 +3685,7 @@ fn a_narrowed_tool_surface_serves_only_what_it_was_asked_for() {
     assert!(!names.contains(&"ttd_calls"), "{names:?}");
     assert!(!names.contains(&"pool_find_tag"), "{names:?}");
     assert!(!names.contains(&"debug_batch"), "{names:?}");
-    assert_eq!(names.len(), 13, "{names:?}");
+    assert_eq!(names.len(), 14, "{names:?}");
 
     // The point of the exercise, measured the same way `tool_surface_stays_within_its_token_budget`
     // measures the whole surface: this is what the caller stops paying for at the start of every
@@ -4207,6 +4207,14 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ),
         // Everything else needs a session, and there is none.
         ("end_session", json!({}), "error"),
+        (
+            "create_dump",
+            json!({
+                "path": r"C:\capture-that-will-not-run.dmp",
+                "content": { "kind": "user_mini" }
+            }),
+            "error",
+        ),
         ("processes", json!({}), "error"),
         ("threads", json!({}), "error"),
         ("hang_triage", json!({}), "error"),
@@ -5523,7 +5531,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     assert!(names.contains(&"crash_triage".to_string()), "{names:?}");
     assert!(names.contains(&"open_dump".to_string()), "{names:?}");
     assert!(!names.contains(&"debug_batch".to_string()), "{names:?}");
-    assert_eq!(names.len(), 13, "{names:?}");
+    assert_eq!(names.len(), 14, "{names:?}");
 
     // And the startup line says which surface it ended up with, which is not always the spec that
     // was typed — `session` is added whatever it said.
@@ -5639,8 +5647,8 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
 
     let by_local = listed(&mut server, &local_token, &local_mcp);
     let by_bench = listed(&mut server, &bench_token, &bench_mcp);
-    assert_eq!(by_local.len(), 31, "{by_local:?}");
-    assert_eq!(by_bench.len(), 13, "{by_bench:?}");
+    assert_eq!(by_local.len(), 32, "{by_local:?}");
+    assert_eq!(by_bench.len(), 14, "{by_bench:?}");
     assert!(by_local.contains(&"registers".to_string()), "{by_local:?}");
     assert!(
         !by_local.contains(&"crash_triage".to_string()),
