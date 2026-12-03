@@ -7107,6 +7107,292 @@ fn launch_tier() -> bool {
     true
 }
 
+#[test]
+fn attach_by_name_refuses_ambiguity_and_attaches_once_unique() {
+    if !launch_tier() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "windbg-mcp-w6-attach-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&root).expect("create W6 attach fixture directory");
+    let executable = root.join(format!("w6-name-{}.exe", std::process::id()));
+    std::fs::copy(r"C:\Windows\System32\ping.exe", &executable)
+        .expect("copy the name-attach fixture executable");
+    let spawn = || {
+        Command::new(&executable)
+            .args(["-n", "3000", "127.0.0.1"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a name-attach fixture")
+    };
+    let mut first = spawn();
+    let mut second = spawn();
+    let name = executable
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut server = Server::started();
+
+    let ambiguous = server.tool_failure(
+        "attach_process",
+        json!({ "name": name.to_ascii_uppercase() }),
+        TARGET_STEP,
+    );
+    assert_eq!(ambiguous["error"]["category"], "invalid_argument");
+    assert_eq!(ambiguous["target"], "no");
+    let candidates = ambiguous["candidates"]
+        .as_array()
+        .expect("an ambiguous name returns candidates");
+    for pid in [first.id(), second.id()] {
+        assert!(
+            candidates.iter().any(|candidate| candidate["pid"] == pid),
+            "fixture PID {pid} missing from {ambiguous}"
+        );
+    }
+    assert!(still_running(&first) && still_running(&second));
+
+    first.kill().expect("stop one ambiguous candidate");
+    first.wait().expect("reap one ambiguous candidate");
+    let session = server.open_session("attach_process", json!({ "name": name }), TARGET_STEP);
+    let ended = server.tool_data("end_session", json!({ "session_id": session }), TARGET_STEP);
+    assert_eq!(ended["target_left_running"], true, "{ended}");
+    assert!(
+        still_running(&second),
+        "ending a name-based attach killed its target"
+    );
+    let _ = second.kill();
+    let _ = second.wait();
+    let _ = std::fs::remove_file(executable);
+    let _ = std::fs::remove_dir(root);
+    ran("the W6 attach-by-name tier");
+}
+
+#[test]
+fn launch_sets_a_direct_working_directory_and_complete_environment() {
+    if !launch_tier() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "windbg-mcp-w6-launch-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&root).expect("create W6 launch fixture directory");
+    let command_line =
+        format!(r#""C:\Windows\System32\cmd.exe" /d /c "cd > cwd.txt & set W6_TOKEN > env.txt""#);
+    let mut server = Server::started();
+    let session = server.open_session(
+        "launch",
+        json!({
+            "command_line": command_line,
+            "working_directory": root,
+            "environment": { "W6_TOKEN": "measured" },
+            "children": "ignore"
+        }),
+        TARGET_STEP,
+    );
+    let stop = server.tool_data("go", json!({ "session_id": session }), TARGET_STEP);
+    assert_eq!(stop["target_gone"], true, "{stop}");
+
+    let cwd = std::fs::read_to_string(root.join("cwd.txt"))
+        .expect("the launch fixture recorded its working directory");
+    assert_eq!(
+        cwd.trim_end().to_ascii_lowercase(),
+        root.display().to_string().to_ascii_lowercase()
+    );
+    let environment = std::fs::read_to_string(root.join("env.txt"))
+        .expect("the launch fixture recorded its environment");
+    assert_eq!(environment.trim_end(), "W6_TOKEN=measured");
+    let _ = std::fs::remove_dir_all(root);
+    ran("the W6 launch options tier");
+}
+
+#[test]
+fn created_user_dumps_reopen_with_measured_memory_and_handle_coverage() {
+    if !launch_tier() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "windbg-mcp-w6-dumps-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    std::fs::create_dir_all(&root).expect("create W6 dump fixture directory");
+    let minimal = root.join("minimal.dmp");
+    let richer = root.join("richer.dmp");
+    let mut server = Server::started();
+    let live = server.open_session(
+        "launch",
+        json!({
+            "command_line": r#""C:\Windows\System32\ping.exe" -n 3000 127.0.0.1"#
+        }),
+        TARGET_STEP,
+    );
+
+    let handles = server.tool_data(
+        "handles",
+        json!({ "session_id": &live, "limit": 128 }),
+        TARGET_STEP,
+    );
+    let handle = handles["handles"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["inspection_error"].is_null()))
+        .and_then(|row| row["handle"].as_str())
+        .unwrap_or_else(|| panic!("the live fixture exposed no inspectable handle: {handles}"))
+        .to_string();
+
+    let memory = server.tool_data(
+        "virtual_memory",
+        json!({ "session_id": &live, "limit": 2000 }),
+        TARGET_STEP,
+    );
+    let mut private: Vec<&Value> = memory["regions"]
+        .as_array()
+        .expect("the live fixture has a virtual-memory map")
+        .iter()
+        .filter(|region| {
+            region["state"] == "committed"
+                && region["kind"] == "private"
+                && region["size"].as_u64().unwrap_or(0) >= 0x1000
+                && !region["protection"]["flags"]
+                    .as_array()
+                    .is_some_and(|flags| {
+                        flags
+                            .iter()
+                            .any(|flag| flag == "no_access" || flag == "guard")
+                    })
+        })
+        .collect();
+    private.sort_by_key(|region| std::cmp::Reverse(region["size"].as_u64().unwrap_or(0)));
+    let address = private
+        .iter()
+        .find_map(|region| {
+            let address = region["base"].as_str()?;
+            let read = server.call_tool(
+                "read_memory",
+                json!({ "session_id": &live, "address": address, "size": 1 }),
+                TARGET_STEP,
+            );
+            (!is_tool_error(&read)).then(|| address.to_string())
+        })
+        .unwrap_or_else(|| panic!("the live fixture exposed no readable private page: {memory}"));
+
+    let minimal_capture = server.tool_data(
+        "create_dump",
+        json!({
+            "session_id": &live,
+            "path": minimal,
+            "content": { "kind": "user_mini" }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(minimal_capture["file"]["exists"], true);
+    assert_eq!(minimal_capture["target"]["unchanged"], true);
+    assert_eq!(minimal_capture["target"]["before"]["state"], "break");
+    let minimal_size = minimal_capture["file"]["size"]
+        .as_u64()
+        .expect("minimal dump size");
+
+    let existing = server.tool_failure(
+        "create_dump",
+        json!({
+            "session_id": &live,
+            "path": minimal,
+            "content": { "kind": "user_mini" }
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(existing["file"]["exists"], true, "{existing}");
+    assert_eq!(existing["file"]["size"], minimal_size, "{existing}");
+    assert_eq!(existing["target"]["unchanged"], true, "{existing}");
+
+    let richer_capture = server.tool_data(
+        "create_dump",
+        json!({
+            "session_id": &live,
+            "path": richer,
+            "content": {
+                "kind": "user_mini",
+                "full_memory": true,
+                "handle_data": true,
+                "full_memory_info": true,
+                "thread_info": true,
+                "unloaded_modules": true
+            }
+        }),
+        TARGET_STEP,
+    );
+    let richer_size = richer_capture["file"]["size"]
+        .as_u64()
+        .expect("richer dump size");
+    assert!(
+        richer_size > minimal_size,
+        "richer dump {richer_size} was not larger than minimal dump {minimal_size}"
+    );
+    server.tool_data("end_session", json!({ "session_id": &live }), TARGET_STEP);
+
+    let open = |server: &mut Server, path: &std::path::Path| {
+        server.tool_data("open_dump", json!({ "path": path }), TARGET_STEP)
+    };
+    let minimal_open = open(&mut server, &minimal);
+    let minimal_session = minimal_open["session_id"].as_str().unwrap().to_string();
+    let richer_open = open(&mut server, &richer);
+    let richer_session = richer_open["session_id"].as_str().unwrap().to_string();
+    for field in ["name", "image_name", "size", "timestamp"] {
+        assert_eq!(
+            minimal_open["summary"]["primary_module"][field],
+            richer_open["summary"]["primary_module"][field],
+            "the two captures disagree on process image identity: {field}"
+        );
+    }
+
+    let minimal_memory = server.call_tool(
+        "read_memory",
+        json!({ "session_id": &minimal_session, "address": &address, "size": 1 }),
+        TARGET_STEP,
+    );
+    assert!(
+        is_tool_error(&minimal_memory),
+        "minimal dump unexpectedly retained the selected private page: {minimal_memory}"
+    );
+    server.tool_data(
+        "read_memory",
+        json!({ "session_id": &richer_session, "address": &address, "size": 1 }),
+        TARGET_STEP,
+    );
+
+    let minimal_handle = server.tool_data(
+        "handles",
+        json!({ "session_id": &minimal_session, "handle": &handle }),
+        TARGET_STEP,
+    );
+    let richer_handle = server.tool_data(
+        "handles",
+        json!({ "session_id": &richer_session, "handle": &handle }),
+        TARGET_STEP,
+    );
+    assert!(
+        !minimal_handle["handles"][0]["inspection_error"].is_null(),
+        "minimal dump unexpectedly retained handle data: {minimal_handle}"
+    );
+    assert!(
+        richer_handle["handles"][0]["inspection_error"].is_null(),
+        "richer dump did not retain requested handle data: {richer_handle}"
+    );
+
+    for session in [minimal_session, richer_session] {
+        server.call_tool("end_session", json!({ "session_id": session }), TARGET_STEP);
+    }
+    let _ = std::fs::remove_dir_all(root);
+    ran("the W6 user-dump capture tier");
+}
+
 /// **An RVA is an offset into the image it names, and one past the end is refused.**
 ///
 /// Not a theoretical bound. On the checked-in x64 dump `nt` is `0x1450000` bytes and `hal` sits at
