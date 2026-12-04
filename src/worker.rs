@@ -10055,6 +10055,13 @@ fn managed_runtimes(e: &DebugEngine) -> Vec<structured::ManagedRuntimeIdentity> 
     .collect()
 }
 
+fn sos_path_load_command(path: &std::path::Path) -> String {
+    // DbgEng's extension parser treats backslashes inside a quoted `.load` argument as escapes.
+    // Double them so a path containing spaces can still be passed as one argument.
+    let escaped = path.display().to_string().replace('\\', r"\\");
+    format!(r#".load "{escaped}""#)
+}
+
 fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String> {
     let mut commands = vec![format!(".loadby sos {}", runtime.module)];
     if runtime.flavor != structured::ManagedRuntimeFlavor::CoreClr {
@@ -10091,7 +10098,7 @@ fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String
             .into_iter()
             .filter(|path| path.is_file())
             .filter_map(|path| {
-                let command = format!(".load \"{}\"", path.display());
+                let command = sos_path_load_command(&path);
                 seen.insert(command.clone()).then_some(command)
             }),
     );
@@ -10118,6 +10125,7 @@ fn managed_context(
     // reload it. The command also handles a host whose debugger auto-loaded SOS itself.
     let mut version_run = clock.run(e, "!sos.eeversion");
     let mut last = version_run.output.clone();
+    let mut load_error = None;
     let mut parsed = managed::runtime_and_provider_versions(&version_run.output);
     if parsed.is_none() {
         for load in sos_load_commands(&selected) {
@@ -10130,6 +10138,9 @@ fn managed_context(
                 break;
             }
             last = loaded.output;
+            if last.contains("failed") || last.contains("Error:") {
+                load_error = Some(last.clone());
+            }
             version_run = clock.run(e, "!sos.eeversion");
             parsed = managed::runtime_and_provider_versions(&version_run.output);
             if parsed.is_some() {
@@ -10141,7 +10152,9 @@ fn managed_context(
         }
     }
     let Some((version, provider_version)) = parsed else {
-        let detail = last
+        let detail = load_error
+            .as_deref()
+            .unwrap_or(&last)
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -20555,6 +20568,14 @@ mod tests {
         assert!(super::is_address_space_end_code(0x8007_0057));
         assert!(super::is_address_space_end_code(0x8000_4002));
         assert!(!super::is_address_space_end_code(0x8007_0005));
+    }
+
+    #[test]
+    fn sos_load_path_escapes_backslashes_for_dbgeng() {
+        assert_eq!(
+            super::sos_path_load_command(std::path::Path::new(r"C:\Program Files\dotnet\sos.dll")),
+            r#".load "C:\\Program Files\\dotnet\\sos.dll""#
+        );
     }
 
     #[test]
