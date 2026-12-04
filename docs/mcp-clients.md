@@ -59,7 +59,7 @@ decide whether it fits.
 This repo is also a [Claude Code marketplace](https://code.claude.com/docs/en/plugin-marketplaces)
 with two plugins. `windbg-mcp` registers the `windbg` MCP server **and** the skills that know how to
 drive it — `windbg-debugging` (setup, crash-dump, live/kernel, and TTD playbooks),
-`windbg-secure-kernel`, and `msrc-patch-diff`:
+`windbg-managed-code`, `windbg-secure-kernel`, and `msrc-patch-diff`:
 
 ```text
 /plugin marketplace add glslang/windbg-mcp
@@ -104,6 +104,7 @@ load them. In Claude Code they appear as `/<server>:<skill>`, for example `/wind
 They are compiled into the binary, so they always describe the build that serves them, and they are
 served **per client**, by the rule the tool descriptions keep: a client is offered a skill only when
 it can call every tool that skill names. The default surface gets `windbg-debugging`;
+`windbg-managed-code` needs the `managed` and `inspect` groups (or `--tools all`);
 `windbg-secure-kernel` needs the `securekernel` group plus `inspect` and `exec` (or `--tools all`);
 a narrower surface such as `--tools crash` gets none, and its server then declares neither the
 extension nor the `resources` capability. `msrc-patch-diff` is not served: it ships only with the

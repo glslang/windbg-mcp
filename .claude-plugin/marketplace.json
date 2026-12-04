@@ -1,12 +1,12 @@
 {
   "name": "windbg-mcp",
-  "description": "WinDbg/DbgEng debugging tools for Claude Code: an MCP server plus a skill that drives crash-dump, live, Time Travel Debugging and Secure Kernel (VTL1) capture and control workflows, and a pane that draws the debugger's state from the server's calls as they happen.",
+  "description": "WinDbg/DbgEng debugging tools for Claude Code: an MCP server plus skills that drive crash-dump, live, Time Travel Debugging, managed-code and Secure Kernel (VTL1) capture and control workflows, and a pane that draws the debugger's state from the server's calls as they happen.",
   "owner": { "name": "glslang", "email": "glslang@gmail.com" },
   "plugins": [
     {
       "name": "windbg-mcp",
       "source": ".",
-      "description": "WinDbg/DbgEng MCP server + debugging skill.",
+      "description": "WinDbg/DbgEng MCP server + native and managed debugging skills.",
       "category": "debugging",
       "keywords": [
         "windbg",
@@ -16,6 +16,8 @@
         "kernel",
         "ttd",
         "time-travel-debugging",
+        "managed-code",
+        "dotnet",
         "secure-kernel",
         "vtl1",
         "windows"
