@@ -406,6 +406,33 @@
       "wire": 5806
     },
     {
+      "annotations": 122,
+      "description": 485,
+      "inputSchema": 656,
+      "modelVisible": 1194,
+      "name": "managed_heap",
+      "outputSchema": 3233,
+      "wire": 4580
+    },
+    {
+      "annotations": 132,
+      "description": 362,
+      "inputSchema": 865,
+      "modelVisible": 1282,
+      "name": "managed_object",
+      "outputSchema": 3728,
+      "wire": 5173
+    },
+    {
+      "annotations": 118,
+      "description": 675,
+      "inputSchema": 954,
+      "modelVisible": 1684,
+      "name": "managed_triage",
+      "outputSchema": 5776,
+      "wire": 7609
+    },
+    {
       "annotations": 65,
       "description": 1092,
       "inputSchema": 2183,
@@ -947,15 +974,15 @@
     }
   ],
   "totals": {
-    "annotations": 11781,
-    "description": 57890,
-    "inputSchema": 112193,
+    "annotations": 12153,
+    "description": 59412,
+    "inputSchema": 114668,
     "instructions": 2022,
-    "modelVisible": 175742,
-    "outputSchema": 337003,
-    "payload": 527673,
-    "tools": 105,
-    "wire": 527557,
+    "modelVisible": 179902,
+    "outputSchema": 349740,
+    "payload": 545038,
+    "tools": 108,
+    "wire": 544919,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
