@@ -2887,6 +2887,16 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// measured surface 163,500 -> 171,832 B across 99 -> 104 tools. The 8,332 B buy guarded writes
 /// with explicit readback, breakpoint state confirmation, and separate read-only/mutating event
 /// filter contracts. The new ceiling leaves 4,168 B (2.4%).
+///
+/// **W6 stays under 176,000** (2026-12-03). `create_dump` and the attach/launch option contracts
+/// move the measured surface to 175,742 B across 105 tools. The fixed ceiling retains 258 B;
+/// another tool therefore requires an explicit budget decision.
+///
+/// **176,000 -> 184,000 for W7 managed-code triage** (2026-12-04). The opt-in
+/// `managed_triage`, `managed_heap` and `managed_object` rows move the complete surface 175,742 ->
+/// 179,902 B across 105 -> 108 tools. Their 4,160 B split into 1,684 B, 1,194 B and 1,282 B and
+/// carry the bounded inputs plus the prose that distinguishes unavailable CLR pages from an empty
+/// result. No existing tool row moves. The new ceiling leaves 4,098 B (2.3%).
 const MODEL_VISIBLE_CEILING: usize = 184_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3118,6 +3128,15 @@ const MODEL_VISIBLE_CEILING: usize = 184_000;
 /// their array commas move the payload 494,875 -> 519,428 B. Each mutation result keeps its own
 /// before/requested/observed or policy-readback evidence; no existing output closure grew. The
 /// new ceiling leaves 10,572 B (2.0%).
+///
+/// **W6 stays under 530,000** (2026-12-03). Its opener/capture changes move the payload 519,428
+/// -> 527,673 B, leaving 2,327 B (0.4%).
+///
+/// **530,000 -> 556,000 for W7 managed-code triage** (2026-12-04). The three new rows move the
+/// payload 527,673 -> 545,038 B. `managed_triage`, `managed_heap` and `managed_object` own 7,609 B,
+/// 4,580 B and 5,173 B respectively; the remaining three bytes are their array commas. The output
+/// closures keep runtime/provider provenance and independent section status local to these tools;
+/// no existing row moves. The new ceiling leaves 10,962 B (2.0%).
 const WIRE_CEILING: usize = 556_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296

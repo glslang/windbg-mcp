@@ -566,6 +566,16 @@ census to root; a deliberately small minidump reports the unavailable sections.
 The 32-bit fixture must use the repository's x86 worker path rather than loading a
 32-bit extension into the x64 process.
 
+**Completed 2026-12-04:** the spike selected a conservative parsed provider, `sos_text_v1`, after
+versioned captures showed aligned command shapes on .NET 10.0.15 x64 and .NET Framework 4.8.9032
+x86 while neither DbgEng's data model nor dbgscope exposed equivalent typed managed evidence. The
+opt-in `managed` group now serves bounded, independently statused triage, heap and object/root
+workflows; each section names its runtime, worker architecture, provider version and source
+command. Full and sparse current-.NET dumps prove the heap-to-root and unavailable-page contracts,
+and the shared .NET Framework fixture proves both dump and live x86 worker routes. Raw SOS remains
+the long-tail interface. Provider setup, evidence and limits are recorded in
+[`managed-code.md`](managed-code.md).
+
 ### W8 — Framework-driver workflows
 
 Complete the highest-value driver-specific gap after the common native core.

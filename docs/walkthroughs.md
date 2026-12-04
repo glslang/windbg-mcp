@@ -16,6 +16,9 @@
   [`xusheng6/TTD_lab`](https://github.com/xusheng6/TTD_lab) `helloworld` sample: opening a `.run`,
   surveying events/threads, forward/reverse navigation, memory analysis, and counting `printf` calls
   with symbols (with the real outputs and the gotchas). It maps each tool to the lab's exercises.
+- [`managed-code.md`](managed-code.md) — the opt-in SOS workflow from runtime/exception triage to
+  a filtered heap object and its roots, including provider setup/provenance, x86 routing and the
+  rule that missing CLR pages are `unavailable` rather than an empty heap.
 - [`flareauthenticator-ttd-walkthrough.md`](flareauthenticator-ttd-walkthrough.md) — a full
   **TTD → Z3 solve** of an obfuscated Qt crackme (Flare-On 12 #8). Defeats an anti-analysis env guard,
   records a wrong-guess run, and uses `ttd_calls`/`ttd_memory`/reverse-navigation to peel control-flow

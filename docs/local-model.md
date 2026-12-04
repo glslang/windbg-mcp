@@ -291,7 +291,7 @@ spec. Re-read them rather than trusting this table, which has been stale before.
 
 | | bytes | ≈tokens |
 |---|---|---|
-| The tool surface, paid once per conversation | 175,742 (105 tools) | ~44k |
+| The tool surface, paid once per conversation | 179,902 (108 tools) | ~45k |
 | — the same surface as `--tools session,inspect,crash` | 62,571 (35 tools) | ~16k |
 | — as `--tools crash` | 24,597 (14 tools) | ~6k |
 | Its worst single tool (`debug_batch`) | 10,296 | ~2.6k |

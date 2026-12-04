@@ -343,26 +343,27 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-03** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+g959b8b30`; they move with any edit to a description. The `securekernel` row is an extra
-   group: the absent spec omits it, while `all` includes it.
+   on **2026-12-04** by the executable reporting `initialize.serverInfo.version` as
+   `0.24.0+g3cf5991b`; they move with any edit to a description. The `managed` and `securekernel`
+   rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 11.3% |
-   | `ioctl` | 11 | 16,088 | 9.2% |
-   | `securekernel` | 23 | 35,972 | 20.5% |
-   | `exec` | 14 | 22,844 | 13.0% |
-   | `session` | 11 | 18,290 | 10.4% |
-   | `inspect` | 21 | 37,882 | 21.6% |
-   | `batch` | 1 | 10,296 | 5.9% |
-   | `crash` | 3 | 7,473 | 4.3% |
-   | `ttd` | 9 | 7,090 | 4.0% |
+   | `allocator` | 12 | 19,807 | 11.0% |
+   | `ioctl` | 11 | 16,088 | 8.9% |
+   | `managed` | 3 | 4,160 | 2.3% |
+   | `securekernel` | 23 | 35,972 | 20.0% |
+   | `exec` | 14 | 22,844 | 12.7% |
+   | `session` | 11 | 18,290 | 10.2% |
+   | `inspect` | 21 | 37,882 | 21.1% |
+   | `batch` | 1 | 10,296 | 5.7% |
+   | `crash` | 3 | 7,473 | 4.2% |
+   | `ttd` | 9 | 7,090 | 3.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
    | *(absent)* | 82 | 139,770 |
-   | `all` | 105 | 175,742 |
+   | `all` | 108 | 179,902 |
    | `session,inspect,exec,crash` | 49 | 85,568 |
    | `session,inspect,crash` | 35 | 62,571 |
    | `crash` | 14 | 24,597 |
@@ -491,7 +492,16 @@ None of these is a bug. They are recorded because they were invisible, and
    launch options add 736 B: **3,910 B** in total. The wire payload moves **519,428 -> 527,673
    B**. `attach_process` alone owns the ambiguous-name candidate schema, so unrelated opener rows
    do not inherit it. The existing ceilings remain fixed, leaving 258 B (0.1%) and 2,327 B (0.4%).
-   These W6 measurements came from the `0.24.0+g959b8b30` executable named above.
+   These W6 measurements came from the `0.24.0+g959b8b30` executable.
+
+   W7 adds the opt-in `managed` group: `managed_triage`, `managed_heap` and `managed_object` move
+   the complete surface to **108 tools and 179,902 B**. Their 4,160 model-visible bytes split into
+   1,684 B, 1,194 B and 1,282 B respectively. The wire payload moves **527,673 -> 545,038 B**:
+   the three rows are 7,609 B, 4,580 B and 5,173 B, plus three array commas. Each row owns its
+   parsed-provider output closure so runtime/provider provenance and independent section status do
+   not leak into unrelated tools. The ceilings deliberately move to **184,000 B** and **556,000
+   B**, leaving 4,098 B (2.3%) and 10,962 B (2.0%). These W7 measurements came from the
+   `0.24.0+g3cf5991b` executable named above.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

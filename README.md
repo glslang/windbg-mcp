@@ -69,13 +69,14 @@ This file is the map. Each topic is one document, and each document is the whole
 
 | | |
 |---|---|
-| [Install and engine setup](docs/install.md) | Requirements, prebuilt binaries, Scoop, and the one-time WinDbg engine copy that TTD replay, `!analyze`, the driver tools and 32-bit .NET SOS need |
+| [Install and engine setup](docs/install.md) | Requirements, prebuilt binaries, Scoop, SOS setup, and the one-time WinDbg engine copy that TTD replay, `!analyze`, the driver tools and 32-bit .NET need |
 | [Use with an MCP client](docs/mcp-clients.md) | Client config, running the server on another machine (`--listen`), the two Claude Code plugins (the server, and the WinDbg pane that draws its calls), the MCP registry |
 | [Architecture](docs/architecture.md) | Why a supervisor process and one engine worker per session, what each source file owns, and which MCP revisions are served |
 | [The tool surface](docs/tool-surface.md) | Serving fewer tools with `--tools`, what a typed operand may contain, and how the control-flow and TTD tools behave |
 | [Sessions and session handles](docs/sessions.md) | `session_id` routing, the four-session cap, `interrupt`, progress notifications, and recovering a parked attach |
 | [Kernel connection profiles](docs/kernel-profiles.md) | Keeping a KDNET debug key out of tool arguments and out of the client's transcript |
 | [Hypervisor debugging](docs/hypervisor-debugging.md) | Attach to the Microsoft hypervisor through KDNET, with target identity, limitations, and a separate live test |
+| [Managed-code debugging](docs/managed-code.md) | The opt-in structured SOS workflow, provider setup/evidence, heap-to-root path, and sparse-dump contract |
 | [Secure Kernel research](docs/secure-kernel/README.md) | Capture inspection, live VTL1 reads, the initialized kernel stop/step result, and the operator-provider control contract |
 | [Structured results](docs/structured-results.md) | Which tools answer with `structuredContent`, what each carries, and the error categories a caller can branch on |
 | [Transactional batches](docs/debug-batch.md) | `debug_batch`: a mutating sequence whose cleanup runs on every path it can be aimed at, including a timeout or a disconnect |
@@ -166,7 +167,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 
 ## Tools
 
-105 tools in nine `--tools` groups; the rows below split some of those groups by theme. The
+108 tools in ten `--tools` groups; the rows below split some of those groups by theme. The
 `--tools` column is the name that selects one — see
 [Serving fewer tools](docs/tool-surface.md#serving-fewer-tools---tools).
 
@@ -186,10 +187,11 @@ native analysis of it works and always has — and says so in the opener's `limi
 | User Segment Heap | `allocator` | `heap_list`, `heap_allocations`, `heap_chunk`, `heap_census`, `heap_diagnostics` |
 | Structure walk | `allocator` | `walk_memory` |
 | Raw     | `inspect` | `execute` — run any debugger command, returns full text output |
+| Managed code (extra) | `managed` | `managed_triage` — independently statused runtime/provider, thread, managed/mixed stack, current-exception and module sections; `managed_heap` — a bounded type census and optional filtered object addresses; `managed_object` — bounded fields and, by default, GC-root evidence. Every section names its runtime, worker architecture, SOS provider version and source command. Missing CLR pages are `unavailable`, never an empty heap. This parsed-provider group is omitted by default; name it or use `--tools all`. |
 | Secure Kernel (extra) | `securekernel` | Capture: `open_sk_capture`, `sk_modules`, `sk_read_memory`, `sk_symbol`. Live selected-VP control: `open_sk_live_control`, `sk_live_arm`, `sk_live_wait`, `sk_live_break`, `sk_live_registers`, `sk_live_read_memory`, `sk_live_write_memory`, `sk_live_step`, `sk_live_continue_to_breakpoints`, `sk_live_continue_to_software_breakpoints`, `sk_live_continue`, plus the manifest-pinned `sk_service_trace` / `sk_service_trace_read` lifecycle, the managed `open_sk_kd` facade, and the one-handle `open_sk_debugger` composite. VTL0 call tracing on an ordinary kernel session: `sk_call_trace`, `sk_call_trace_read`. Hypervisor transitions in a distinct hypervisor KD session: `hv_transition_trace`, `hv_transition_trace_read`. A live session may arm additional selected VPs through independently validated providers. This extra group is omitted by default; name it or use `--tools all`. Capture needs an admitted Windows SDK saved-state provider root; live control needs startup policy, an operator-installed h3probe driver (or custom provider) and an exact-build `vmwp` profile. Writes and software breakpoints additionally need explicit startup-policy authority and a bounded instruction-coherent transport capability; the first software-breakpoint slice and semantic tracer require a Hyper-V VM proved to have one vCPU. |
 
-The ordinary eight groups are served by default; the `securekernel` extra is opt-in. Explicit
-`--tools all` serves all 105. `--tools session,inspect,crash` cuts the surface to thirty-five
+The ordinary eight groups are served by default; the `managed` and `securekernel` extras are
+opt-in. Explicit `--tools all` serves all 108. `--tools session,inspect,crash` cuts the surface to thirty-five
 tools, and a `--listen` client can be given a different surface from the run's default. The exact
 byte figures are **not restated here**: they live in the
 [`docs/tool-surface.md`](docs/tool-surface.md) tables, which

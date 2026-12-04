@@ -11,6 +11,7 @@ crate compiles against stays identical — so the unit tests keep passing and cl
 cargo test --test mcp_smoke              # protocol tier (default)
 $env:WINDBG_MCP_SMOKE_DUMP = "1"; cargo test --test mcp_smoke   # + the debugger tier
 $env:WINDBG_MCP_SMOKE_TTD  = "1"; cargo test --test mcp_smoke   # + the TTD tier (elevated)
+$env:WINDBG_MCP_MANAGED_DOTNET = "C:\path\to\x64\dotnet.exe"; $env:WINDBG_MCP_SOS_PATH = "C:\path\to\sos.dll"; cargo test --target x86_64-pc-windows-msvc --test mcp_smoke a_current_dotnet_x64_dump_answers_managed_triage_and_marks_missing_heap_pages -- --nocapture
 $env:WINDBG_MCP_SMOKE_SK_CAPTURE = "<a .vmrs>"; cargo test --test mcp_smoke   # + the capture tier
 $env:WINDBG_MCP_SMOKE_SK_LIVE = "<private config.json>"; cargo test --test mcp_smoke -- --ignored --exact a_live_secure_kernel_session_stops_steps_inspects_resumes_and_closes
 $env:WINDBG_MCP_SMOKE_H3PROBE = "<private driver config.json>"; cargo test --test h3probe_live -- --ignored --exact h3probe_driver_qualifies_on_a_disposable_vm --nocapture
@@ -52,6 +53,7 @@ clock says *some* tier had work to do; which one is a `RAN:`/`SKIPPED` line, not
 | **MessageManager CTF** | `--ignored` + live-kernel gate + `WINDBG_MCP_SMOKE_CTF=1` | the challenge VM, WinRM, full `nt` symbols | the real driver and retained `Tgsm` pool objects through the shipped MCP transport |
 | **TTD** | `WINDBG_MCP_SMOKE_TTD=1` | `TTD.exe`, **elevation**, and a WinDbg engine payload beside the binary to replay what it records — both benches' came from `setup.md`'s unpacked `.msixbundle` rather than from an installed package, the ARM64 one as of 2026-08-29 | that `record_trace` records the program it was given and reports a finished recording as one, and that a TTD query returns records rather than bare indices |
 | **32-bit managed target** | a 32-bit `dbgeng.dll` in an `x86` directory beside the binary under test | that engine, `x86\windbg-mcp.exe` beside it, and the `csc.exe` every stock Windows ships — it compiles and dumps its own fixture | that a 32-bit dump **and** a 32-bit live process are each opened by a worker of *their* architecture, so 32-bit SOS loads — which this server's own engine cannot do at all |
+| **Current .NET managed workflow** | `WINDBG_MCP_MANAGED_DOTNET=<x64 dotnet.exe>` | an x64 current-.NET SDK/runtime and a compatible SOS, optionally selected by `WINDBG_MCP_SOS_PATH` | the W7 full-dump runtime/exception/managed+mixed-stack/module and heap→object→root path, plus a deliberately small dump whose missing heap pages must be `unavailable` |
 | **Live (other)** | manual | a test driver on a kernel target | see [Manual checklist](#manual-checklist) |
 
 The protocol tier rides `cargo test`, so CI already runs it. The debugger tier is opt-in
@@ -2495,6 +2497,12 @@ wrong answer to find:
   this test "failed" by printing a perfectly good one. Same trap as `!analyze` versus
   `!ext.analyze -v` elsewhere in this document.
 
+W7 extends both x86 tests beyond that routing proof. The dump drives `managed_triage`, filters
+`managed_heap` to the fixture's rooted type, passes a returned address to `managed_object`, and
+requires object fields plus root evidence. The live test calls `managed_triage` and asserts the
+reported `worker_arch` is x86. These use the same C# source as the current-.NET tier, so provider
+differences are measured against one workload rather than two hand-written expectations.
+
 **A source edit invalidates the 32-bit worker, and the failure names the target rather than the
 build.** `WorkerMessage::Ready` carries the build identity and the supervisor refuses a mismatch,
 so an `x86\windbg-mcp.exe` from before your last edit is turned away and the session falls back to
@@ -2512,6 +2520,34 @@ second are not ordered. Copying that artifact and reporting success would hand b
 failure above, so `ensure_x86_worker` re-reads the worker's `ProductVersion` after placing it,
 deletes a stale artifact to deny cargo the reuse, and asks once more; a second failure reports
 itself as a stale build rather than as a missing worker.
+
+## The current-.NET x64 managed workflow tier
+
+This is opt-in because the repository does not install an SDK or SOS. Point it at an **x64**
+`dotnet.exe` and a compatible provider, then run the one exact test:
+
+```pwsh
+$env:WINDBG_MCP_MANAGED_DOTNET = "C:\dotnet-x64\dotnet.exe"
+$env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
+$env:CARGO_PROFILE_DEV_DEBUG = "0"       # avoids emulated-x64 PDB linker limits on ARM64 hosts
+$env:CARGO_PROFILE_TEST_DEBUG = "0"
+cargo test --target x86_64-pc-windows-msvc --test mcp_smoke `
+  a_current_dotnet_x64_dump_answers_managed_triage_and_marks_missing_heap_pages -- --nocapture
+```
+
+The harness builds `tests/fixtures/managed/ManagedFixture.csproj`, creates a full dump and a small
+dump, and drives the public opt-in tools rather than raw extension commands. On the full dump it
+requires runtime and provider provenance, the caught exception, managed and mixed stacks, managed
+modules, a filtered heap object, object fields and a GC root. On the small dump it requires
+`managed_heap.analysis_status: unavailable` with a missing-page explanation; an empty successful
+census fails the test.
+
+The accepted fixture set was also captured raw under `tests/fixtures/managed/captures`: .NET
+10.0.15 x64 full/small and .NET Framework 4.8.9032 x86. Unit parser tests consume those captures,
+while this tier proves that provider discovery, worker routing and the MCP schemas still compose on
+a current runtime. On an x64 host the explicit cargo target is redundant; on an ARM64 host it is
+what makes both the server worker and the SDK fixture use x64, and thus tests the promised route
+rather than ARM64 SOS by accident.
 
 ## Manual checklist
 
