@@ -1,0 +1,1 @@
+.load C:\WINDOWS\system32\config\systemprofile\.dotnet\sos\sos.dll

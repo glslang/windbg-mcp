@@ -1,0 +1,10 @@
+!sos.dumpobj 09dd330c
+Name:        WindbgMcpManagedFixture.RootedObject
+MethodTable: 03a44e88
+EEClass:     03a41354
+Size:        16(0x10) bytes
+File:        C:\workspace\managed-framework-x86.exe
+Fields:
+      MT    Field   Offset                 Type VT     Attr    Value Name
+6f3bac14  4000001        4        System.String  0 instance 09dd22c4 Marker
+6f3bae60  4000002        8        System.Object  0 instance 09dd2300 Child

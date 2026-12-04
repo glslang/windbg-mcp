@@ -1,0 +1,8 @@
+.chain
+Extension DLL search Path:
+    C:\workspace\w7-engine-x64\x86\WINXP;C:\workspace\w7-engine-x64\x86\winext;C:\workspace\w7-engine-x64\x86\winext\arcade;C:\workspace\w7-engine-x64\x86\pri;C:\workspace\w7-engine-x64\x86;C:\WINDOWS\system32\config\systemprofile\AppData\Local\Dbg\EngineExtensions32;C:\workspace\w7-engine-x64\x86;C:\Program Files\Parallels\Parallels Tools\Applications;C:\WINDOWS\system32;C:\WINDOWS;C:\WINDOWS\System32\Wbem;C:\WINDOWS\System32\WindowsPowerShell\v1.0\;C:\WINDOWS\System32\OpenSSH\;C:\Program Files\nodejs;C:\Users\Admin\AppData\Roaming\npm;C:\Program Files\Git\cmd;C:\Program Files\GitHub CLI\;C:\tools\ttd;C:\WINDOWS\system32\config\systemprofile\AppData\Local\Microsoft\WindowsApps;C:\WINDOWS\system32\config\systemprofile\.dotnet\tools
+Extension DLL chain:
+    C:\Windows\Microsoft.NET\Framework\v4.0.30319\sos.dll: image 4.8.9032.0, API 1.0.0, built Fri Apr  8 22:22:33 2022
+        [path: C:\Windows\Microsoft.NET\Framework\v4.0.30319\sos.dll]
+    dbghelp: image 10.0.26100.1742, API 10.0.6, 
+        [path: C:\workspace\w7-engine-x64\x86\dbghelp.dll]

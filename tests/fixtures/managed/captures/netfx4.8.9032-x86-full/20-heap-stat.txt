@@ -1,0 +1,80 @@
+!sos.dumpheap -stat
+Statistics:
+      MT    Count    TotalSize Class Name
+6f3bd5a4        1           12 System.Collections.Generic.GenericEqualityComparer`1[[System.String, mscorlib]]
+6f3bcacc        1           12 System.Security.HostSecurityManager
+6f3bc060        1           12 System.Collections.Generic.ObjectEqualityComparer`1[[System.Type, mscorlib]]
+6f3bca50        1           16 System.Security.Policy.Evidence+EvidenceLockHolder
+6f3b9fe8        1           16 System.Security.Policy.AssemblyEvidenceFactory
+03a44e88        1           16 WindbgMcpManagedFixture.RootedObject
+6f3b9f30        1           20 Microsoft.Win32.SafeHandles.SafePEFileHandle
+6f351304        1           20 System.IO.Stream+NullStream
+6f350edc        1           20 Microsoft.Win32.SafeHandles.SafeFileMappingHandle
+6f350e8c        1           20 Microsoft.Win32.SafeHandles.SafeViewOfFileHandle
+6f350df8        1           20 System.Text.InternalEncoderBestFitFallback
+70b6b240        1           24 Microsoft.Win32.NativeMethods+TokenPrivileges
+6f3b9448        1           24 System.OperatingSystem
+6f350fb8        1           24 System.IO.TextWriter+SyncTextWriter
+6f350e48        1           24 System.Text.InternalDecoderBestFitFallback
+6f3bcec4        1           28 System.Text.UTF8Encoding+UTF8EncodingSealed
+6f3baefc        1           28 System.SharedStatics
+6f367784        1           28 System.Runtime.Serialization.SafeSerializationManager
+6f35114c        1           28 System.IO.__ConsoleStream
+6f3510f4        1           28 Microsoft.Win32.Win32Native+InputRecord
+6f350aa4        1           28 System.Text.EncoderNLS
+6f3bcd64        2           32 System.Text.DecoderReplacementFallback
+6f3bcd14        2           32 System.Text.EncoderReplacementFallback
+6f3bcb40        1           32 System.Text.UnicodeEncoding
+6f3b9f90        1           32 System.Security.Policy.PEFileEvidenceFactory
+6f3b93d8        1           32 Microsoft.Win32.Win32Native+OSVERSIONINFO
+6f3bc55c        3           36 System.Int32
+6f3bb61c        1           36 System.Security.PermissionSet
+70b38204        2           40 Microsoft.Win32.SafeHandles.SafeProcessHandle
+6f3bce38        2           40 Microsoft.Win32.SafeHandles.SafeFileHandle
+6f3bb598        1           40 System.Security.Policy.Evidence
+6f3b9784        2           40 Microsoft.Win32.SafeHandles.SafeRegistryHandle
+6f3b9410        1           40 Microsoft.Win32.Win32Native+OSVERSIONINFOEX
+6f3bc92c        1           44 System.Threading.ReaderWriterLock
+6f3bd3dc        1           48 System.Collections.Generic.Dictionary`2[[System.String, mscorlib],[System.Globalization.CultureData, mscorlib]]
+6f3bd054        1           48 System.Collections.Hashtable+bucket[]
+6f3bb770        1           48 System.Collections.Generic.Dictionary`2[[System.Type, mscorlib],[System.Security.Policy.EvidenceTypeDescriptor, mscorlib]]
+6f3b9e90        4           48 System.UInt16
+6f3b9500        1           48 System.Collections.Generic.Dictionary`2[[System.String, mscorlib],[System.AppContext+SwitchValueState, mscorlib]]
+6f3bd004        1           52 System.Collections.Hashtable
+6f3bc0a8        1           52 System.Type[]
+6f3bb53c        1           52 System.Threading.Thread
+6f3bd388        2           56 System.Text.StringBuilder
+6f3bc974        2           56 System.Reflection.RuntimeAssembly
+6f3bdac4        1           60 System.IO.StreamWriter
+6f3bd6d8        1           60 System.Collections.Generic.Dictionary`2+Entry[[System.String, mscorlib],[System.Globalization.CultureData, mscorlib]][]
+6f3c317c        1           72 System.IO.FileStream
+6f3bd0e4        1           72 System.IO.UnmanagedMemoryStream
+6f3bae60        6           72 System.Object
+6f350cf0        1           72 System.Text.SBCSCodePageEncoding
+6f3c2dcc        1           84 System.InvalidOperationException
+6f3bd348        1           84 System.Globalization.CalendarData
+6f3bade4        1           84 System.ExecutionEngineException
+6f3bada0        1           84 System.StackOverflowException
+6f3bad58        1           84 System.OutOfMemoryException
+6f3bad04        1           84 System.Exception
+6f3bd29c        4           96 System.Version
+6f370ca0        2           96 System.SByte[]
+6f3bd304        1          104 System.Globalization.CalendarData[]
+6f3baf3c        1          112 System.AppDomain
+033c7db0       11          126      Free
+6f3bd81c        1          132 System.Globalization.NumberFormatInfo
+6f3bb2c0        2          136 System.AppDomainSetup
+6f3bd1b0        2          144 System.Globalization.CultureInfo
+70b3a6b4        1          164 System.Diagnostics.Process
+6f3bae28        2          168 System.Threading.ThreadAbortException
+6f3bc788        3          468 System.Collections.Generic.Dictionary`2+Entry[[System.Type, mscorlib],[System.Security.Policy.EvidenceTypeDescriptor, mscorlib]][]
+6f3b971c        3          468 System.Collections.Generic.Dictionary`2+Entry[[System.String, mscorlib],[System.AppContext+SwitchValueState, mscorlib]][]
+6f3bd268        2          616 System.Globalization.CultureData
+6f3bb4a0       19          700 System.String[]
+6f3bc520       14          708 System.Int32[]
+6f3bbc5c       28          784 System.RuntimeType
+6f3bb38c       13         1230 System.Char[]
+6f3bdd14        2         4377 System.Byte[]
+6f3bac14      212         8918 System.String
+6f3baeb4        6        17748 System.Object[]
+Total 402 objects

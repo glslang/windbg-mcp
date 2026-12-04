@@ -1,0 +1,50 @@
+dx -r2 @$curprocess
+@$curprocess     : managed-framework-x86.exe
+    Name             : managed-framework-x86.exe
+        Length           : 0x19
+    Id               : 0xd60
+    Index            : 0x0
+    Handle           : 0xd60
+    Threads         
+        [0x26e4]         : managed_framework_x86!COM+_Entry_Point <PERF> (managed_framework_x86+0x2dde) (00e42dde) 
+        [0x1430]         : ntdll!#TppWorkerThread (773fceb0) 
+        [0x6e8]          : ntdll!#TppWorkerThread (773fceb0) 
+        [0x1120]         : ntdll!#TppWorkerThread (773fceb0) 
+        [0x754]          : clr!DebuggerRCThread::ThreadProcStatic (716598c0) 
+        [0x2414]         : clr!Thread::intermediateThreadProc (715aaaf0) 
+    Modules         
+        [0x0]            : C:\workspace\managed-framework-x86.exe
+        [0x1]            : C:\Windows\System32\dbghelp.dll
+        [0x2]            : C:\Windows\assembly\NativeImages_v4.0.30319_32\mscorlib\b3cf609737eb90073e35cdc30c3a3c75\mscorlib.ni.dll
+        [0x3]            : C:\Windows\assembly\NativeImages_v4.0.30319_32\System\b6e2a986346601fc8ac3c6853a10e199\System.ni.dll
+        [0x4]            : C:\Windows\Microsoft.NET\Framework\v4.0.30319\clr.dll
+        [0x5]            : C:\Windows\System32\version.dll
+        [0x6]            : C:\Windows\System32\dbgcore.dll
+        [0x7]            : C:\Windows\Microsoft.NET\Framework\v4.0.30319\clrjit.dll
+        [0x8]            : C:\Windows\System32\ucrtbase_clr0400.dll
+        [0x9]            : C:\Windows\System32\VCRUNTIME140_CLR0400.dll
+        [0xa]            : C:\Windows\Microsoft.NET\Framework\v4.0.30319\mscoreei.dll
+        [0xb]            : C:\Windows\System32\mscoree.dll
+        [0xc]            : C:\Windows\System32\kernel.appcore.dll
+        [0xd]            : C:\Windows\System32\msvcp_win.dll
+        [0xe]            : C:\Windows\System32\bcryptPrimitives.dll
+        [0xf]            : C:\Windows\System32\win32u.dll
+        [0x10]           : C:\Windows\System32\sechost.dll
+        [0x11]           : C:\Windows\SysWOW64\psapi.dll
+        [0x12]           : C:\Windows\System32\shlwapi.dll
+        [0x13]           : C:\Windows\System32\oleaut32.dll
+        [0x14]           : C:\Windows\System32\ole32.dll
+        [0x15]           : C:\Windows\System32\gdi32full.dll
+        [0x16]           : C:\Windows\System32\combase.dll
+        [0x17]           : C:\Windows\System32\ucrtbase.dll
+        [0x18]           : C:\Windows\System32\rpcrt4.dll
+        [0x19]           : C:\Windows\System32\user32.dll
+        [0x1a]           : C:\Windows\System32\KERNELBASE.dll
+        [0x1b]           : C:\Windows\System32\gdi32.dll
+        [0x1c]           : C:\Windows\System32\advapi32.dll
+        [0x1d]           : C:\Windows\System32\msvcrt.dll
+        [0x1e]           : C:\Windows\System32\kernel32.dll
+        [0x1f]           : C:\Windows\System32\xtajit.dll
+        [0x20]           : C:\Windows\System32\ntdll.dll
+    Environment     
+        EnvironmentBlock [Type: _PEB]

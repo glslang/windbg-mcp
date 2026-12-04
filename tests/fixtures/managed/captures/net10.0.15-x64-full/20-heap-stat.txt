@@ -1,0 +1,192 @@
+!sos.dumpheap -stat
+Statistics:
+          MT Count TotalSize Class Name
+7ffcb1f06b28     1        24 System.Reflection.Metadata.TypeNameParseOptions
+7ffcb1e51e80     1        24 System.Collections.Generic.StringEqualityComparer
+7ffcb1e55ab0     1        24 System.OrdinalCaseSensitiveComparer
+7ffcb1e550a8     1        24 System.Collections.Generic.NonRandomizedStringEqualityComparer+OrdinalIgnoreCaseComparer
+7ffcb1e55eb0     1        24 System.OrdinalIgnoreCaseComparer
+7ffcb1ec94f0     1        24 System.Collections.Generic.ObjectEqualityComparer<System.RuntimeType>
+7ffcb1ecd538     1        24 System.Reflection.Missing
+7ffcb1ecd6b8     1        24 System.Type+<>c
+7ffcb1edef88     1        24 System.DBNull
+7ffcb1f05a08     1        24 System.Collections.Generic.GenericEqualityComparer<System.UInt64>
+7ffcb1f45bb8     1        24 System.Collections.Generic.GenericEqualityComparer<System.Int32>
+7ffcb1f470b8     1        24 System.Collections.Generic.Dictionary<System.Int32, System.Diagnostics.Tracing.EventSource+EventMetadata>+KeyCollection
+7ffcb1f71ee0     1        24 System.Collections.Generic.GenericArraySortHelper<System.Int32>
+7ffcb1f729f0     1        24 System.Collections.Generic.Dictionary<System.String, System.Type>+ValueCollection
+7ffcb1f76938     1        24 System.Collections.Generic.Dictionary<System.UInt64, System.String>+KeyCollection
+7ffcb1f775a8     1        24 System.Collections.Generic.GenericArraySortHelper<System.UInt64>
+7ffcb1f77cf8     1        24 System.Collections.Generic.Dictionary<System.String, System.String>+KeyCollection
+7ffcb1f719e8     1        24 System.Collections.Generic.GenericArraySortHelper<System.String>
+7ffcb1f7a998     1        24 System.Collections.Generic.GenericComparer<System.String>
+7ffcb1f7e8c0     1        24 System.Diagnostics.Tracing.EventPipeMetadataGenerator
+7ffcb1f92a60     1        24 System.Diagnostics.Tracing.PropertyValue+<>c
+7ffcb1f9e6c8     1        24 System.IO.Stream+NullStream
+7ffcb1fc4fe0     1        24 System.Threading.Tasks.Task+<>c
+7ffcb1fcf3f0     1        24 System.Threading.AsyncLocal<System.Boolean>
+7ffcb1fcfc40     1        24 System.Runtime.Serialization.DeserializationTracker
+7ffcb1e5c418     1        32 System.Diagnostics.Tracing.ActivityTracker
+7ffcb1e63828     1        32 System.Collections.Generic.List<System.Func<System.Diagnostics.Tracing.EventSource>>
+7ffcb1e6efc8     1        32 System.Collections.Generic.List<System.Diagnostics.Tracing.EtwEventProvider+SessionInfo>
+7ffcb1e682d0     1        32 System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<System.Diagnostics.Tracing.EtwEventProvider+SessionInfo, System.Boolean>>
+7ffcb1eb46e8     1        32 System.Collections.Generic.List<System.WeakReference<System.Diagnostics.Tracing.EventSource>>
+7ffcb1ed56f0     1        32 System.Diagnostics.Tracing.EventSourceAttribute[]
+7ffcb1ed5880     1        32 System.Collections.Generic.List<System.String>
+7ffcb1f5d298     1        32 System.Collections.Generic.List<System.UInt64>
+7ffcb1f97f98     1        32 WindbgMcpManagedFixture.RootedObject
+7ffcb1fc6838     1        32 System.IO.FileStream
+7ffcb1fd4408     1        32 Microsoft.Win32.SafeHandles.SafeTokenHandle
+7ffcb1fd2470     1        32 Microsoft.Win32.SafeHandles.SafeProcessHandle
+7ffcb1eb4c78     1        40 System.WeakReference<System.Diagnostics.Tracing.EventSource>[]
+7ffcb1ebbf28     1        40 System.Diagnostics.Tracing.EventSourceAttribute
+7ffcb1edb1e0     1        40 System.Reflection.CerHashtable<System.String, System.RuntimeType[]>+Table
+7ffcb1f57898     1        40 System.Reflection.CerHashtable<System.String, System.Reflection.RuntimeFieldInfo[]>+Table
+7ffcb1fc3800     1        40 System.Threading.Tasks.TaskFactory
+7ffcb1fc5668     1        40 System.IO.TextWriter+NullTextWriter
+7ffcb1e54e50     2        48 System.Collections.Generic.NonRandomizedStringEqualityComparer+OrdinalComparer
+7ffcb1e5a870     2        48 System.Diagnostics.Tracing.TraceLoggingEventHandleTable
+7ffcb1e9b590     2        48 Internal.Win32.RegistryKey
+7ffcb1eb4608     2        48 System.WeakReference<System.Diagnostics.Tracing.EventSource>
+7ffcb1f70a40     2        48 System.Collections.Generic.Dictionary<System.Int32, System.String>+KeyCollection
+7ffcb1f7b0c0     1        48 System.Runtime.CompilerServices.GenericCache<System.Runtime.CompilerServices.VirtualDispatchHelpers+VirtualResolutionData, System.IntPtr>
+7ffcb1f9cd98     1        48 System.ConsolePal+WindowsConsoleStream
+7ffcb1fc5f08     1        48 System.Text.OSEncoder
+7ffcb1fcaa70     1        48 System.IO.TextWriter+SyncTextWriter
+7ffcb1edab80     1        56 System.RuntimeType+RuntimeTypeCache+MemberInfoCache<System.RuntimeType>
+7ffcb1e58238     2        64 System.Guid
+7ffcb1e675b8     1        64 System.Diagnostics.Tracing.EtwEventProvider+SessionInfoCallback
+7ffcb1ec6410     1        64 System.Collections.Generic.HashSet<System.RuntimeType>
+7ffcb1ed66c0     2        64 System.Collections.Generic.List<System.Int32>
+7ffcb1f7ac40     1        64 System.Comparison<System.String>
+7ffcb1f9b210     1        64 System.Text.OSEncoding
+7ffcb1fc2688     1        64 System.Threading.ContextCallback
+7ffcb1fc8460     1        64 System.IO.Strategies.SyncWindowsFileStreamStrategy
+7ffcb1ed0100     3        72 System.Text.EncoderReplacementFallback
+7ffcb1ecfcd0     3        72 System.Text.DecoderReplacementFallback
+7ffcb1fc4b78     1        72 System.Threading.Tasks.Task<System.Threading.Tasks.VoidTaskResult>
+7ffcb1db22f8     1        72 System.Threading.Thread
+7ffcb1e70818     1        72 Microsoft.Win32.SafeHandles.SafeFileHandle
+7ffcb1fc7710     1        72 System.IO.Strategies.BufferedFileStreamStrategy
+7ffcb1dbae28     1        80 System.Collections.Generic.Dictionary<System.String, System.Object>
+7ffcb1e64858     2        80 System.Func<System.Diagnostics.Tracing.EventSource>[]
+7ffcb1e5dbb0     1        80 System.Collections.Generic.Dictionary<System.Guid, System.Diagnostics.Tracing.EventSource+OverrideEventProvider>
+7ffcb1e5c6a8     1        80 System.Collections.Generic.Dictionary<System.String, System.Diagnostics.Tracing.EventSource+OverrideEventProvider>
+7ffcb1e9f378     2        80 System.Reflection.RuntimeModule
+7ffcb1ebd488     1        80 System.Collections.Generic.Dictionary<System.Int32, System.Diagnostics.Tracing.EventSource+EventMetadata>
+7ffcb1ed6fc8     1        80 System.Collections.Generic.Dictionary<System.String, System.Collections.Generic.List<System.Int32>>
+7ffcb1edb2f8     1        80 System.RuntimeType[][]
+7ffcb1f04268     1        80 System.Collections.Generic.Dictionary<System.UInt64, System.String>
+7ffcb1f23198     1        80 System.Buffers.AsciiCharSearchValues<System.Buffers.IndexOfAnyAsciiSearcher+Default, System.Buffers.SearchValues+FalseConst>
+7ffcb1f53590     2        80 System.Reflection.CerHashtable<System.String, System.Reflection.RuntimeMethodInfo[]>+Table
+7ffcb1f579b0     1        80 System.Reflection.RuntimeFieldInfo[][]
+7ffcb1ed9808     1        80 System.Collections.Generic.Dictionary<System.String, System.Type>
+7ffcb1f7bde8     1        80 System.Collections.Generic.Dictionary<System.String, System.Globalization.CultureData>
+7ffcb1e6f9d0     1        88 System.Diagnostics.Tracing.EtwEventProvider+SessionInfo[]
+7ffcb1e6fc10     2        96 System.Collections.Generic.KeyValuePair<System.Diagnostics.Tracing.EtwEventProvider+SessionInfo, System.Boolean>[]
+7ffcb1cb4738     4        96 System.Object
+7ffcb1ecf840     2        96 System.Text.UTF8Encoding+UTF8EncodingSealed
+7ffcb1f59d38     1        96 System.Collections.Generic.Dictionary<System.String, System.Type>+Entry[]
+7ffcb1d8afd8     4        96 System.Char
+7ffcb1f7e4d8     1        96 System.Collections.Generic.Dictionary<System.String, System.Globalization.CultureData>+Entry[]
+7ffcb1f93f50     1        96 System.Collections.Generic.Dictionary<System.String, System.Diagnostics.Tracing.EventSource+OverrideEventProvider>+Entry[]
+7ffcb1f9dce0     1       104 System.IO.StreamWriter
+7ffcb1db08c8     1       120 System.OutOfMemoryException
+7ffcb1db09f0     1       120 System.StackOverflowException
+7ffcb1db0b18     1       120 System.ExecutionEngineException
+7ffcb1f93c70     1       120 System.Collections.Generic.Dictionary<System.Guid, System.Diagnostics.Tracing.EventSource+OverrideEventProvider>+Entry[]
+7ffcb1ec7658     1       120 System.InvalidOperationException
+7ffcb1e9b698     4       128 Internal.Win32.SafeHandles.SafeRegistryHandle
+7ffcb1e64e08     6       144 System.WeakReference<System.Diagnostics.Tracing.EventProvider>
+7ffcb1ebcb58     1       152 System.Diagnostics.Tracing.ManifestBuilder
+7ffcb1ed84d0     2       160 System.Collections.Generic.Dictionary<System.Int32, System.String>
+7ffcb1f536a8     2       160 System.Reflection.RuntimeMethodInfo[][]
+7ffcb1ece990     3       168 System.RuntimeType+RuntimeTypeCache+MemberInfoCache<System.Reflection.RuntimePropertyInfo>
+7ffcb1eb41f8     2       176 System.Diagnostics.Tracing.EventCommandEventArgs
+7ffcb1f98908     2       176 System.SByte[]
+7ffcb1e5a690     1       184 System.Diagnostics.Tracing.NativeRuntimeEventSource
+7ffcb1e58af0     3       192 System.Func<System.Diagnostics.Tracing.EventSource>
+7ffcb1eb11e8     4       192 System.Reflection.RuntimeAssembly
+7ffcb1e64a68     3       192 System.Diagnostics.Tracing.EventPipeEventProvider
+7ffcb1ecd168     3       192 System.Reflection.MemberFilter
+7ffcb1f53428     6       192 System.Reflection.Emit.GenericMethodInfo
+7ffcb1f57c30     6       192 System.Reflection.Emit.GenericFieldInfo
+7ffcb1ec9868     1       200 System.Collections.Generic.HashSet<System.RuntimeType>+Entry[]
+7ffcb1ed2ef8     5       200 System.Reflection.CerHashtable<System.String, System.Reflection.RuntimePropertyInfo[]>+Table
+7ffcb1e5a938     2       208 System.IntPtr[]
+7ffcb1d96f88     9       216 System.UInt32
+7ffcb1e96460     2       224 System.Globalization.CultureInfo
+7ffcb1ed4cb8     8       224 System.Reflection.MethodBase+InvokerArgFlags[]
+7ffcb1e5b750     3       264 System.Diagnostics.Tracing.EtwEventProvider
+7ffcb1db6a70    11       264 System.RuntimeTypeHandle
+7ffcb1e9d940     5       280 System.RuntimeType+ActivatorCache
+7ffcb1e50848     1       288 System.Collections.Generic.Dictionary<System.String, System.Object>+Entry[]
+7ffcb1f4c1d0    12       288 System.Reflection.Emit.DynamicScope
+7ffcb1f56da0     4       288 System.Reflection.RtFieldInfo
+7ffcb1fcdcc0     1       288 System.Diagnostics.Process
+7ffcb1eb37e0     4       320 System.Collections.Generic.Dictionary<System.String, System.String>
+7ffcb1ebf658     6       336 System.RuntimeType+RuntimeTypeCache+MemberInfoCache<System.Reflection.RuntimeMethodInfo>
+7ffcb1d87520    15       360 System.Int32
+7ffcb1f5c598     2       368 System.UInt64[]
+7ffcb1e5bd50     6       384 System.Diagnostics.Tracing.EventSource+OverrideEventProvider
+7ffcb1f51ba0    12       384 System.Collections.Generic.List<System.Object>
+7ffcb1f47b20     6       384 System.Reflection.InvokerEmitUtil+InvokeFunc_ObjSpanArgs
+7ffcb1ebc308    16       384 System.Diagnostics.Tracing.EventTask
+7ffcb1ebc458    16       384 System.Diagnostics.Tracing.EventOpcode
+7ffcb1edc0c0     7       392 System.RuntimeType+RuntimeTypeCache+MemberInfoCache<System.Reflection.RuntimeFieldInfo>
+7ffcb1f92fe8     1       400 System.Diagnostics.Tracing.RuntimeEventSource
+7ffcb1eceaa8    12       488 System.Reflection.RuntimePropertyInfo[]
+7ffcb1ed3020     5       512 System.Reflection.RuntimePropertyInfo[][]
+7ffcb1f50a80    12       576 System.Reflection.Emit.ScopeTree
+7ffcb1ed3db8     8       640 System.Reflection.MethodBaseInvoker
+7ffcb1f7f518    10       640 System.Diagnostics.Tracing.ScalarTypeInfo
+7ffcb1f92580    10       640 System.Func<System.Object, System.Diagnostics.Tracing.PropertyValue>
+7ffcb1ec0fa8    29       696 System.RuntimeMethodHandle
+7ffcb1edc9f0     9       856 System.Reflection.FieldInfo[]
+7ffcb1d994e8    36       864 System.Int64
+7ffcb1f54690    12       864 System.Reflection.Emit.DynamicResolver
+7ffcb1e98000     2       896 System.Globalization.CultureData
+7ffcb1ed4700    14       896 System.Reflection.InvokerEmitUtil+InvokeFunc_RefArgs
+7ffcb1ece2e8     9       936 System.Reflection.RuntimePropertyInfo
+7ffcb1ec7390    24       984 System.Type[]
+7ffcb1f4c8d0    24     1,152 System.Reflection.Emit.SignatureHelper
+7ffcb1f49aa0    12     1,536 System.Reflection.Emit.DynamicMethod
+0124d0e41e70    76     1,824 Free
+7ffcb1f491a8    12     1,824 System.Reflection.Emit.DynamicILGenerator
+7ffcb1edc920    20     2,432 System.Reflection.RuntimeFieldInfo[]
+7ffcb1f590d0    53     2,544 System.Text.StringBuilder
+7ffcb1ec22a8     2     3,408 System.Reflection.MethodInfo[]
+7ffcb1cba180    90     3,600 System.RuntimeType
+7ffcb1e58588   153     3,672 System.Diagnostics.Tracing.EventKeywords
+7ffcb1e584e0   154     3,696 System.Diagnostics.Tracing.EventLevel
+7ffcb1f466b0   154     3,696 System.Reflection.RuntimeExceptionHandlingClause[]
+7ffcb1f46a40   154     3,696 System.Reflection.RuntimeLocalVariableInfo[]
+7ffcb1f05358     5     3,792 System.Collections.Generic.Dictionary<System.UInt64, System.String>+Entry[]
+7ffcb1d90000   158     3,792 System.Byte
+7ffcb1edc5a8    64     4,096 System.Reflection.MdFieldInfo
+7ffcb1f05cd0   155     4,952 System.Diagnostics.Tracing.EventAttribute[]
+7ffcb1f59238    55     4,952 System.Char[]
+7ffcb1e9e3a8    32     5,376 System.RuntimeType+RuntimeTypeCache
+7ffcb1f4a1f0   226     5,424 System.Reflection.Emit.OpCode
+7ffcb1e980e0    22     5,752 System.String[]
+7ffcb1f7b570     2     6,384 System.Runtime.CompilerServices.GenericCache<System.Runtime.CompilerServices.VirtualDispatchHelpers+VirtualResolutionData, System.IntPtr>+Entry[]
+7ffcb1ec12b0    31     7,256 System.Reflection.RuntimeMethodInfo[]
+7ffcb1ecbb00   166     7,968 System.Reflection.CustomAttributeRecord[]
+7ffcb1ed9620     9     9,264 System.Collections.Generic.Dictionary<System.Int32, System.String>+Entry[]
+7ffcb1f46028   154     9,856 System.Reflection.RuntimeMethodBody
+7ffcb1ebc508   155     9,920 System.Diagnostics.Tracing.EventAttribute
+7ffcb1d82308    30    10,144 System.Object[]
+7ffcb1ec9390   217    11,528 System.RuntimeType[]
+7ffcb1dab188    46    13,196 System.Int32[]
+7ffcb1ecbe18   166    15,936 System.RuntimeMethodInfoStub
+7ffcb1ed3880   297    18,136 System.Reflection.ParameterInfo[]
+7ffcb1f7ec48   154    20,112 System.Diagnostics.Tracing.EventParameterInfo[]
+7ffcb1ed3630   256    20,480 System.Signature
+7ffcb1f47668    13    27,456 System.Collections.Generic.Dictionary<System.String, System.String>+Entry[]
+7ffcb1eb9c20   274    28,496 System.Reflection.RuntimeMethodInfo
+7ffcb1f0b3e8   339    29,832 System.Reflection.Metadata.TypeName
+7ffcb1ec26e8     6    39,344 System.Collections.Generic.Dictionary<System.Int32, System.Diagnostics.Tracing.EventSource+EventMetadata>+Entry[]
+7ffcb1eb35f8   383    48,777 System.Byte[]
+7ffcb1ebb3a8   692    60,896 System.Reflection.RuntimeParameterInfo
+7ffcb1dadd88 2,635   187,672 System.String
+Total 8,158 objects, 679,525 bytes

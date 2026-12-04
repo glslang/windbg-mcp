@@ -1,0 +1,8 @@
+!sos.dumpheap -type WindbgMcpManagedFixture.RootedObject
+ Address       MT     Size
+09dd330c 03a44e88       16     
+
+Statistics:
+      MT    Count    TotalSize Class Name
+03a44e88        1           16 WindbgMcpManagedFixture.RootedObject
+Total 1 objects

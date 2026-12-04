@@ -1,0 +1,4 @@
+!sos.eeversion
+4.8.9032.0 retail
+Workstation mode
+SOS Version: 4.8.9032.0 retail build

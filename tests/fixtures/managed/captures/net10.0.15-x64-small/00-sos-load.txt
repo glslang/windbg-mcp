@@ -1,0 +1,8 @@
+.load C:\WINDOWS\system32\config\systemprofile\.dotnet\sos\sos.dll
+----------------------------------------------------------------------------
+The user dump currently examined is a minidump. Consequently, only a subset
+of sos.dll functionality will be available. If needed, attaching to the live
+process or debugging a full dump will allow access to sos.dll's full feature
+set.
+To create a full user dump use the command: .dump /ma <filename>
+----------------------------------------------------------------------------

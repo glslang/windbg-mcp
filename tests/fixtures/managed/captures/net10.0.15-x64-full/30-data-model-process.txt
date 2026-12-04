@@ -1,0 +1,9 @@
+dx @$curprocess
+@$curprocess     : dotnet.exe
+    Name             : dotnet.exe
+    Id               : 0x1fd4
+    Index            : 0x0
+    Handle           : 0x1fd4
+    Threads         
+    Modules         
+    Environment     

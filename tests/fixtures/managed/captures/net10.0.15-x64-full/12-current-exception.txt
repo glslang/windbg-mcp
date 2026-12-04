@@ -1,0 +1,12 @@
+!sos.pe
+Exception object: 00000124d909e048
+Exception type:   System.InvalidOperationException
+Message:          windbg-mcp managed fixture exception
+InnerException:   <none>
+StackTrace (generated):
+    SP               IP               Function
+    00000007B317E6C0 00007FFCB1DC4AE6 ManagedFixture!WindbgMcpManagedFixture.Program.ThrowFixtureException()+0x66
+    00000007B317E710 00007FFCB1DC497D ManagedFixture!WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)+0x3d
+
+StackTraceString: <none>
+HResult: 80131509

@@ -1,0 +1,11 @@
+!sos.clrstack
+OS Thread Id: 0x26e4 (0)
+Child SP       IP Call Site
+02fdf164 02e50002 [InlinedCallFrame: 02fdf164] 
+02fdf160 03b30f64 DomainBoundILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr)
+02fdf164 03b30da3 [InlinedCallFrame: 02fdf164] WindbgMcpManagedFixture.Program.MiniDumpWriteDump(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr)
+02fdf1e8 03b30da3 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean)
+02fdf268 03b30c06 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)
+02fdf384 03b30b20 WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean)
+02fdf39c 03b30a25 WindbgMcpManagedFixture.Program.Main(System.String[])
+02fdf550 71562516 [GCFrame: 02fdf550] 

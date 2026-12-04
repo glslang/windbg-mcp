@@ -1,0 +1,11 @@
+!sos.threads
+ThreadCount:      2
+UnstartedThread:  0
+BackgroundThread: 1
+PendingThread:    0
+DeadThread:       0
+Hosted Runtime:   no
+                                                                         Lock  
+       ID OSID ThreadOBJ    State GC Mode     GC Alloc Context  Domain   Count Apt Exception
+   0    1 26e4 033db568     2a020 Preemptive  09DD6660:00000000 033d5430 0     MTA System.InvalidOperationException 09dd3420
+   5    2 2414 033e8cf0     2b220 Preemptive  00000000:00000000 033d5430 0     MTA (Finalizer) 

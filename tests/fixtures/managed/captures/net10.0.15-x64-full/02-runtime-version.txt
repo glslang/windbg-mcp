@@ -1,0 +1,6 @@
+!sos.eeversion
+SOS_HOSTING: Failed to find runtime directory
+10.0.1526.53008 free
+10,0,1526,53008 @Commit: 8e0f8ed2312954727f8919d7d1c2f78b483b4ee7
+Workstation mode
+SOS Version: 10.0.15.501 retail build

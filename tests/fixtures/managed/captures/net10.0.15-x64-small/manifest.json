@@ -1,0 +1,55 @@
+{
+    "schema":  "windbg-mcp.managed-provider-capture.v1",
+    "dump":  {
+                 "name":  "managed-net10-small.dmp",
+                 "length":  189536
+             },
+    "server":  {
+                   "file_version":  "0.24.0",
+                   "product_version":  "0.24.0+g33f603f3"
+               },
+    "runtime_module":  "coreclr",
+    "sos_load_command":  ".load C:\\WINDOWS\\system32\\config\\systemprofile\\.dotnet\\sos\\sos.dll",
+    "commands":  [
+                     {
+                         "file":  "00-sos-load.txt",
+                         "command":  ".load C:\\WINDOWS\\system32\\config\\systemprofile\\.dotnet\\sos\\sos.dll"
+                     },
+                     {
+                         "file":  "01-extension-chain.txt",
+                         "command":  ".chain"
+                     },
+                     {
+                         "file":  "02-runtime-version.txt",
+                         "command":  "!sos.eeversion"
+                     },
+                     {
+                         "file":  "10-threads.txt",
+                         "command":  "!sos.threads"
+                     },
+                     {
+                         "file":  "11-managed-stack.txt",
+                         "command":  "!sos.clrstack"
+                     },
+                     {
+                         "file":  "12-current-exception.txt",
+                         "command":  "!sos.pe"
+                     },
+                     {
+                         "file":  "20-heap-stat.txt",
+                         "command":  "!sos.dumpheap -stat"
+                     },
+                     {
+                         "file":  "21-rooted-type.txt",
+                         "command":  "!sos.dumpheap -type WindbgMcpManagedFixture.RootedObject"
+                     },
+                     {
+                         "file":  "30-data-model-process.txt",
+                         "command":  "dx @$curprocess"
+                     },
+                     {
+                         "file":  "31-data-model-process-recursive.txt",
+                         "command":  "dx -r2 @$curprocess"
+                     }
+                 ]
+}
