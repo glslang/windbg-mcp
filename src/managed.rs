@@ -16,6 +16,7 @@ use crate::structured::{
 use std::collections::BTreeMap;
 
 pub(crate) const PROVIDER: &str = "sos_text_v1";
+pub(crate) const SOS_PATH_ENV: &str = "WINDBG_MCP_SOS_PATH";
 
 #[derive(Debug, Clone)]
 pub(crate) struct Context {
