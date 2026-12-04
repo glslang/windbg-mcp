@@ -1246,6 +1246,17 @@ pub struct HangTriageArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedTriageArgs {
+    /// Maximum managed-thread rows to retain (default 64, maximum 500). The section's `total`
+    /// and `truncated` fields distinguish a bounded result from the complete inventory.
+    #[serde(default)]
+    pub thread_limit: Option<u32>,
+    /// Maximum frames to retain in each managed, mixed and exception stack (default 64, maximum
+    /// 500). Each stack reports its complete parsed total and truncation separately.
+    #[serde(default)]
+    pub frame_limit: Option<u32>,
+    /// Maximum managed-module rows to retain (default 128, maximum 500).
+    #[serde(default)]
+    pub module_limit: Option<u32>,
     /// Which session to act on. Omit for the current one.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -1277,6 +1288,10 @@ pub struct ManagedObjectArgs {
     /// heap, so set false when only object layout is needed.
     #[serde(default)]
     pub roots: Option<bool>,
+    /// Maximum object-field rows and GC-root evidence lines to retain (default 64, maximum 500).
+    /// Both sections report totals and truncation independently.
+    #[serde(default)]
+    pub limit: Option<u32>,
     /// Which session to act on. Omit for the current one.
     #[serde(default)]
     pub session_id: Option<String>,
@@ -2591,6 +2606,9 @@ const MAX_HANG_THREADS: u32 = 256;
 const DEFAULT_HANG_FRAMES: u32 = 16;
 const MAX_HANG_FRAMES: u32 = 128;
 const DEFAULT_MANAGED_ROWS: u32 = 40;
+const DEFAULT_MANAGED_THREADS: u32 = 64;
+const DEFAULT_MANAGED_FRAMES: u32 = 64;
+const DEFAULT_MANAGED_MODULES: u32 = 128;
 const MAX_MANAGED_ROWS: u32 = 500;
 const DEFAULT_MEMORY_REGIONS: u32 = 128;
 const MAX_MEMORY_REGIONS: u32 = 2_000;
@@ -7360,11 +7378,13 @@ impl WindbgServer {
     }
 
     /// Detect the loaded CLR and this worker's bitness, load a target-compatible SOS provider,
-    /// then return independently statused runtime inventory, managed threads, managed and mixed
-    /// current-thread stacks, and current exception. This group is opt-in because SOS output is a
-    /// measured provider contract rather than a typed DbgEng API. Every section names the runtime,
-    /// provider version and exact command it was parsed from. Missing CLR pages or an unavailable
-    /// matching SOS build are reported as `unavailable`; they are never rendered as empty data.
+    /// then return independently statused runtime and managed-module inventory, managed threads,
+    /// managed and mixed current-thread stacks, and current exception. This group is opt-in
+    /// because SOS output is a measured provider contract rather than a typed DbgEng API. Every
+    /// section names the runtime, provider version and exact command it was parsed from. Missing
+    /// CLR pages or an unavailable matching SOS build are reported as `unavailable`; they are
+    /// never rendered as empty data. Thread, frame and module limits bound the returned listings;
+    /// totals and truncation preserve their coverage.
     #[rmcp::tool(
         annotations(
             title = "Triage managed code",
@@ -7382,14 +7402,28 @@ impl WindbgServer {
         let out = self
             .run(
                 args.session_id.as_deref(),
-                EngineOp::ManagedTriage { patience_ms: 0 },
+                EngineOp::ManagedTriage {
+                    thread_limit: args
+                        .thread_limit
+                        .unwrap_or(DEFAULT_MANAGED_THREADS)
+                        .clamp(1, MAX_MANAGED_ROWS),
+                    frame_limit: args
+                        .frame_limit
+                        .unwrap_or(DEFAULT_MANAGED_FRAMES)
+                        .clamp(1, MAX_MANAGED_ROWS),
+                    module_limit: args
+                        .module_limit
+                        .unwrap_or(DEFAULT_MANAGED_MODULES)
+                        .clamp(1, MAX_MANAGED_ROWS),
+                    patience_ms: 0,
+                },
             )
             .await;
         engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// Return a bounded managed heap census. Without `type_filter`, rows are grouped by managed
-    /// type and ordered by retained size. With a filter, matching object addresses are included so
+    /// type and ordered by total bytes. With a filter, matching object addresses are included so
     /// one can be inspected and rooted with `managed_object`. SOS still scans the target heap; the
     /// row limit bounds the returned result, while the call deadline bounds that scan. A minidump
     /// without CLR heap pages returns `unavailable` with the missing prerequisite rather than an
@@ -7490,6 +7524,10 @@ impl WindbgServer {
                 EngineOp::ManagedObject {
                     address,
                     roots: args.roots.unwrap_or(true),
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_MANAGED_THREADS)
+                        .clamp(1, MAX_MANAGED_ROWS),
                     patience_ms: 0,
                 },
             )

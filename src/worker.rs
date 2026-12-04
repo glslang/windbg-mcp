@@ -4296,9 +4296,19 @@ fn execute(
             thread_limit as usize,
             frames as usize,
         ),
-        EngineOp::ManagedTriage { patience_ms } => {
-            managed_triage(e, Duration::from_millis(u64::from(patience_ms)), spent())
-        }
+        EngineOp::ManagedTriage {
+            thread_limit,
+            frame_limit,
+            module_limit,
+            patience_ms,
+        } => managed_triage(
+            e,
+            Duration::from_millis(u64::from(patience_ms)),
+            spent(),
+            thread_limit as usize,
+            frame_limit as usize,
+            module_limit as usize,
+        ),
         EngineOp::ManagedHeap {
             type_filter,
             limit,
@@ -4313,6 +4323,7 @@ fn execute(
         EngineOp::ManagedObject {
             address,
             roots,
+            limit,
             patience_ms,
         } => managed_object(
             e,
@@ -4320,6 +4331,7 @@ fn execute(
             spent(),
             address,
             roots,
+            limit as usize,
         ),
         EngineOp::VirtualMemory {
             process,
@@ -10165,7 +10177,14 @@ fn managed_context(
     ))
 }
 
-fn managed_triage(e: &DebugEngine, patience: Duration, before: Duration) -> Result<Output, Failed> {
+fn managed_triage(
+    e: &DebugEngine,
+    patience: Duration,
+    before: Duration,
+    thread_limit: usize,
+    frame_limit: usize,
+    module_limit: usize,
+) -> Result<Output, Failed> {
     let clock = ManagedClock::new(patience, before);
     let (context, version_run) = match managed_context(e, &clock) {
         Ok(context) => context,
@@ -10181,6 +10200,10 @@ fn managed_triage(e: &DebugEngine, patience: Duration, before: Duration) -> Resu
         clock.run(e, "!sos.clrstack"),
         clock.run(e, "!sos.dumpstack"),
         clock.run(e, "!sos.pe"),
+        clock.run(e, "!sos.dumpdomain"),
+        thread_limit,
+        frame_limit,
+        module_limit,
     );
     Ok(Output::typed(managed::render_triage(&report), report))
 }
@@ -10225,6 +10248,7 @@ fn managed_object(
     before: Duration,
     address: u64,
     roots: bool,
+    limit: usize,
 ) -> Result<Output, Failed> {
     let clock = ManagedClock::new(patience, before);
     let object_command = format!("!sos.dumpobj {address:x}");
@@ -10248,7 +10272,7 @@ fn managed_object(
             managed::Run::not_started(roots_command, why),
         ),
     };
-    let report = managed::object(context.as_ref(), address, object_run, roots_run);
+    let report = managed::object(context.as_ref(), address, object_run, roots_run, limit);
     Ok(Output::typed(managed::render_object(&report), report))
 }
 

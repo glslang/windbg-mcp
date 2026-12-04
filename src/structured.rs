@@ -20,13 +20,18 @@
 //!
 //! # Where the values come from
 //!
-//! Nothing here is parsed out of debugger output. Each type is built from a value: dbgscope's
-//! `RunToOutcome`, `Register`, `Module`, `BreakpointInfo`, `PoolSpan` and `WalkCoverage` on the
-//! worker side, and this server's own `SessionSnapshot`/`Release` on the supervisor side. That is
-//! the rule the counts in [#77](https://github.com/glslang/windbg-mcp/issues/77) were fixed by,
-//! pointed at results instead of at counts: a figure re-derived from a rendering measures the
-//! rendering. Where a value did not exist upstream it was added there first — this is why
-//! `dbgscope` grew `register_values`, `modules`, `breakpoints` and `WalkCoverage`.
+//! Almost nothing here is parsed out of debugger output. The native types are built from values:
+//! dbgscope's `RunToOutcome`, `Register`, `Module`, `BreakpointInfo`, `PoolSpan` and
+//! `WalkCoverage` on the worker side, and this server's own `SessionSnapshot`/`Release` on the
+//! supervisor side. The deliberate exception is the opt-in managed-code contract: DbgEng exposes
+//! no equivalent typed SOS interface, so those types are parsed from a small, version-labelled
+//! `sos_text_v1` command set and carry the runtime, provider version and source command in every
+//! section. Unknown provider output is a visible status, never an empty typed answer.
+//!
+//! The native rule is the one the counts in [#77](https://github.com/glslang/windbg-mcp/issues/77)
+//! were fixed by, pointed at results instead of at counts: a figure re-derived from a rendering
+//! measures the rendering. Where a native value did not exist upstream it was added there first —
+//! this is why dbgscope grew `register_values`, `modules`, `breakpoints` and `WalkCoverage`.
 //!
 //! # One address representation
 //!
@@ -2020,6 +2025,7 @@ pub struct ManagedThreadSection {
     pub provenance: ManagedProvenance,
     pub threads: Vec<ManagedThread>,
     pub total: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2038,6 +2044,8 @@ pub struct ManagedStackSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os_thread_id: Option<String>,
     pub frames: Vec<ManagedFrame>,
+    pub total: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2051,6 +2059,8 @@ pub struct ManagedException {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hresult: Option<String>,
     pub frames: Vec<ManagedFrame>,
+    pub total_frames: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2063,6 +2073,27 @@ pub struct ManagedExceptionSection {
     pub exception: Option<ManagedException>,
 }
 
+/// One managed module, deduplicated across the application domains that list it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedModule {
+    pub address: String,
+    pub path: String,
+    pub assembly: String,
+    pub assembly_path: String,
+    pub domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedModuleSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    pub modules: Vec<ManagedModule>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
 /// Runtime, managed-thread, current-stack and current-exception triage in one worker transaction.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ManagedTriage {
@@ -2071,6 +2102,7 @@ pub struct ManagedTriage {
     pub managed_stack: ManagedStackSection,
     pub mixed_stack: ManagedStackSection,
     pub exception: ManagedExceptionSection,
+    pub modules: ManagedModuleSection,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2098,6 +2130,7 @@ pub struct ManagedHeapCensus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_filter: Option<String>,
     pub types: Vec<ManagedHeapType>,
+    pub total_types: usize,
     pub objects: Vec<ManagedHeapObject>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_objects: Option<u64>,
@@ -2134,6 +2167,8 @@ pub struct ManagedObjectSection {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module_path: Option<String>,
     pub fields: Vec<ManagedObjectField>,
+    pub total_fields: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2147,6 +2182,8 @@ pub struct ManagedRootsSection {
     pub unique_roots: Option<u64>,
     /// Non-empty root-path lines, retained because SOS root kinds differ across runtime versions.
     pub evidence: Vec<String>,
+    pub total_evidence: usize,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
