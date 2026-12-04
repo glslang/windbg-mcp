@@ -340,9 +340,9 @@ Three limits worth taking on knowingly:
 
 ### Install SOS for the managed tool group
 
-The opt-in `managed` tool group parses a deliberately small, versioned SOS command set. .NET Framework normally
-finds its own provider through `.loadby sos clr`; current .NET often needs the provider installed
-and named explicitly:
+The opt-in `managed` tool group parses a deliberately small, versioned SOS command set. .NET
+Framework uses the local Windows Framework directory matching the worker architecture and CLR
+generation; current .NET often needs the provider installed and named explicitly:
 
 ```pwsh
 dotnet tool install --global dotnet-sos   # use `update` if it already exists
@@ -350,11 +350,17 @@ dotnet-sos install
 $env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
 ```
 
+On an x64 host, install the x86 provider for an x86 worker with
+`dotnet-sos install --architecture X86`.
+
 Set the variable before starting the MCP server. A Windows service runs under a different profile,
 so point it at a deployment path readable by that identity rather than at the interactive user's
 profile. The selected DLL still has to match the worker architecture and target runtime. A provider
 that cannot initialize appears as an `unavailable` managed section with the load/version evidence;
-it is not an empty heap. Use the separate `windbg-managed-code` skill for the workflow.
+it is not an empty heap. Native providers are loaded only from that explicit path, the account's
+`.dotnet\sos` directory, the server's bundled `winext\sos` directory, or the local Windows
+Framework directory—not from a path recorded in a dump. Use the separate `windbg-managed-code`
+skill for the workflow.
 
 ### 32-bit .NET targets need a 32-bit server
 

@@ -130,20 +130,28 @@ worth doing deliberately rather than discovering later.
 
 ## SOS for the opt-in managed tools
 
-.NET Framework's `.loadby sos clr` route normally selects the extension paired with the installed
-runtime. For current .NET, install the supported SOS tool and materialize its extension:
+.NET Framework workers select SOS from the local Windows Framework directory that matches their
+architecture and CLR generation. For current .NET, install the supported SOS tool and materialize
+its extension:
 
 ```pwsh
 dotnet tool install --global dotnet-sos   # or: dotnet tool update --global dotnet-sos
 dotnet-sos install
 $env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
-windbg-mcp.exe --tools managed
+windbg-mcp.exe --tools managed,inspect
 ```
+
+Install the provider for the worker architecture. In particular, an x86 worker on an x64 host
+needs `dotnet-sos install --architecture X86`; the default x64 provider cannot be loaded into that
+worker.
 
 The variable is read by each engine worker, so set it before the server starts. It is particularly
 important for a listener installed as a service: LocalSystem has a different profile and does not
 inherit an interactive user's tool directory. The DLL must match the worker architecture and
 support the target runtime; a path only selects a provider, it cannot make an incompatible SOS or
-DAC work. Every managed result reports the worker architecture, runtime/provider versions and
-source command so the selection is inspectable. The workflow and provider contract are in
+DAC work. Workers load native SOS code only from the configured path, the current account's
+`.dotnet\sos` install, the server's bundled `winext\sos` directory, or the local Windows
+.NET Framework directory; a path recorded in a dump is never a provider source. Every managed
+result reports the worker architecture, source command, and runtime/provider versions when they
+are available, so the selection is inspectable. The workflow and provider contract are in
 [managed-code debugging](managed-code.md).

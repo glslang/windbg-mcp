@@ -4303,6 +4303,7 @@ fn execute(
             patience_ms,
         } => managed_triage(
             e,
+            id,
             Duration::from_millis(u64::from(patience_ms)),
             spent(),
             thread_limit as usize,
@@ -4315,6 +4316,7 @@ fn execute(
             patience_ms,
         } => managed_heap(
             e,
+            id,
             Duration::from_millis(u64::from(patience_ms)),
             spent(),
             type_filter,
@@ -4327,6 +4329,7 @@ fn execute(
             patience_ms,
         } => managed_object(
             e,
+            id,
             Duration::from_millis(u64::from(patience_ms)),
             spent(),
             address,
@@ -9963,15 +9966,41 @@ fn render_threads(list: &structured::ThreadList) -> String {
 }
 
 /// One caller-derived clock shared by all SOS commands in a managed composite.
+const MANAGED_OUTPUT_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 struct ManagedClock {
+    job: u64,
     patience: Duration,
     before: Duration,
     started: Instant,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManagedHalt {
+    Interrupted,
+    Deadline,
+}
+
+impl ManagedHalt {
+    fn run(self, command: &str) -> managed::Run {
+        managed::Run::not_started(
+            command,
+            match self {
+                Self::Interrupted => {
+                    "the managed workflow was interrupted on request; remaining SOS commands were not started"
+                }
+                Self::Deadline => {
+                    "the managed workflow's caller-derived deadline left no bounded interval for this SOS command"
+                }
+            },
+        )
+    }
+}
+
 impl ManagedClock {
-    fn new(patience: Duration, before: Duration) -> Self {
+    fn new(job: u64, patience: Duration, before: Duration) -> Self {
         Self {
+            job,
             patience,
             before,
             started: Instant::now(),
@@ -9982,34 +10011,54 @@ impl ManagedClock {
         self.before.saturating_add(self.started.elapsed())
     }
 
-    fn run(&self, e: &DebugEngine, command: &str) -> managed::Run {
-        if !analysis_fits(self.patience, self.spent()) {
-            return managed::Run::not_started(
-                command,
-                "the managed workflow's caller-derived deadline left no bounded interval for this SOS command",
-            );
+    fn gate(&self, interrupted: impl FnOnce(u64) -> bool) -> Result<u32, ManagedHalt> {
+        let spent = self.spent();
+        if interrupted(self.job) {
+            return Err(ManagedHalt::Interrupted);
         }
-        match e.execute_command_bounded(
-            command,
-            watchdog_budget_ms(self.patience, self.spent()),
-        ) {
-            Ok(run) => managed::Run {
-                command: command.to_string(),
-                output: run.output,
-                cut_short: run.cut_short.map(|interruption| match interruption {
+        if !analysis_fits(self.patience, spent) {
+            return Err(ManagedHalt::Deadline);
+        }
+        Ok(watchdog_budget_ms(self.patience, spent))
+    }
+
+    fn run(&self, e: &DebugEngine, command: &str) -> managed::Run {
+        let budget = match self.gate(interrupt_pending) {
+            Ok(budget) => budget,
+            Err(halt) => return halt.run(command),
+        };
+        match e.execute_command_bounded_with_output_limit(command, budget, MANAGED_OUTPUT_MAX_BYTES)
+        {
+            Ok(limited) => {
+                let run = limited.run;
+                let mut cut_short = run.cut_short.map(|interruption| match interruption {
                     Interruption::Deadline { after_ms } => format!(
                         "SOS was interrupted after its {after_ms} ms caller-derived deadline; parsed evidence is partial"
                     ),
                     Interruption::OnRequest => {
                         "SOS was interrupted on request; parsed evidence is partial".into()
                     }
-                }),
-                error: run
-                    .target_gone
-                    .then(|| "the target ended while SOS was running".to_string()),
-                unavailable: None,
-                not_started: None,
-            },
+                });
+                if limited.output_truncated {
+                    let output_note = format!(
+                        "SOS output exceeded the {MANAGED_OUTPUT_MAX_BYTES}-byte capture ceiling; parsed evidence is partial"
+                    );
+                    cut_short = Some(match cut_short {
+                        Some(interruption) => format!("{interruption}; {output_note}"),
+                        None => output_note,
+                    });
+                }
+                managed::Run {
+                    command: command.to_string(),
+                    output: run.output,
+                    cut_short,
+                    error: run
+                        .target_gone
+                        .then(|| "the target ended while SOS was running".to_string()),
+                    unavailable: None,
+                    not_started: None,
+                }
+            }
             Err(error) => managed::Run {
                 command: command.to_string(),
                 output: error.output().unwrap_or_default().to_string(),
@@ -10062,94 +10111,153 @@ fn sos_path_load_command(path: &std::path::Path) -> String {
     format!(r#".load "{escaped}""#)
 }
 
-fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String> {
-    let mut commands = vec![format!(".loadby sos {}", runtime.module)];
-    if runtime.flavor != structured::ManagedRuntimeFlavor::CoreClr {
-        return commands;
-    }
+fn net_framework_sos_path(
+    windows: &std::path::Path,
+    worker_arch: &str,
+    runtime_module: &str,
+) -> std::path::PathBuf {
+    let framework = if worker_arch == "x86" {
+        "Framework"
+    } else {
+        "Framework64"
+    };
+    let version = if runtime_module.eq_ignore_ascii_case("mscorwks") {
+        "v2.0.50727"
+    } else {
+        "v4.0.30319"
+    };
+    windows
+        .join("Microsoft.NET")
+        .join(framework)
+        .join(version)
+        .join("SOS.dll")
+}
 
+fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String> {
     let mut candidates = Vec::new();
     if let Some(configured) = std::env::var_os(managed::SOS_PATH_ENV) {
         candidates.push(std::path::PathBuf::from(configured));
     }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        candidates.push(
-            std::path::PathBuf::from(profile)
-                .join(".dotnet")
-                .join("sos")
-                .join("sos.dll"),
-        );
-    }
-    if let Ok(executable) = std::env::current_exe()
-        && let Some(directory) = executable.parent()
-    {
-        candidates.push(directory.join("winext").join("sos").join("sos.dll"));
-        candidates.push(
-            directory
-                .join("winext")
-                .join("winext")
-                .join("sos")
-                .join("sos.dll"),
-        );
+    match runtime.flavor {
+        structured::ManagedRuntimeFlavor::CoreClr => {
+            if let Some(profile) = std::env::var_os("USERPROFILE") {
+                candidates.push(
+                    std::path::PathBuf::from(profile)
+                        .join(".dotnet")
+                        .join("sos")
+                        .join("sos.dll"),
+                );
+            }
+            if let Ok(executable) = std::env::current_exe()
+                && let Some(directory) = executable.parent()
+            {
+                candidates.push(directory.join("winext").join("sos").join("sos.dll"));
+                candidates.push(
+                    directory
+                        .join("winext")
+                        .join("winext")
+                        .join("sos")
+                        .join("sos.dll"),
+                );
+            }
+        }
+        structured::ManagedRuntimeFlavor::NetFramework => {
+            if let Some(windows) =
+                std::env::var_os("SystemRoot").or_else(|| std::env::var_os("WINDIR"))
+            {
+                candidates.push(net_framework_sos_path(
+                    &std::path::PathBuf::from(windows),
+                    std::env::consts::ARCH,
+                    &runtime.module,
+                ));
+            }
+        }
     }
     let mut seen = BTreeSet::new();
-    commands.extend(
-        candidates
-            .into_iter()
-            .filter(|path| path.is_file())
-            .filter_map(|path| {
-                let command = sos_path_load_command(&path);
-                seen.insert(command.clone()).then_some(command)
-            }),
-    );
-    commands
+    candidates
+        .into_iter()
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let command = sos_path_load_command(&path);
+            seen.insert(command.clone()).then_some(command)
+        })
+        .collect()
 }
 
 /// Locate a CLR, load a target-compatible SOS in this worker, and prove it by asking its version.
+struct ManagedContextFailure {
+    runtimes: Vec<structured::ManagedRuntimeIdentity>,
+    run: managed::Run,
+}
+
+fn managed_context_failure(
+    runtimes: Vec<structured::ManagedRuntimeIdentity>,
+    run: managed::Run,
+) -> Box<ManagedContextFailure> {
+    Box::new(ManagedContextFailure { runtimes, run })
+}
+
 fn managed_context(
     e: &DebugEngine,
     clock: &ManagedClock,
-) -> Result<(managed::Context, managed::Run), (Vec<structured::ManagedRuntimeIdentity>, String)> {
+) -> Result<(managed::Context, managed::Run), Box<ManagedContextFailure>> {
     let mut runtimes = managed_runtimes(e);
     let Some(selected) = runtimes.first().cloned() else {
-        return Err((
+        return Err(managed_context_failure(
             runtimes,
-            "no `coreclr`, `clr`, or `mscorwks` runtime module is loaded in this target".into(),
+            unavailable_managed_run(
+                "!sos.eeversion".into(),
+                "no `coreclr`, `clr`, or `mscorwks` runtime module is loaded in this target".into(),
+            ),
         ));
     };
     if let Some(limitation) = session_limitation() {
-        return Err((runtimes, limitation));
+        return Err(managed_context_failure(
+            runtimes,
+            unavailable_managed_run("!sos.eeversion".into(), limitation),
+        ));
     }
 
-    // Cheap and important on a second managed call: once SOS is loaded into this worker, do not
-    // reload it. The command also handles a host whose debugger auto-loaded SOS itself.
-    let mut version_run = clock.run(e, "!sos.eeversion");
-    let mut last = version_run.output.clone();
+    // Load only an operator-controlled or deployment-controlled path before invoking SOS. In
+    // particular, `.loadby` would derive a host path from the target's recorded runtime module.
+    let mut version_run = None;
+    let mut last = String::new();
     let mut load_error = None;
-    let mut parsed = managed::runtime_and_provider_versions(&version_run.output);
-    if parsed.is_none() {
-        for load in sos_load_commands(&selected) {
-            let loaded = clock.run(e, &load);
-            if loaded.not_started.is_some() || loaded.cut_short.is_some() {
-                last = loaded
-                    .not_started
-                    .or(loaded.cut_short)
-                    .unwrap_or_else(|| loaded.output.clone());
-                break;
-            }
-            last = loaded.output;
-            if last.contains("failed") || last.contains("Error:") {
+    let mut parsed = None;
+    for load in sos_load_commands(&selected) {
+        let loaded = clock.run(e, &load);
+        if loaded.not_started.is_some() || loaded.cut_short.is_some() {
+            return Err(managed_context_failure(runtimes, loaded));
+        }
+        if let Some(error) = &loaded.error {
+            load_error = Some(error.clone());
+            last.clone_from(error);
+            continue;
+        }
+        if !loaded.output.trim().is_empty() {
+            last.clone_from(&loaded.output);
+            let lower = last.to_ascii_lowercase();
+            if lower.contains("failed") || lower.contains("error:") {
                 load_error = Some(last.clone());
-            }
-            version_run = clock.run(e, "!sos.eeversion");
-            parsed = managed::runtime_and_provider_versions(&version_run.output);
-            if parsed.is_some() {
-                break;
-            }
-            if !version_run.output.trim().is_empty() {
-                last = version_run.output.clone();
+                continue;
             }
         }
+        let probed = clock.run(e, "!sos.eeversion");
+        parsed = managed::runtime_and_provider_versions(&probed.output);
+        if parsed.is_some() {
+            version_run = Some(probed);
+            break;
+        }
+        if probed.not_started.is_some() || probed.cut_short.is_some() {
+            return Err(managed_context_failure(runtimes, probed));
+        }
+        if let Some(error) = &probed.error {
+            last.clone_from(error);
+        }
+        if !probed.output.trim().is_empty() {
+            last = probed.output.clone();
+        }
+        version_run = Some(probed);
     }
     let Some((version, provider_version)) = parsed else {
         let detail = load_error
@@ -10161,16 +10269,26 @@ fn managed_context(
             .take(4)
             .collect::<Vec<_>>()
             .join(" ");
-        return Err((
+        let why = if detail.is_empty() {
+            "a CLR is loaded, but no target-compatible SOS extension could be found or initialized"
+                .into()
+        } else {
+            format!(
+                "a CLR is loaded, but no target-compatible SOS extension could be initialized: {detail}"
+            )
+        };
+        return Err(managed_context_failure(
             runtimes,
-            if detail.is_empty() {
-                "a CLR is loaded, but no target-compatible SOS extension could be found or initialized"
-                    .into()
-            } else {
-                format!(
-                    "a CLR is loaded, but no target-compatible SOS extension could be initialized: {detail}"
-                )
-            },
+            unavailable_managed_run("!sos.eeversion".into(), why),
+        ));
+    };
+    let Some(version_run) = version_run else {
+        return Err(managed_context_failure(
+            runtimes,
+            unavailable_managed_run(
+                "!sos.eeversion".into(),
+                "SOS returned a version without a retained provider probe".into(),
+            ),
         ));
     };
     for runtime in &mut runtimes {
@@ -10195,17 +10313,18 @@ fn managed_context(
 
 fn managed_triage(
     e: &DebugEngine,
+    job: u64,
     patience: Duration,
     before: Duration,
     thread_limit: usize,
     frame_limit: usize,
     module_limit: usize,
 ) -> Result<Output, Failed> {
-    let clock = ManagedClock::new(patience, before);
+    let clock = ManagedClock::new(job, patience, before);
     let (context, version_run) = match managed_context(e, &clock) {
         Ok(context) => context,
-        Err((runtimes, why)) => {
-            let report = managed::unavailable_triage(runtimes, "!sos.eeversion", why);
+        Err(failure) => {
+            let report = managed::unavailable_triage(failure.runtimes, failure.run);
             return Ok(Output::typed(managed::render_triage(&report), report));
         }
     };
@@ -10239,14 +10358,29 @@ fn unavailable_managed_run(command: String, why: String) -> managed::Run {
     }
 }
 
+fn managed_followup_run(command: String, discovery: managed::Run) -> managed::Run {
+    let why = discovery
+        .not_started
+        .or(discovery.error)
+        .or(discovery.unavailable.clone())
+        .or(discovery.cut_short)
+        .unwrap_or_else(|| "managed-provider discovery did not complete".into());
+    if discovery.unavailable.is_some() {
+        unavailable_managed_run(command, why)
+    } else {
+        managed::Run::not_started(command, why)
+    }
+}
+
 fn managed_heap(
     e: &DebugEngine,
+    job: u64,
     patience: Duration,
     before: Duration,
     type_filter: Option<String>,
     limit: usize,
 ) -> Result<Output, Failed> {
-    let clock = ManagedClock::new(patience, before);
+    let clock = ManagedClock::new(job, patience, before);
     let command = type_filter.as_ref().map_or_else(
         || "!sos.dumpheap -stat".to_string(),
         |filter| format!("!sos.dumpheap -type {filter}"),
@@ -10256,7 +10390,7 @@ fn managed_heap(
             let run = clock.run(e, &command);
             (Some(context), run)
         }
-        Err((_, why)) => (None, unavailable_managed_run(command.clone(), why)),
+        Err(failure) => (None, managed_followup_run(command.clone(), failure.run)),
     };
     let report = managed::heap(context.as_ref(), type_filter, run, limit);
     Ok(Output::typed(managed::render_heap(&report), report))
@@ -10264,13 +10398,14 @@ fn managed_heap(
 
 fn managed_object(
     e: &DebugEngine,
+    job: u64,
     patience: Duration,
     before: Duration,
     address: u64,
     roots: bool,
     limit: usize,
 ) -> Result<Output, Failed> {
-    let clock = ManagedClock::new(patience, before);
+    let clock = ManagedClock::new(job, patience, before);
     let object_command = format!("!sos.dumpobj {address:x}");
     let roots_command = format!("!sos.gcroot {address:x}");
     let (context, object_run, roots_run) = match managed_context(e, &clock) {
@@ -10286,11 +10421,21 @@ fn managed_object(
             };
             (Some(context), object_run, roots_run)
         }
-        Err((_, why)) => (
-            None,
-            unavailable_managed_run(object_command, why.clone()),
-            managed::Run::not_started(roots_command, why),
-        ),
+        Err(failure) => {
+            let discovery = failure.run;
+            let why = discovery
+                .not_started
+                .clone()
+                .or(discovery.error.clone())
+                .or(discovery.unavailable.clone())
+                .or(discovery.cut_short.clone())
+                .unwrap_or_else(|| "managed-provider discovery did not complete".into());
+            (
+                None,
+                managed_followup_run(object_command, discovery),
+                managed::Run::not_started(roots_command, why),
+            )
+        }
     };
     let report = managed::object(context.as_ref(), address, object_run, roots_run, limit);
     Ok(Output::typed(managed::render_object(&report), report))
@@ -20579,6 +20724,52 @@ mod tests {
         assert_eq!(
             super::sos_path_load_command(std::path::Path::new(r"C:\Program Files\dotnet\sos.dll")),
             r#".load "C:\\Program Files\\dotnet\\sos.dll""#
+        );
+    }
+
+    #[test]
+    fn framework_sos_is_selected_from_the_local_trusted_runtime_directory() {
+        assert_eq!(
+            super::net_framework_sos_path(std::path::Path::new(r"C:\Windows"), "x86", "clr"),
+            std::path::PathBuf::from(r"C:\Windows\Microsoft.NET\Framework\v4.0.30319\SOS.dll")
+        );
+        assert_eq!(
+            super::net_framework_sos_path(
+                std::path::Path::new(r"C:\Windows"),
+                "x86_64",
+                "mscorwks",
+            ),
+            std::path::PathBuf::from(r"C:\Windows\Microsoft.NET\Framework64\v2.0.50727\SOS.dll")
+        );
+    }
+
+    #[test]
+    fn a_managed_interrupt_stops_the_first_or_any_later_sos_command() {
+        let clock = super::ManagedClock::new(
+            77,
+            std::time::Duration::from_secs(120),
+            std::time::Duration::ZERO,
+        );
+
+        let first = clock.gate(|_| true).unwrap_err();
+        assert_eq!(first, super::ManagedHalt::Interrupted);
+        assert!(
+            first
+                .run("!sos.threads")
+                .not_started
+                .unwrap()
+                .contains("interrupted on request")
+        );
+
+        assert!(clock.gate(|_| false).is_ok());
+        let later = clock.gate(|job| job == 77).unwrap_err();
+        assert_eq!(later, super::ManagedHalt::Interrupted);
+        assert!(
+            later
+                .run("!sos.gcroot 1234")
+                .not_started
+                .unwrap()
+                .contains("interrupted on request")
         );
     }
 
