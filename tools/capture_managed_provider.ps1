@@ -136,7 +136,7 @@ try {
 
     [void] (Capture-Command '00-sos-load.txt' $SosLoadCommand)
     [void] (Capture-Command '01-extension-chain.txt' '.chain')
-    [void] (Capture-Command '02-runtime-module.txt' "lmvm $RuntimeModule")
+    [void] (Capture-Command '02-runtime-module.txt' "lmv m $RuntimeModule")
     [void] (Capture-Command '10-threads.txt' '!sos.threads')
     [void] (Capture-Command '11-managed-stack.txt' '!sos.clrstack')
     [void] (Capture-Command '12-current-exception.txt' '!sos.pe')

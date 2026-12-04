@@ -50,11 +50,14 @@ namespace WindbgMcpManagedFixture
         [MethodImpl(MethodImplOptions.NoInlining)]
         static int EnterManagedFrames(string dumpPath, bool full)
         {
-            return ThrowAndHold(dumpPath, full);
+            // Reading the field before the throw defeats `beforefieldinit`: without this, the
+            // JIT is allowed to defer the static initializer until the KeepAlive *after* the
+            // dump, leaving the fixture object absent from the capture it is meant to test.
+            return ThrowAndHold(dumpPath, full, Root);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static int ThrowAndHold(string dumpPath, bool full)
+        static int ThrowAndHold(string dumpPath, bool full, RootedObject root)
         {
             try
             {
@@ -77,7 +80,7 @@ namespace WindbgMcpManagedFixture
                 }
 
                 GC.KeepAlive(exception);
-                GC.KeepAlive(Root);
+                GC.KeepAlive(root);
                 return result;
             }
             return 3;
