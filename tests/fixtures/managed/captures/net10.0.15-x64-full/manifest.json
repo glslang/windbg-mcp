@@ -36,6 +36,10 @@
                          "command":  "!sos.pe"
                      },
                      {
+                         "file":  "13-mixed-stack.txt",
+                         "command":  "!sos.dumpstack"
+                     },
+                     {
                          "file":  "20-heap-stat.txt",
                          "command":  "!sos.dumpheap -stat"
                      },

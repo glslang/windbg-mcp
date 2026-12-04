@@ -1,0 +1,81 @@
+!sos.dumpstack
+OS Thread Id: 0x26e4 (0)
+Current frame: 02e50002
+ChildEBP RetAddr  Caller, Callee
+02fde960 71feda2e dbgcore!FilterVmRegion+0x35, calling ucrtbase!EXP+#memset
+02fde970 71feda21 dbgcore!FilterVmRegion+0x28, calling ucrtbase!EXP+#memset
+02fde978 71feda2e dbgcore!FilterVmRegion+0x35, calling ucrtbase!EXP+#memset
+02fdebb4 7753808c ntdll!NtWriteFile+0xc
+02fdebd4 7753825c ntdll!NtQueryVirtualMemory+0xc
+02fdebe4 7753841c ntdll!NtReadVirtualMemory+0xc
+02fdec80 71ff3d1b dbgcore!Win32LiveSystemProvider::QueryVirtual+0x4b, calling KERNELBASE!EXP+#VirtualQueryEx
+02fdec98 71ff3d1b dbgcore!Win32LiveSystemProvider::QueryVirtual+0x4b, calling KERNELBASE!EXP+#VirtualQueryEx
+02fdeca0 71ff3c5d dbgcore!Win32LiveSystemProvider::ReadAllVirtual+0x2d, calling KERNELBASE!EXP+#ReadProcessMemory
+02fdecac 71ff3c5d dbgcore!Win32LiveSystemProvider::ReadAllVirtual+0x2d, calling KERNELBASE!EXP+#ReadProcessMemory
+02fdecd4 71fee485 dbgcore!WriteFullMemory+0x87c
+02fdee30 71feebd1 dbgcore!WriteDumpData+0x1fb, calling dbgcore!WriteFullMemory
+02fdee3c 71feebd1 dbgcore!WriteDumpData+0x1fb, calling dbgcore!WriteFullMemory
+02fdee5c 71fef8d2 dbgcore!MiniDumpProvideDump+0x4e2, calling dbgcore!WriteDumpData
+02fdf088 71ff010c dbgcore!MiniDumpWriteDump+0x21c, calling dbgcore!MiniDumpProvideDump
+02fdf120 71586788 clr!PreStubWorker+0x13f, calling kernel32!EXP+#SetLastError
+02fdf134 7158678f clr!PreStubWorker+0x146, calling clr!_EH_epilog3
+02fdf13c 03b30f64 (MethodDesc 03a45dec +0xc4 DomainBoundILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr))
+02fdf170 03b30f64 (MethodDesc 03a45dec +0xc4 DomainBoundILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr))
+02fdf1cc 03b30da3 (MethodDesc 03a44de8 +0xeb WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean)), calling 03b304a4
+02fdf260 03b30c06 (MethodDesc 03a44dd0 +0xbe WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 03a44de8 +0 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean))
+02fdf268 716dd370 clr!COMPlusNestedExceptionHandler
+02fdf2ec 716d97f7 clr!JIT_StrCns+0x27, calling clr!LazyMachStateCaptureState
+02fdf378 03b30b20 (MethodDesc 03a44dc4 +0x38 WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean)), calling (MethodDesc 03a44dd0 +0 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject))
+02fdf394 03b30a25 (MethodDesc 03a44db8 +0x105 WindbgMcpManagedFixture.Program.Main(System.String[])), calling (MethodDesc 03a44dc4 +0 WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean))
+02fdf3d8 71562516 clr!CallDescrWorkerInternal+0x34
+02fdf3e4 7156e549 clr!CallDescrWorkerWithHandler+0x6b, calling clr!CallDescrWorkerInternal
+02fdf3f8 7156e502 clr!CallDescrWorkerWithHandler+0x20, calling clr!_alloca_probe
+02fdf40c 7159a62a clr!MetaSig::SkipArg+0x25, calling clr!SigParser::SkipExactlyOne
+02fdf438 7156f217 clr!MethodDescCallSite::CallTargetWorker+0x170, calling clr!CallDescrWorkerWithHandler
+02fdf458 716464f4 clr!MethodDesc::IsVoid+0x20, calling clr!SigPointer::PeekElemTypeClosed
+02fdf460 7156f1a9 clr!MethodDescCallSite::CallTargetWorker+0x87, calling clr!_alloca_probe_16
+02fdf4ac 7166acf7 clr!RunMain+0x1b0, calling clr!MethodDescCallSite::CallTargetWorker
+02fdf5d0 7161c671 clr!Assembly::ExecuteMainMethod+0xf7, calling clr!RunMain
+02fdf780 715bacd7 clr!EEHeapFree+0x3b, calling kernel32!EXP+#HeapFree
+02fdf798 715bacd7 clr!EEHeapFree+0x3b, calling kernel32!EXP+#HeapFree
+02fdf7b0 715bacfd clr!EEHeapFreeInProcessHeap+0x2f, calling clr!EEHeapFree
+02fdf7bc 715bacac clr!operator delete+0x3e
+02fdf7e0 715bad0c clr!operator delete+0xb, calling clr!operator delete
+02fdf7ec 71646901 clr!PEFileSecurityDescriptor::`vector deleting destructor'+0x41, calling clr!operator delete
+02fdf7fc 715f8214 clr!CLRConfig::GetConfigValue+0x10, calling clr!CLRConfig::GetConfigValue
+02fdf808 71646204 clr!MulticoreJitManager::AutoStartProfile+0x7e, calling clr!_EH_epilog3
+02fdf83c 7161c4e9 clr!SystemDomain::ExecuteMainMethod+0x61c, calling clr!Assembly::ExecuteMainMethod
+02fdf930 715733dd clr!SHash<StringSHashTraits<_ConfigStringKeyValuePair,unsigned short,CaseSensitiveStringCompareHash<unsigned short> > >::Lookup+0x11, calling clr!SHash<StringSHashTraits<_ConfigStringKeyValuePair,unsigned short,CaseSensitiveStringCompareHash<unsigned short> > >::Lookup
+02fdf93c 71573448 clr!EEConfig::GetConfiguration_DontUse_+0x18e, calling clr!SHash<StringSHashTraits<_ConfigStringKeyValuePair,unsigned short,CaseSensitiveStringCompareHash<unsigned short> > >::Lookup
+02fdf940 715734d5 clr!EEConfig::GetConfiguration_DontUse_+0x1cd, calling clr!_EH_epilog3
+02fdf970 715734d5 clr!EEConfig::GetConfiguration_DontUse_+0x1cd, calling clr!_EH_epilog3
+02fdf974 71573741 clr!EEConfig::GetConfigValueCallback+0x34, calling clr!EEConfig::GetConfiguration_DontUse_
+02fdf988 715736c8 clr!CLRConfig::GetConfigValue+0x125
+02fdf9a4 715736fe clr!CLRConfig::GetConfigValue+0x20a, calling clr!__security_check_cookie
+02fdfa2c 715f4bab clr!FileLoadLock::`vector deleting destructor'+0xb, calling clr!FileLoadLock::~FileLoadLock
+02fdfa90 715bacd7 clr!EEHeapFree+0x3b, calling kernel32!EXP+#HeapFree
+02fdfaa4 715bacd7 clr!EEHeapFree+0x3b, calling kernel32!EXP+#HeapFree
+02fdfabc 715bacfd clr!EEHeapFreeInProcessHeap+0x2f, calling clr!EEHeapFree
+02fdfac8 715bacac clr!operator delete+0x3e
+02fdfaec 715bad0c clr!operator delete+0xb, calling clr!operator delete
+02fdfaf8 715f4bb9 clr!FileLoadLock::`vector deleting destructor'+0x19, calling clr!operator delete
+02fdfb7c 715aa434 clr!HndCreateHandle+0x54, calling clr!StressLog::LogOn
+02fdfb84 715aa3a6 clr!DiagHandleCreated+0x6d, calling clr!_EH_epilog3
+02fdfbc0 71649e11 clr!AppDomain::SetupSharedStatics+0xf1, calling clr!_EH_epilog3
+02fdfbd4 7165bba0 clr!StackSampler::Init+0x17, calling clr!CLRConfig::GetConfigValue
+02fdfbec 7164c8d6 clr!EEStartupHelper+0xa08, calling clr!ConfigDWORD::val
+02fdfbf0 7164c8e4 clr!EEStartupHelper+0xa18, calling clr!_EH_epilog3
+02fdfc50 7165a4fe clr!REGUTIL::InitOptionalConfigCache+0x23d, calling kernel32!EXP+#FreeEnvironmentStringsW
+02fdfc5c 7165a4fe clr!REGUTIL::InitOptionalConfigCache+0x23d, calling kernel32!EXP+#FreeEnvironmentStringsW
+02fdfcc8 716c0208 clr!ThreadWillCreateGuardPage+0x17, calling kernel32!EXP+#GetSystemInfo
+02fdfcec 7164c8e4 clr!EEStartupHelper+0xa18, calling clr!_EH_epilog3
+02fdfcf0 7164c95e clr!EEStartup+0x1e, calling clr!EEStartupHelper
+02fdfd20 7161c8f4 clr!ExecuteEXE+0x4c, calling clr!SystemDomain::ExecuteMainMethod
+02fdfd60 7161c833 clr!_CorExeMainInternal+0xd1, calling kernel32!EXP+#GetModuleHandleW
+02fdfd78 7161c83a clr!_CorExeMainInternal+0xd8, calling clr!ExecuteEXE
+02fdfd8c 7218e1be mscoreei!ComUtil::IUnknownCommon<ICLRMetaHostPolicy,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type,mpl::null_type>::Release+0x2e
+02fdfdb8 7165b62c clr!_CorExeMain+0x4d, calling clr!_CorExeMainInternal
+02fdfdf4 7218a36e mscoreei!_CorExeMain+0x100
+02fdfe14 7723c157 kernel32!GetProcAddressStub+0x17, calling kernel32!#GetProcAddressForCaller
+02fdfe30 7221fbae mscoree!ShellShim__CorExeMain+0x9e
+02fdfe40 72225788 mscoree!_CorExeMain_Exported+0x8, calling mscoree!ShellShim__CorExeMain

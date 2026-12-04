@@ -1,0 +1,78 @@
+!sos.dumpstack
+OS Thread Id: 0x4dc (0)
+
+************* Symbol Loading Error Summary **************
+Module name            Error
+coreclr                The system cannot find the file specified
+
+You can troubleshoot most symbol related issues by turning on symbol loading diagnostics (!sym noisy) and repeating the command that caused symbols to be loaded.
+You should also verify that your symbol search path (.sympath) is correct.
+TEB information is not available so a stack size of 0xFFFF is assumed
+Current frame: ntdll!wcsnlen + 0x9d44
+Child-SP         RetAddr          Caller, Callee
+000000A7EC17C420 00007ffcb1dc5270 (MethodDesc 00007ffcb1fd50f0 + 0x140 00007FFCB1FD50F0 is not a MethodDesc
+00007ffcb1dc5270)
+000000A7EC17C528 00007ffcb1dc5270 (MethodDesc 00007ffcb1fd50f0 + 0x140 00007FFCB1FD50F0 is not a MethodDesc
+00007ffcb1dc5270)
+000000A7EC17C5F0 00007ffcb1dc4c24 (MethodDesc 00007ffcb1f95ab0 + 0x124 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean)), calling 00007ffcb1d639c0
+000000A7EC17C700 00007ffd119f394a coreclr!coreclr_set_error_writer + 0x461a
+000000A7EC17C720 00007ffd11a13cb4 coreclr!coreclr_set_error_writer + 0x24984, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17C810 00007ffd118de386 coreclr + 0x6e386, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17C830 00007ffd11971dd5 coreclr + 0x101dd5, calling coreclr + 0x104b20
+000000A7EC17C880 00007ffd119718a3 coreclr + 0x1018a3, calling coreclr + 0x101d14
+000000A7EC17C900 00007ffd118e2995 coreclr + 0x72995, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17C920 00007ffd119c6a4d coreclr!coreclr_execute_assembly + 0x2a76d, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17C930 00007ffd119b9b3f coreclr!coreclr_execute_assembly + 0x1d85f, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17C990 00007ffd118e2718 coreclr + 0x72718, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17CA60 00007ffd118e26a6 coreclr + 0x726a6, calling coreclr + 0x6e238
+000000A7EC17CAC0 00007ffd11a0ef4e coreclr!coreclr_set_error_writer + 0x1fc1e, calling coreclr + 0x725b0
+000000A7EC17CB50 00007ffd119b3734 coreclr!coreclr_execute_assembly + 0x17454, calling coreclr!coreclr_set_error_writer + 0x1fb10
+000000A7EC17CC20 00007ffd11a03fbe coreclr!coreclr_set_error_writer + 0x14c8e, calling coreclr + 0x3f4c4
+000000A7EC17CF40 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17CFE0 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+000000A7EC17D230 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+000000A7EC17D320 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+000000A7EC17D440 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17D730 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+000000A7EC17D820 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+000000A7EC17D910 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17DC00 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+000000A7EC17DCF0 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+000000A7EC17DFC0 00007ffd119b361e coreclr!coreclr_execute_assembly + 0x1733e, calling coreclr!coreclr_set_error_writer + 0x23720
+000000A7EC17DFE0 00007ffd11a0b849 coreclr!coreclr_set_error_writer + 0x1c519, calling coreclr!coreclr_execute_assembly + 0x17328
+000000A7EC17E048 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+000000A7EC17E0D0 00007ffd11a012b1 coreclr!coreclr_set_error_writer + 0x11f81, calling coreclr!coreclr_set_error_writer + 0x1fca0
+000000A7EC17E0E0 00007ffd11a13bdc coreclr!coreclr_set_error_writer + 0x248ac, calling coreclr!coreclr_execute_assembly + 0xf710
+000000A7EC17E1B0 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17E250 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+000000A7EC17E4A0 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+000000A7EC17E590 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+000000A7EC17E640 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+000000A7EC17E7B0 00007ffd119f3b03 coreclr!coreclr_set_error_writer + 0x47d3
+000000A7EC17E7F0 00007ffd118c6af8 coreclr + 0x56af8, calling coreclr!coreclr_set_error_writer + 0x4750
+000000A7EC17E860 00007ffd118c67b7 coreclr + 0x567b7, calling coreclr!coreclr_set_error_writer + 0x23720
+000000A7EC17E890 00007ffd118da592 coreclr + 0x6a592, calling coreclr + 0x6a450
+000000A7EC17E990 00007ffd1193ae90 coreclr + 0xcae90, calling coreclr + 0x566e4
+000000A7EC17E9B0 00007ffd1196f416 coreclr + 0xff416, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17EAB0 00007ffd1193ab62 coreclr + 0xcab62, calling coreclr + 0xcad6c
+000000A7EC17EB50 00007ffd1193a523 coreclr + 0xca523, calling coreclr + 0xcaa50
+000000A7EC17EBD0 00007ffd119f4c6a coreclr!coreclr_set_error_writer + 0x593a, calling coreclr + 0x2b5e0
+000000A7EC17ECF0 00007ffd119f3b03 coreclr!coreclr_set_error_writer + 0x47d3
+000000A7EC17ED30 00007ffd1187d974 coreclr + 0xd974, calling coreclr!coreclr_set_error_writer + 0x61c0
+000000A7EC17ED90 00007ffd1199f32e coreclr!coreclr_execute_assembly + 0x304e, calling coreclr + 0x15944
+000000A7EC17EE20 00007ffd11939475 coreclr + 0xc9475, calling coreclr + 0xca36c
+000000A7EC17EF00 00007ffd1199c455 coreclr!coreclr_execute_assembly + 0x175, calling coreclr!coreclr_execute_assembly + 0x330
+000000A7EC17EF30 00007ffd1199c3b7 coreclr!coreclr_execute_assembly + 0xd7, calling coreclr!coreclr_set_error_writer + 0x23870
+000000A7EC17EFD0 00007ffd4171dd0a hostpolicy + 0x1dd0a, calling hostpolicy!corehost_set_error_writer + 0x1c380
+000000A7EC17F100 00007ffd4171dfac hostpolicy + 0x1dfac, calling hostpolicy + 0x1d720
+000000A7EC17F140 00007ffd4171ef21 hostpolicy!corehost_main + 0x171, calling hostpolicy + 0x1df70
+000000A7EC17F240 00007ffd4afad56b hostfxr!hostfxr_close + 0x144b, calling hostfxr!hostfxr_close + 0x31000
+000000A7EC17F2D0 00007ffd4afb029c hostfxr!hostfxr_close + 0x417c, calling hostfxr!hostfxr_close + 0x1190
+000000A7EC17F3D0 00007ffd4afb2676 hostfxr!hostfxr_close + 0x6556, calling hostfxr!hostfxr_close + 0x40d0
+000000A7EC17F480 00007ffd4afb079d hostfxr!hostfxr_close + 0x467d, calling hostfxr!hostfxr_close + 0x6380
+000000A7EC17F5B0 00007ffd4afa8998 hostfxr!hostfxr_main_startupinfo + 0xa8, calling hostfxr!hostfxr_close + 0x43d0
+000000A7EC17F6B0 00007ff764ac2a28 dotnet + 0x2a28, calling dotnet + 0xf390
+000000A7EC17F6F0 00007ff764ac7fbd dotnet + 0x7fbd, calling dotnet + 0xafa0
+000000A7EC17F880 00007ff764ac2f2e dotnet + 0x2f2e, calling dotnet + 0x2100
+000000A7EC17F900 00007ff764acb238 dotnet + 0xb238, calling dotnet + 0x2e00
+000000A7EC17F910 00007ff764acb2b9 dotnet + 0xb2b9, calling dotnet + 0xba50
