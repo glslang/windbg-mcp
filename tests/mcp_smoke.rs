@@ -24031,7 +24031,7 @@ fn a_current_dotnet_x64_dump_answers_managed_triage_and_marks_missing_heap_pages
         include_str!("fixtures/managed/ManagedFixture.csproj"),
     )
     .expect("write the managed fixture project");
-    std::fs::write(&root.join("Program.cs"), X86_FIXTURE)
+    std::fs::write(root.join("Program.cs"), X86_FIXTURE)
         .expect("write the shared managed fixture source");
     let output = root.join("bin");
     let built = Command::new(&dotnet)
