@@ -641,6 +641,7 @@ mod tests {
         let default = Toolset::default();
         assert!(default.includes("debug_batch"));
         assert!(default.includes("ttd_calls"));
+        assert!(!default.includes("managed_triage"));
         assert!(!default.includes("open_sk_live_control"));
         assert!(!default.includes("a_tool_added_tomorrow"));
         assert_eq!(Toolset::requested(&["--listen".into()][..]), None);
@@ -649,6 +650,7 @@ mod tests {
     #[test]
     fn all_includes_extra_groups() {
         let all = Toolset::all();
+        assert!(all.includes("managed_triage"));
         assert!(all.includes("open_sk_live_control"));
         // `None` keeps an explicitly-all surface forward-compatible with a newly added tool.
         assert!(all.includes("a_tool_added_tomorrow"));
@@ -662,7 +664,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "14 of 105 tools (session, crash)");
+        assert_eq!(set.summary(), "14 of 108 tools (session, crash)");
     }
 
     #[test]
@@ -673,7 +675,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "13 of 105 tools (session, backtrace, registers)"
+            "13 of 108 tools (session, backtrace, registers)"
         );
     }
 
@@ -785,7 +787,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("14 of 105 tools (session, crash)"), "{said}");
+            assert!(said.contains("14 of 108 tools (session, crash)"), "{said}");
         }
     }
 

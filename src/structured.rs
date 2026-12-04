@@ -2123,7 +2123,9 @@ pub struct ManagedHeapObject {
 /// A bounded SOS heap census, optionally including object rows for one type filter.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ManagedHeapCensus {
-    pub status: ManagedSectionStatus,
+    /// Coverage of the SOS heap section. Named apart from `Outcome.status`, which is the tool's
+    /// success/error discriminator at this same JSON object level.
+    pub analysis_status: ManagedSectionStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub provenance: ManagedProvenance,
