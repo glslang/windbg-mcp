@@ -1267,7 +1267,7 @@ pub struct ManagedTriageArgs {
 #[serde(deny_unknown_fields)]
 pub struct ManagedHeapArgs {
     /// Optional SOS type substring. When present, object addresses are returned beside the type
-    /// statistics so one can be passed directly to `managed_object`.
+    /// statistics so one can be passed directly to the companion object-inspection workflow.
     #[serde(default)]
     pub type_filter: Option<String>,
     /// Maximum type rows and object rows to retain (default 40, maximum 500).
@@ -1282,7 +1282,8 @@ pub struct ManagedHeapArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedObjectArgs {
-    /// Managed object address from `managed_heap`, as decimal or `0x`-prefixed hexadecimal.
+    /// Managed object address from a filtered managed-heap result, as decimal or `0x`-prefixed
+    /// hexadecimal.
     pub address: String,
     /// Ask SOS for GC roots as well as fields (default true). This can be expensive on a large
     /// heap, so set false when only object layout is needed.
@@ -7424,10 +7425,10 @@ impl WindbgServer {
 
     /// Return a bounded managed heap census. Without `type_filter`, rows are grouped by managed
     /// type and ordered by total bytes. With a filter, matching object addresses are included so
-    /// one can be inspected and rooted with `managed_object`. SOS still scans the target heap; the
-    /// row limit bounds the returned result, while the call deadline bounds that scan. A minidump
-    /// without CLR heap pages returns `unavailable` with the missing prerequisite rather than an
-    /// empty census.
+    /// one can be inspected and rooted with the companion object workflow. SOS still scans the
+    /// target heap; the row limit bounds the returned result, while the call deadline bounds that
+    /// scan. A minidump without CLR heap pages returns `unavailable` with the missing prerequisite
+    /// rather than an empty census.
     #[rmcp::tool(
         annotations(
             title = "Census the managed heap",
@@ -7484,9 +7485,9 @@ impl WindbgServer {
     }
 
     /// Inspect one managed object and, by default, find its GC roots. The address is normally an
-    /// object row returned by `managed_heap` with `type_filter`. Object fields and root discovery
-    /// are separate sections: a sparse dump may contain the object but not the handle table or
-    /// stacks needed to root it. Each section carries its own SOS command and provider provenance.
+    /// object row returned by a filtered managed-heap census. Object fields and root discovery are
+    /// separate sections: a sparse dump may contain the object but not the handle table or stacks
+    /// needed to root it. Each section carries its own SOS command and provider provenance.
     #[rmcp::tool(
         annotations(
             title = "Inspect and root a managed object",

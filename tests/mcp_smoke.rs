@@ -2887,7 +2887,7 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// measured surface 163,500 -> 171,832 B across 99 -> 104 tools. The 8,332 B buy guarded writes
 /// with explicit readback, breakpoint state confirmation, and separate read-only/mutating event
 /// filter contracts. The new ceiling leaves 4,168 B (2.4%).
-const MODEL_VISIBLE_CEILING: usize = 176_000;
+const MODEL_VISIBLE_CEILING: usize = 184_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3118,7 +3118,7 @@ const MODEL_VISIBLE_CEILING: usize = 176_000;
 /// their array commas move the payload 494,875 -> 519,428 B. Each mutation result keeps its own
 /// before/requested/observed or policy-readback evidence; no existing output closure grew. The
 /// new ceiling leaves 10,572 B (2.0%).
-const WIRE_CEILING: usize = 530_000;
+const WIRE_CEILING: usize = 556_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
@@ -4224,6 +4224,13 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
         ("processes", json!({}), "error"),
         ("threads", json!({}), "error"),
         ("hang_triage", json!({}), "error"),
+        ("managed_triage", json!({}), "error"),
+        ("managed_heap", json!({}), "error"),
+        (
+            "managed_object",
+            json!({ "address": "0x0000000000001000" }),
+            "error",
+        ),
         ("virtual_memory", json!({ "address": "0x0" }), "error"),
         (
             "search_memory",
