@@ -10211,15 +10211,19 @@ fn managed_triage(
     };
     let report = managed::triage(
         &context,
-        version_run,
-        clock.run(e, "!sos.threads"),
-        clock.run(e, "!sos.clrstack"),
-        clock.run(e, "!sos.dumpstack"),
-        clock.run(e, "!sos.pe"),
-        clock.run(e, "!sos.dumpdomain"),
-        thread_limit,
-        frame_limit,
-        module_limit,
+        managed::TriageRuns {
+            runtime: version_run,
+            threads: clock.run(e, "!sos.threads"),
+            managed_stack: clock.run(e, "!sos.clrstack"),
+            mixed_stack: clock.run(e, "!sos.dumpstack"),
+            exception: clock.run(e, "!sos.pe"),
+            modules: clock.run(e, "!sos.dumpdomain"),
+        },
+        managed::TriageLimits {
+            threads: thread_limit,
+            frames: frame_limit,
+            modules: module_limit,
+        },
     );
     Ok(Output::typed(managed::render_triage(&report), report))
 }
