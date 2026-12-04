@@ -340,8 +340,7 @@ Three limits worth taking on knowingly:
 
 ### Install SOS for the managed tool group
 
-The typed `managed_triage`, `managed_heap` and `managed_object` tools parse a deliberately small,
-versioned SOS command set. They are in the opt-in `managed` tool group. .NET Framework normally
+The opt-in `managed` tool group parses a deliberately small, versioned SOS command set. .NET Framework normally
 finds its own provider through `.loadby sos clr`; current .NET often needs the provider installed
 and named explicitly:
 
@@ -355,7 +354,7 @@ Set the variable before starting the MCP server. A Windows service runs under a 
 so point it at a deployment path readable by that identity rather than at the interactive user's
 profile. The selected DLL still has to match the worker architecture and target runtime. A provider
 that cannot initialize appears as an `unavailable` managed section with the load/version evidence;
-it is not an empty heap. See [the managed-code playbook](managed-code.md).
+it is not an empty heap. Use the separate `windbg-managed-code` skill for the workflow.
 
 ### 32-bit .NET targets need a 32-bit server
 

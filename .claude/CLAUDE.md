@@ -124,7 +124,8 @@ them — read it to pick the one you want.
 
 Three things about this layout that are easy to get wrong. **`skills/` at the repo root is not
 `.claude/skills/`**: the first is the *shipped* skill set (`windbg-debugging`,
-`windbg-secure-kernel`, `msrc-patch-diff`), published through `.claude-plugin/plugin.json` to
+`windbg-managed-code`, `windbg-secure-kernel`, `msrc-patch-diff`), published through
+`.claude-plugin/plugin.json` to
 whoever installs the plugin and — all but the last — compiled into the binary and served over MCP
 by `src/skills.rs`; the second is this repo's own working guidance and ships nowhere. Put nothing
 about editing this codebase in `skills/`. A file added to a served skill must also be added to

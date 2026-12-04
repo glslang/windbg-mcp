@@ -28,10 +28,11 @@
 //! model-visible names a tool the client cannot call. A skill is served to a surface only when
 //! every tool its files name is one that surface includes, decided by
 //! [`crate::toolset::names_tool`] — the predicate those checks assert with — over the text served,
-//! bundled pages included. That is why the Secure Kernel playbook is a skill of its own: its tools
-//! are an `extra` group the default surface leaves out, and inside `windbg-debugging` it kept that
-//! skill from every client but `--tools all`. A skill a surface is not served is absent from both
-//! listings and is refused by `skills/get` and `resources/read`, like a tool outside it.
+//! bundled pages included. That is why the managed-code and Secure Kernel playbooks are skills of
+//! their own: their tools are `extra` groups the default surface leaves out, and inside
+//! `windbg-debugging` either would keep that skill from ordinary clients. A skill a surface is not
+//! served is absent from both listings and is refused by `skills/get` and `resources/read`, like a
+//! tool outside it.
 //!
 //! **What is not here.** `msrc-patch-diff` stays plugin-only: it drives Binary Ninja far more than
 //! this server and ships Python scripts, which a host must hold behind an approval of its own when
@@ -130,6 +131,13 @@ const SOURCES: &[Bundle] = &[
             page!("docs/driver-ioctl-walkthrough.md"),
             page!("docs/hang-triage.md"),
             page!("docs/hevd-ioctl-walkthrough.md"),
+        ],
+    },
+    Bundle {
+        name: "windbg-managed-code",
+        files: &[
+            own!("windbg-managed-code", "SKILL.md"),
+            page!("docs/managed-code.md"),
         ],
     },
     Bundle {
@@ -862,10 +870,17 @@ mod tests {
     }
 
     /// Which client gets which skill. The default surface is the case the split was for: it gets
-    /// `windbg-debugging` and not the Secure Kernel playbook, whose tools it cannot call.
+    /// `windbg-debugging` and not either extra-group playbook, whose tools it cannot call.
     #[test]
     fn a_skill_is_served_only_where_every_tool_it_names_is() {
-        assert_eq!(served("all"), ["windbg-debugging", "windbg-secure-kernel"]);
+        assert_eq!(
+            served("all"),
+            [
+                "windbg-debugging",
+                "windbg-managed-code",
+                "windbg-secure-kernel"
+            ]
+        );
         assert_eq!(
             list(&Toolset::default())
                 .skills
@@ -881,6 +896,10 @@ mod tests {
             served("securekernel,inspect,exec"),
             ["windbg-secure-kernel"]
         );
+        // Managed triage works without raw commands, but its playbook names `execute` for thread
+        // selection and the SOS long tail, so the skill needs `inspect` as well as its extra group.
+        assert!(served("managed").is_empty());
+        assert_eq!(served("managed,inspect"), ["windbg-managed-code"]);
         // A narrowed surface is served nothing rather than a playbook full of refusals.
         assert!(served("crash").is_empty());
         assert!(!any(&surface("crash")));

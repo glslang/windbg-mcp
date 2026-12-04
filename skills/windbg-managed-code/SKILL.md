@@ -1,11 +1,17 @@
-# Managed-code playbook
+---
+name: windbg-managed-code
+description: Triage .NET Framework or current .NET targets with windbg-mcp's opt-in structured SOS tools, including managed threads, stacks, exceptions, heap census, object fields and GC roots.
+---
+
+# Managed-code debugging via the `windbg` MCP server
 
 Use the opt-in `managed` group for the common SOS path; use raw `execute` only for work outside
 that measured surface.
 
 ## Before opening the target
 
-- Start the server with `--tools managed` (or add `managed` to the ordinary groups you need).
+- Start the server with `--tools managed,inspect` (or add both groups to the ordinary groups you
+  need). `inspect` supplies the raw escape hatch used for thread selection and uncommon SOS work.
 - For current .NET, make sure a compatible SOS is installed. Set `WINDBG_MCP_SOS_PATH` to its
   `sos.dll` when the worker cannot discover it automatically.
 - For a 32-bit .NET Framework target, verify `x86\windbg-mcp.exe` and the x86 engine payload are
