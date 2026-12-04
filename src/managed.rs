@@ -365,6 +365,7 @@ pub(crate) fn triage(context: &Context, runs: TriageRuns, limits: TriageLimits) 
     let mixed_total = mixed_frames.len();
     mixed_frames.truncate(frame_limit);
     let exception = parse_exception(&exception_run.output, frame_limit);
+    let exception_missing = exception.is_none() && missing_capture(&exception_run);
     let (module_total, modules) = parse_modules(&modules_run.output, module_limit);
     ManagedTriage {
         runtime: ManagedRuntimeSection {
@@ -418,7 +419,7 @@ pub(crate) fn triage(context: &Context, runs: TriageRuns, limits: TriageLimits) 
                     || exception_run
                         .output
                         .contains("There is no current managed exception"),
-                missing_capture(&exception_run),
+                exception_missing,
             ),
             note: note(&exception_run),
             provenance: provenance(Some(context), &exception_run.command),
@@ -439,19 +440,16 @@ pub(crate) fn triage(context: &Context, runs: TriageRuns, limits: TriageLimits) 
     }
 }
 
-pub(crate) fn unavailable_triage(
-    runtimes: Vec<ManagedRuntimeIdentity>,
-    command: &str,
-    why: String,
-) -> ManagedTriage {
+pub(crate) fn unavailable_triage(runtimes: Vec<ManagedRuntimeIdentity>, run: Run) -> ManagedTriage {
+    let why = note(&run).unwrap_or_else(|| "managed-provider discovery did not complete".into());
     let provenance = ManagedProvenance {
         runtime: runtimes.first().cloned(),
         provider: provider(None),
-        command: command.to_string(),
+        command: run.command.clone(),
     };
     ManagedTriage {
         runtime: ManagedRuntimeSection {
-            status: ManagedSectionStatus::Unavailable,
+            status: status(&run, false, run.unavailable.is_some()),
             note: Some(why.clone()),
             provenance: provenance.clone(),
             runtimes,
@@ -687,12 +685,28 @@ fn parse_roots(run: &Run, context: Option<&Context>, limit: usize) -> ManagedRoo
         })
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let has_data = unique_roots.is_some() || !evidence.is_empty();
+    let recognized_path = evidence.iter().any(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next() == Some("->") && fields.next().and_then(parse_hex).is_some()
+    });
+    let unavailable = missing_capture(run);
+    let mut section_status = status(run, unique_roots.is_some() || recognized_path, unavailable);
+    if unique_roots.is_none() && recognized_path && section_status == ManagedSectionStatus::Ok {
+        section_status = ManagedSectionStatus::Partial;
+    }
+    let mut section_note = note(run);
+    if section_note.is_none() && unique_roots.is_none() {
+        section_note = Some(if recognized_path {
+            "SOS returned recognizable root-path evidence without its completion summary.".into()
+        } else {
+            "SOS output contained no recognized root path or root-count summary.".into()
+        });
+    }
     let total_evidence = evidence.len();
     evidence.truncate(limit);
     ManagedRootsSection {
-        status: status(run, has_data, missing_capture(run)),
-        note: note(run),
+        status: section_status,
+        note: section_note,
         provenance: provenance(context, &run.command),
         unique_roots,
         evidence,
@@ -785,12 +799,21 @@ pub(crate) fn render_heap(report: &ManagedHeapCensus) -> String {
 
 pub(crate) fn render_object(report: &ManagedObjectInspection) -> String {
     let mut text = format!(
-        "MANAGED OBJECT: {:?} {} {}\nROOTS: {:?}",
+        "MANAGED OBJECT: {:?} {} {}\nFIELDS: {} of {}",
         report.object.status,
         report.object.address,
         report.object.type_name.as_deref().unwrap_or("<unknown>"),
-        report.roots.status,
+        report.object.fields.len(),
+        report.object.total_fields,
     );
+    for field in &report.object.fields {
+        text.push_str(&format!(
+            "\n  {} = {}",
+            structured::renderable(&field.name),
+            structured::renderable(&field.value),
+        ));
+    }
+    text.push_str(&format!("\nROOTS: {:?}", report.roots.status));
     if let Some(count) = report.roots.unique_roots {
         text.push_str(&format!("; {count} unique"));
     }
@@ -954,6 +977,47 @@ mod tests {
             assert!(report.roots.unique_roots.unwrap() >= 1);
             assert!(report.roots.total_evidence >= report.roots.evidence.len());
             assert!(report.roots.truncated);
+            let rendered = render_object(&report);
+            assert!(
+                rendered.contains(&report.object.fields[0].name)
+                    && rendered.contains(&report.object.fields[0].value),
+                "{rendered}"
+            );
         }
+    }
+
+    #[test]
+    fn an_exception_message_is_not_a_provider_missing_memory_diagnostic() {
+        let output = "Exception object: 1234\nException type: Example.Exception\nMessage: Unable to read configuration\nHResult: 80004005\n";
+        let run = run("!sos.pe", output);
+        let exception = parse_exception(output, 8);
+
+        assert!(exception.is_some());
+        assert_eq!(
+            status(
+                &run,
+                exception.is_some(),
+                exception.is_none() && missing_capture(&run),
+            ),
+            ManagedSectionStatus::Ok
+        );
+    }
+
+    #[test]
+    fn roots_require_a_recognized_path_or_completion_summary() {
+        let unknown = parse_roots(&run("!sos.gcroot 1234", "Unexpected SOS output\n"), None, 8);
+        assert_eq!(unknown.status, ManagedSectionStatus::Error);
+        assert!(unknown.note.unwrap().contains("no recognized root"));
+
+        let partial = parse_roots(
+            &run("!sos.gcroot 1234", "HandleTable:\n  -> 1234 Example.Type\n"),
+            None,
+            8,
+        );
+        assert_eq!(partial.status, ManagedSectionStatus::Partial);
+
+        let complete = parse_roots(&run("!sos.gcroot 1234", "Found 0 unique roots.\n"), None, 8);
+        assert_eq!(complete.status, ManagedSectionStatus::Ok);
+        assert_eq!(complete.unique_roots, Some(0));
     }
 }

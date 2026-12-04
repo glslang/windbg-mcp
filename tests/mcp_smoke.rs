@@ -24477,54 +24477,25 @@ fn session_on_a_worker_of_its_own_architecture(data: &Value) -> String {
         .to_string()
 }
 
-/// Loads SOS and asks it about managed threads, which is the one thing a wrong-architecture
-/// engine cannot do — and so the only assertion that settles where this session's engine lives.
+/// Asks the typed provider about managed threads, which is the one thing a wrong-architecture
+/// engine cannot do — and so the assertion that settles where this session's engine lives.
 ///
-/// `.loadby`, not `.load` with a path. SOS reads CLR-internal structures and has to be the build
-/// that shipped with the runtime in the *target*, so this takes it from wherever the loaded
-/// runtime came from — version-matched by construction. A hardcoded 4.x `sos.dll` path would pin
-/// one .NET Framework servicing level, and would name a directory a 2.0/3.5 target (which loads
-/// `mscorwks.dll`) does not have at all.
-///
-/// It also resolves on the **host's** filesystem, which is the same machine — the point being
-/// that it is the 32-bit build, which is exactly the file this server's own process cannot load.
-///
-/// **Both runtime module names**, because this tier accepts any .NET Framework target: 4.x loads
-/// `clr.dll` and 2.0/3.5 loads `mscorwks.dll`. Whichever does not match fails harmlessly — there
-/// is no such module to load beside — so running both costs one command and avoids narrowing a
-/// fixture nothing else here narrows. Which of them worked is settled by SOS answering, not by
-/// either of these.
+/// The provider path is selected by the worker's approved host-side discovery, not by `.loadby`:
+/// a caller-supplied dump controls its recorded runtime directory, and must not thereby select a
+/// native DLL on the analysis host. The typed result proves both that SOS initialized and that it
+/// was loaded into the 32-bit worker.
 fn sos_answers_about_managed_threads(server: &mut Server, session: &str) {
-    let mut loaded = String::new();
-    for runtime in ["clr", "mscorwks"] {
-        let reply = server.call_tool(
-            "execute",
-            json!({ "session_id": session, "command": format!(".loadby sos {runtime}") }),
-            TARGET_STEP,
-        );
-        assert_no_error(&reply, "execute .loadby sos");
-        loaded.push_str(&text_of(&reply["result"]));
-    }
-    assert!(
-        !loaded.contains("0n193") && !loaded.contains("not a valid Win32 application"),
-        "the 32-bit SOS was refused, so this session's engine is not 32-bit:\n{loaded}"
-    );
-
-    // **Module-qualified, and it has to be.** An open loads `ext.dll`, which exports a `!threads`
-    // of its own — the native thread table — and a bare `!threads` resolves to that one, so it
-    // answers on any engine and would prove nothing about SOS. Same reason the crash-dump path
-    // prefers `!ext.analyze -v` over `!analyze`.
-    let threads = server.call_tool(
-        "execute",
-        json!({ "session_id": session, "command": "!sos.threads" }),
+    let triage = server.tool_data(
+        "managed_triage",
+        json!({ "session_id": session }),
         TARGET_STEP,
     );
-    assert_no_error(&threads, "execute !sos.threads");
-    let threads = text_of(&threads["result"]);
-    assert!(
-        threads.contains("ThreadCount"),
-        "SOS loaded but did not answer about managed threads:\n{threads}"
+    assert_eq!(
+        triage["runtime"]["provenance"]["runtime"]["worker_arch"], "x86",
+        "the managed dump must have reached a 32-bit provider host: {triage}"
     );
+    assert_eq!(triage["runtime"]["status"], "ok", "{triage}");
+    assert_eq!(triage["threads"]["status"], "ok", "{triage}");
 }
 
 /// W7's complete x86 dump workflow through the typed, opt-in surface. A successful provider is
@@ -24639,13 +24610,15 @@ fn a_32_bit_managed_dump_is_served_by_an_engine_that_can_load_its_sos() {
     let data = server.tool_data("open_dump", json!({ "path": &dump.path }), TARGET_STEP);
     let session = session_on_a_worker_of_its_own_architecture(&data);
     sos_answers_about_managed_threads(&mut server, &session);
-    managed_dump_answers_the_w7_workflow(
-        &mut server,
-        &session,
-        "net_framework",
-        "x86",
-        "fixture.exe",
-    );
+    if dump.ours {
+        managed_dump_answers_the_w7_workflow(
+            &mut server,
+            &session,
+            "net_framework",
+            "x86",
+            "fixture.exe",
+        );
+    }
     server.call_tool(
         "end_session",
         json!({ "session_id": &session }),

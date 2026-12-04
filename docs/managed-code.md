@@ -8,7 +8,7 @@ long tail.
 Start the server with the group enabled:
 
 ```pwsh
-windbg-mcp.exe --tools managed
+windbg-mcp.exe --tools managed,inspect
 # Or include it with the ordinary tools:
 windbg-mcp.exe --tools session,inspect,managed
 ```
@@ -20,22 +20,31 @@ includes it.
 ## Provider setup
 
 The worker first detects `coreclr`, `clr`, or `mscorwks`, then loads a target-compatible SOS and
-proves it with `!sos.eeversion`. For .NET Framework, `.loadby sos clr` normally finds the runtime's
-own extension. For current .NET, install SOS and, when automatic discovery does not reach it, set
-an explicit path before starting the server:
+proves it with `!sos.eeversion`. For .NET Framework, it uses the local Windows Framework directory
+that matches the worker architecture and CLR generation. For current .NET, install SOS and, when
+automatic discovery does not reach it, set an explicit path before starting the server:
 
 ```pwsh
 dotnet tool install --global dotnet-sos   # use `dotnet tool update` when already installed
 dotnet-sos install
 $env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
-windbg-mcp.exe --tools managed
+windbg-mcp.exe --tools managed,inspect
 ```
+
+Use `dotnet-sos install --architecture X86` when the target is routed to an x86 worker on an x64
+host. A provider has to match the worker process architecture.
 
 The path must name a DLL whose architecture matches the worker and whose DAC/provider supports the
 target runtime. The worker also checks the current user's `.dotnet\sos\sos.dll` and the usual
 bundled `winext\sos\sos.dll` locations. A service runs under a different profile, so configure
 `WINDBG_MCP_SOS_PATH` in the service environment or place the provider in its deployment rather
 than assuming an interactive user's install is visible.
+
+For .NET Framework, the worker selects `SOS.dll` from the local Windows
+`Microsoft.NET\Framework` or `Framework64` runtime directory that matches the worker and CLR
+generation. These locations, the configured/current-user locations above, and the bundled
+directory are the complete automatic allowlist. The worker does not use `.loadby` or load native
+code from a runtime directory merely because that directory was recorded in an untrusted dump.
 
 A 32-bit .NET Framework target needs the repository's 32-bit worker and a 32-bit engine in the
 `x86\` deployment directory. The opener reports a `limitation` when that route is unavailable;
