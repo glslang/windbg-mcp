@@ -10062,6 +10062,9 @@ fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String
     }
 
     let mut candidates = Vec::new();
+    if let Some(configured) = std::env::var_os(managed::SOS_PATH_ENV) {
+        candidates.push(std::path::PathBuf::from(configured));
+    }
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         candidates.push(
             std::path::PathBuf::from(profile)
