@@ -1,0 +1,13 @@
+!sos.clrstack
+OS Thread Id: 0x2574 (0)
+        Child SP               IP Call Site
+00000007B317C580 00007ffd5c9bc83c [InlinedCallFrame: 00000007b317c580] WindbgMcpManagedFixture.Program.MiniDumpWriteDump(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr)
+00000007B317C580 00007ffcb1dc5270 [InlinedCallFrame: 00000007b317c580] WindbgMcpManagedFixture.Program.MiniDumpWriteDump(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr)
+00000007B317C540 00007FFCB1DC5270 ILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr)
+00000007B317C670 00007FFCB1DC4C24 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean)
+00000007B317C750 00007FFCB1DC4A21 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)
+00000007B317E0B0 00007ffd119f394a [SoftwareExceptionFrame: 00000007b317e0b0] 
+00000007B317E6C0 00007FFCB1DC4AE7 WindbgMcpManagedFixture.Program.ThrowFixtureException()
+00000007B317E710 00007FFCB1DC497E WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)
+00000007B317E780 00007FFCB1DC47DE WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean)
+00000007B317E7C0 00007FFCB1DC4695 WindbgMcpManagedFixture.Program.Main(System.String[])

@@ -1,0 +1,13 @@
+!sos.gcroot 09dd330c
+Thread 26e4:
+*** WARNING: Unable to verify checksum for managed-framework-x86.exe
+    02fdf268 03b30c06 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject) [c:\workspace\windbg-mcp-w3\tests\fixtures\managed\Program.cs @ 79]
+        ebp-8: 02fdf380
+            ->  09dd330c WindbgMcpManagedFixture.RootedObject
+
+HandleTable:
+    03a213ec (pinned handle)
+    -> 0add3568 System.Object[]
+    -> 09dd330c WindbgMcpManagedFixture.RootedObject
+
+Found 2 unique roots (run '!GCRoot -all' to see all roots).

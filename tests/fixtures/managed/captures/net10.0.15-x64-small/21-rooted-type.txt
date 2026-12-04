@@ -1,0 +1,1 @@
+!sos.dumpheap -type WindbgMcpManagedFixture.RootedObject

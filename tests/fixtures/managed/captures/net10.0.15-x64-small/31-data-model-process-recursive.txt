@@ -1,0 +1,69 @@
+dx -r2 @$curprocess
+@$curprocess     : dotnet.exe
+    Name             : dotnet.exe
+        Length           : 0xa
+    Id               : 0x2570
+    Index            : 0x0
+    Handle           : 0x2570
+    Threads         
+        [0x4dc]         
+        [0x190]         
+        [0x2644]        
+        [0x804]         
+        [0x1114]        
+        [0xce0]         
+        [0x510]         
+        [0x6e4]         
+        [0x17d8]        
+    Modules         
+        [0x0]            : C:\workspace\managed-net10-x64\ManagedFixture.dll
+        [0x1]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.dll
+        [0x2]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Text.Encoding.Extensions.dll
+        [0x3]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\Microsoft.Win32.Primitives.dll
+        [0x4]            : C:\workspacedotnet-x64\dotnet.exe
+        [0x5]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Private.CoreLib.dll
+        [0x6]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\coreclr.dll
+        [0x7]            : C:\Windows\System32\icu.dll
+        [0x8]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\clrjit.dll
+        [0x9]            : C:\Windows\System32\version.dll
+        [0xa]            : C:\Windows\System32\dbgcore.dll
+        [0xb]            : C:\Windows\System32\dbghelp.dll
+        [0xc]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Diagnostics.Process.dll
+        [0xd]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\hostpolicy.dll
+        [0xe]            : C:\workspacedotnet-x64\host\fxr\10.0.15\hostfxr.dll
+        [0xf]            : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.ComponentModel.Primitives.dll
+        [0x10]           : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Console.dll
+        [0x11]           : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Threading.dll
+        [0x12]           : C:\Windows\System32\wintrust.dll
+        [0x13]           : C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.InteropServices.dll
+        [0x14]           : C:\Windows\System32\rsaenh.dll
+        [0x15]           : C:\Windows\System32\kernel.appcore.dll
+        [0x16]           : C:\Windows\System32\gpapi.dll
+        [0x17]           : C:\Windows\System32\cryptsp.dll
+        [0x18]           : C:\Windows\System32\cryptbase.dll
+        [0x19]           : C:\Windows\System32\msasn1.dll
+        [0x1a]           : C:\Windows\System32\crypt32.dll
+        [0x1b]           : C:\Windows\System32\bcrypt.dll
+        [0x1c]           : C:\Windows\System32\apphelp.dll
+        [0x1d]           : C:\Windows\System32\bcryptPrimitives.dll
+        [0x1e]           : C:\Windows\System32\win32u.dll
+        [0x1f]           : C:\Windows\System32\msvcp_win.dll
+        [0x20]           : C:\Windows\System32\gdi32full.dll
+        [0x21]           : C:\Windows\System32\KERNELBASE.dll
+        [0x22]           : C:\Windows\System32\ucrtbase.dll
+        [0x23]           : C:\Windows\System32\oleaut32.dll
+        [0x24]           : C:\Windows\System32\xtajit64.dll
+        [0x25]           : C:\Windows\System32\combase.dll
+        [0x26]           : C:\Windows\System32\gdi32.dll
+        [0x27]           : C:\Windows\System32\advapi32.dll
+        [0x28]           : C:\Windows\System32\psapi.dll
+        [0x29]           : C:\Windows\System32\kernel32.dll
+        [0x2a]           : C:\Windows\System32\sechost.dll
+        [0x2b]           : C:\Windows\System32\user32.dll
+        [0x2c]           : C:\Windows\System32\imagehlp.dll
+        [0x2d]           : C:\Windows\System32\rpcrt4.dll
+        [0x2e]           : C:\Windows\System32\msvcrt.dll
+        [0x2f]           : C:\Windows\System32\ole32.dll
+        [0x30]           : C:\Windows\System32\ntdll.dll
+    Environment     
+        EnvironmentBlock : Unexpected failure to dereference object

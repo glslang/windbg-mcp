@@ -1,0 +1,63 @@
+{
+    "schema":  "windbg-mcp.managed-provider-capture.v1",
+    "dump":  {
+                 "name":  "managed-framework-x86-full.dmp",
+                 "length":  100421277
+             },
+    "server":  {
+                   "file_version":  "0.24.0",
+                   "product_version":  "0.24.0+g33f603f3"
+               },
+    "runtime_module":  "clr",
+    "sos_load_command":  ".loadby sos clr",
+    "commands":  [
+                     {
+                         "file":  "00-sos-load.txt",
+                         "command":  ".loadby sos clr"
+                     },
+                     {
+                         "file":  "01-extension-chain.txt",
+                         "command":  ".chain"
+                     },
+                     {
+                         "file":  "02-runtime-version.txt",
+                         "command":  "!sos.eeversion"
+                     },
+                     {
+                         "file":  "10-threads.txt",
+                         "command":  "!sos.threads"
+                     },
+                     {
+                         "file":  "11-managed-stack.txt",
+                         "command":  "!sos.clrstack"
+                     },
+                     {
+                         "file":  "12-current-exception.txt",
+                         "command":  "!sos.pe"
+                     },
+                     {
+                         "file":  "20-heap-stat.txt",
+                         "command":  "!sos.dumpheap -stat"
+                     },
+                     {
+                         "file":  "21-rooted-type.txt",
+                         "command":  "!sos.dumpheap -type WindbgMcpManagedFixture.RootedObject"
+                     },
+                     {
+                         "file":  "22-object.txt",
+                         "command":  "!sos.dumpobj 09dd330c"
+                     },
+                     {
+                         "file":  "23-roots.txt",
+                         "command":  "!sos.gcroot 09dd330c"
+                     },
+                     {
+                         "file":  "30-data-model-process.txt",
+                         "command":  "dx @$curprocess"
+                     },
+                     {
+                         "file":  "31-data-model-process-recursive.txt",
+                         "command":  "dx -r2 @$curprocess"
+                     }
+                 ]
+}

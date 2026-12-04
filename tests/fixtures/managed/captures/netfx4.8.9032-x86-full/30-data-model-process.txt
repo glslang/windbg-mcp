@@ -1,0 +1,9 @@
+dx @$curprocess
+@$curprocess     : managed-framework-x86.exe
+    Name             : managed-framework-x86.exe
+    Id               : 0xd60
+    Index            : 0x0
+    Handle           : 0xd60
+    Threads         
+    Modules         
+    Environment     

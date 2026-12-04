@@ -1,0 +1,19 @@
+!sos.gcroot 0124d909e028
+Caching GC roots, this may take a while.
+Subsequent runs of this command will be faster.
+
+HandleTable:
+    00000124d66a13e8 (strong handle)
+          -> 0124d6800028     System.Object[] 
+          -> 0124d909e028     WindbgMcpManagedFixture.RootedObject (static variable: Object.s_osVersion)
+
+Thread 2574:
+    7b317c750 7ffcb1dc4a21 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject) [C:\workspace\windbg-mcp-w3\tests\fixtures\managed\Program.cs @ 79]
+        rbp+20: 00000007b317e790
+          -> 0124d909e028     WindbgMcpManagedFixture.RootedObject 
+
+    7b317e780 7ffcb1dc47de WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean) [C:\workspace\windbg-mcp-w3\tests\fixtures\managed\Program.cs @ 56]
+        rbp-10: 00000007b317e7a0
+          -> 0124d909e028     WindbgMcpManagedFixture.RootedObject 
+
+Found 3 unique roots.

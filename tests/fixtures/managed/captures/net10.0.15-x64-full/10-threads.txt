@@ -1,0 +1,12 @@
+!sos.threads
+ThreadCount:      3
+UnstartedThread:  0
+BackgroundThread: 2
+PendingThread:    0
+DeadThread:       0
+Hosted Runtime:   no
+                                                                                                            Lock  
+ DBG   ID     OSID ThreadOBJ           State GC Mode     GC Alloc Context                  Domain           Count Apt Exception
+   7    1      464 00000124D0EAAFD0    21220 Preemptive  0000000000000000:0000000000000000 00000124D0EA6230 -00001 MTA (Finalizer) 
+   0    2     2574 00000124D0EB37A0    2a020 Preemptive  00000124D909F020:00000124D909F0B0 00000124D0EA6230 -00001 Ukn System.InvalidOperationException 00000124d909e048
+   8    3     26dc 0000012489586220    2b220 Preemptive  0000000000000000:0000000000000000 00000124D0EA6230 -00001 MTA 

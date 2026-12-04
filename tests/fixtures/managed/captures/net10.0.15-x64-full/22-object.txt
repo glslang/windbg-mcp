@@ -1,0 +1,9 @@
+!sos.dumpobj 0124d909e028
+Name:        WindbgMcpManagedFixture.RootedObject
+MethodTable: 00007ffcb1f97f98
+Size:        32(0x20) bytes
+File:        C:\workspace\managed-net10-x64\ManagedFixture.dll
+Fields:
+              MT    Field   Offset                 Type   VT     Attr            Value Name
+00007ffcb1dadd88 04000001        8        System.String   No instance 0000012489a765d8 Marker
+00007ffcb1cb4738 04000002       10        System.Object   No instance 00000124d909d010 Child
