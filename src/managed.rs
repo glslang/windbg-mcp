@@ -326,18 +326,35 @@ fn parse_modules(output: &str, limit: usize) -> (usize, Vec<ManagedModule>) {
     (total, modules)
 }
 
-pub(crate) fn triage(
-    context: &Context,
-    runtime_run: Run,
-    threads_run: Run,
-    managed_stack_run: Run,
-    mixed_stack_run: Run,
-    exception_run: Run,
-    modules_run: Run,
-    thread_limit: usize,
-    frame_limit: usize,
-    module_limit: usize,
-) -> ManagedTriage {
+pub(crate) struct TriageRuns {
+    pub runtime: Run,
+    pub threads: Run,
+    pub managed_stack: Run,
+    pub mixed_stack: Run,
+    pub exception: Run,
+    pub modules: Run,
+}
+
+pub(crate) struct TriageLimits {
+    pub threads: usize,
+    pub frames: usize,
+    pub modules: usize,
+}
+
+pub(crate) fn triage(context: &Context, runs: TriageRuns, limits: TriageLimits) -> ManagedTriage {
+    let TriageRuns {
+        runtime: runtime_run,
+        threads: threads_run,
+        managed_stack: managed_stack_run,
+        mixed_stack: mixed_stack_run,
+        exception: exception_run,
+        modules: modules_run,
+    } = runs;
+    let TriageLimits {
+        threads: thread_limit,
+        frames: frame_limit,
+        modules: module_limit,
+    } = limits;
     let (total, mut threads) = parse_threads(&threads_run.output);
     let returned_threads = threads.len();
     threads.truncate(thread_limit);
@@ -531,19 +548,20 @@ pub(crate) fn heap(
                     size,
                 });
             }
-        } else if in_statistics && fields.len() >= 4 {
-            if let (Some(method_table), Some(count), Some(total_size)) = (
+        } else if in_statistics
+            && fields.len() >= 4
+            && let (Some(method_table), Some(count), Some(total_size)) = (
                 parse_hex(fields[0]),
                 parse_count(fields[1]),
                 parse_count(fields[2]),
-            ) {
-                types.push(ManagedHeapType {
-                    method_table: structured::addr(method_table),
-                    count,
-                    total_size,
-                    type_name: fields[3..].join(" "),
-                });
-            }
+            )
+        {
+            types.push(ManagedHeapType {
+                method_table: structured::addr(method_table),
+                count,
+                total_size,
+                type_name: fields[3..].join(" "),
+            });
         }
     }
     let total_line = run
@@ -653,7 +671,7 @@ fn parse_object(
 
 fn parse_roots(run: &Run, context: Option<&Context>, limit: usize) -> ManagedRootsSection {
     let unique_roots = run.output.lines().find_map(|line| {
-        let fields: Vec<&str> = line.trim().split_whitespace().collect();
+        let fields: Vec<&str> = line.split_whitespace().collect();
         (fields.first() == Some(&"Found") && fields.get(2) == Some(&"unique"))
             .then(|| fields.get(1).and_then(|value| parse_count(value)))
             .flatten()
@@ -839,15 +857,19 @@ mod tests {
             );
             let report = triage(
                 &context(flavor, version),
-                run("!sos.eeversion", &version_output),
-                run("!sos.threads", &read("10-threads.txt")),
-                run("!sos.clrstack", &read("11-managed-stack.txt")),
-                run("!sos.dumpstack", &read("13-mixed-stack.txt")),
-                run("!sos.pe", &read("12-current-exception.txt")),
-                run("!sos.dumpdomain", &read("14-managed-modules.txt")),
-                64,
-                64,
-                64,
+                TriageRuns {
+                    runtime: run("!sos.eeversion", &version_output),
+                    threads: run("!sos.threads", &read("10-threads.txt")),
+                    managed_stack: run("!sos.clrstack", &read("11-managed-stack.txt")),
+                    mixed_stack: run("!sos.dumpstack", &read("13-mixed-stack.txt")),
+                    exception: run("!sos.pe", &read("12-current-exception.txt")),
+                    modules: run("!sos.dumpdomain", &read("14-managed-modules.txt")),
+                },
+                TriageLimits {
+                    threads: 64,
+                    frames: 64,
+                    modules: 64,
+                },
             );
             assert!(!report.threads.threads.is_empty(), "{directory}");
             assert!(
