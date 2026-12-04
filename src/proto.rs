@@ -372,6 +372,24 @@ pub enum EngineOp {
         /// Filled by the supervisor from the caller's remaining clock.
         patience_ms: u32,
     },
+    /// Detect and load the target-matched SOS provider, then collect runtime, managed-thread,
+    /// current managed stack and current exception evidence as independently statused sections.
+    ManagedTriage {
+        patience_ms: u32,
+    },
+    /// Run a bounded managed heap census, optionally listing objects matching one SOS type filter.
+    ManagedHeap {
+        #[serde(default)]
+        type_filter: Option<String>,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// Inspect one managed object and optionally ask SOS for its GC roots.
+    ManagedObject {
+        address: u64,
+        roots: bool,
+        patience_ms: u32,
+    },
     /// Query one user-mode virtual-memory region or list a bounded address range.
     VirtualMemory {
         #[serde(default)]
@@ -991,6 +1009,9 @@ impl EngineOp {
             | Self::Heap { patience_ms, .. }
             | Self::CrashTriage { patience_ms, .. }
             | Self::HangTriage { patience_ms, .. }
+            | Self::ManagedTriage { patience_ms }
+            | Self::ManagedHeap { patience_ms, .. }
+            | Self::ManagedObject { patience_ms, .. }
             | Self::VirtualMemory { patience_ms, .. }
             | Self::SearchMemory { patience_ms, .. }
             | Self::Handles { patience_ms, .. }

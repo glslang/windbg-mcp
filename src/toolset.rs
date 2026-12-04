@@ -231,6 +231,11 @@ const GROUPS: &[Group] = &[
         tools: &["debug_batch"],
     },
     Group {
+        name: "managed",
+        extra: true,
+        tools: &["managed_triage", "managed_heap", "managed_object"],
+    },
+    Group {
         name: "securekernel",
         extra: true,
         tools: &[

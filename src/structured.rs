@@ -1934,6 +1934,227 @@ pub struct HangTriage {
     pub restoration: ContextRestoration,
 }
 
+// ---- managed-code triage -------------------------------------------------
+
+/// How completely one managed-provider section answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedSectionStatus {
+    Ok,
+    Partial,
+    Unavailable,
+    Error,
+    /// A prerequisite section did not answer, so this command was deliberately not run.
+    NotStarted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedRuntimeFlavor {
+    CoreClr,
+    NetFramework,
+}
+
+/// One CLR implementation loaded in the target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedRuntimeIdentity {
+    pub flavor: ManagedRuntimeFlavor,
+    pub version: String,
+    pub module: String,
+    pub module_path: String,
+    /// The architecture of the worker process that loaded SOS.
+    pub worker_arch: String,
+}
+
+/// The provider behind one parsed managed section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedProviderIdentity {
+    /// `sos_text_v1` for the first measured contract.
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Runtime and provider provenance for one independently useful section.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedProvenance {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<ManagedRuntimeIdentity>,
+    pub provider: ManagedProviderIdentity,
+    /// The exact extension command whose output was parsed.
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedRuntimeSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    /// Every recognized CLR native module in this target. The selected runtime is in provenance.
+    pub runtimes: Vec<ManagedRuntimeIdentity>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedThread {
+    /// SOS's debugger-thread column. It can contain a non-numeric sentinel, so it stays text.
+    pub debugger_id: String,
+    pub managed_id: u32,
+    /// Hexadecimal OS thread id, normalized as an address-sized value.
+    pub os_id: String,
+    pub thread_object: String,
+    pub state: String,
+    pub gc_mode: String,
+    pub apartment: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception_address: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedThreadSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    pub threads: Vec<ManagedThread>,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedFrame {
+    pub stack_pointer: String,
+    pub instruction_pointer: String,
+    pub call_site: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedStackSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os_thread_id: Option<String>,
+    pub frames: Vec<ManagedFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedException {
+    pub address: String,
+    pub type_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inner_exception: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hresult: Option<String>,
+    pub frames: Vec<ManagedFrame>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedExceptionSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exception: Option<ManagedException>,
+}
+
+/// Runtime, managed-thread, current-stack and current-exception triage in one worker transaction.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedTriage {
+    pub runtime: ManagedRuntimeSection,
+    pub threads: ManagedThreadSection,
+    pub managed_stack: ManagedStackSection,
+    pub mixed_stack: ManagedStackSection,
+    pub exception: ManagedExceptionSection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedHeapType {
+    pub method_table: String,
+    pub count: u64,
+    pub total_size: u64,
+    pub type_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedHeapObject {
+    pub address: String,
+    pub method_table: String,
+    pub size: u64,
+}
+
+/// A bounded SOS heap census, optionally including object rows for one type filter.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedHeapCensus {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_filter: Option<String>,
+    pub types: Vec<ManagedHeapType>,
+    pub objects: Vec<ManagedHeapObject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_objects: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedObjectField {
+    pub method_table: String,
+    pub token: String,
+    pub offset: String,
+    pub type_name: String,
+    pub value_type: bool,
+    pub attribute: String,
+    pub value: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedObjectSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    pub address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method_table: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub module_path: Option<String>,
+    pub fields: Vec<ManagedObjectField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedRootsSection {
+    pub status: ManagedSectionStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub provenance: ManagedProvenance,
+    /// SOS's reported unique-root count, when the command reached its summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unique_roots: Option<u64>,
+    /// Non-empty root-path lines, retained because SOS root kinds differ across runtime versions.
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ManagedObjectInspection {
+    pub object: ManagedObjectSection,
+    pub roots: ManagedRootsSection,
+}
+
 // ---- virtual memory and handles -----------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
