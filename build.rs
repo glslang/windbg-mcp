@@ -63,7 +63,7 @@ use std::process::Command;
 /// below are the ones those skills bundle, named one by one rather than as `docs` so that an edit
 /// to a page no skill carries leaves a build clean; `skills::tests::every_served_file_is_a_build_input`
 /// fails when a skill bundles a page this list does not name.
-const INPUTS: [&str; 14] = [
+const INPUTS: [&str; 15] = [
     "src",
     "tests",
     "build.rs",
@@ -74,6 +74,7 @@ const INPUTS: [&str; 14] = [
     "docs/driver-ioctl-walkthrough.md",
     "docs/hang-triage.md",
     "docs/hevd-ioctl-walkthrough.md",
+    "docs/managed-code.md",
     "docs/secure-kernel/README.md",
     "docs/secure-kernel/kd-facade.md",
     "docs/secure-kernel/m8-debugger.md",
