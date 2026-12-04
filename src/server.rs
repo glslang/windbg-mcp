@@ -1242,6 +1242,46 @@ pub struct HangTriageArgs {
     pub session_id: Option<String>,
 }
 
+/// Parameters for `managed_triage`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedTriageArgs {
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Parameters for `managed_heap`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedHeapArgs {
+    /// Optional SOS type substring. When present, object addresses are returned beside the type
+    /// statistics so one can be passed directly to `managed_object`.
+    #[serde(default)]
+    pub type_filter: Option<String>,
+    /// Maximum type rows and object rows to retain (default 40, maximum 500).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Parameters for `managed_object`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ManagedObjectArgs {
+    /// Managed object address from `managed_heap`, as decimal or `0x`-prefixed hexadecimal.
+    pub address: String,
+    /// Ask SOS for GC roots as well as fields (default true). This can be expensive on a large
+    /// heap, so set false when only object layout is needed.
+    #[serde(default)]
+    pub roots: Option<bool>,
+    /// Which session to act on. Omit for the current one.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
 /// Parameters for `virtual_memory`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -2550,6 +2590,8 @@ const DEFAULT_HANG_THREADS: u32 = 64;
 const MAX_HANG_THREADS: u32 = 256;
 const DEFAULT_HANG_FRAMES: u32 = 16;
 const MAX_HANG_FRAMES: u32 = 128;
+const DEFAULT_MANAGED_ROWS: u32 = 40;
+const MAX_MANAGED_ROWS: u32 = 500;
 const DEFAULT_MEMORY_REGIONS: u32 = 128;
 const MAX_MEMORY_REGIONS: u32 = 2_000;
 const DEFAULT_MEMORY_MATCHES: u32 = 64;
@@ -7310,6 +7352,144 @@ impl WindbgServer {
                         .unwrap_or(DEFAULT_HANG_FRAMES)
                         .clamp(1, MAX_HANG_FRAMES),
                     // Filled in by the supervisor's pump from the caller's remaining clock.
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Detect the loaded CLR and this worker's bitness, load a target-compatible SOS provider,
+    /// then return independently statused runtime inventory, managed threads, managed and mixed
+    /// current-thread stacks, and current exception. This group is opt-in because SOS output is a
+    /// measured provider contract rather than a typed DbgEng API. Every section names the runtime,
+    /// provider version and exact command it was parsed from. Missing CLR pages or an unavailable
+    /// matching SOS build are reported as `unavailable`; they are never rendered as empty data.
+    #[rmcp::tool(
+        annotations(
+            title = "Triage managed code",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ManagedTriage>>()
+    )]
+    async fn managed_triage(
+        &self,
+        Parameters(args): Parameters<ManagedTriageArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::ManagedTriage { patience_ms: 0 },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Return a bounded managed heap census. Without `type_filter`, rows are grouped by managed
+    /// type and ordered by retained size. With a filter, matching object addresses are included so
+    /// one can be inspected and rooted with `managed_object`. SOS still scans the target heap; the
+    /// row limit bounds the returned result, while the call deadline bounds that scan. A minidump
+    /// without CLR heap pages returns `unavailable` with the missing prerequisite rather than an
+    /// empty census.
+    #[rmcp::tool(
+        annotations(
+            title = "Census the managed heap",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ManagedHeapCensus>>()
+    )]
+    async fn managed_heap(
+        &self,
+        Parameters(mut args): Parameters<ManagedHeapArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if let Some(filter) = args.type_filter.as_mut() {
+            *filter = filter.trim().to_string();
+            if filter.is_empty() {
+                return engine_result_for(
+                    args.session_id.as_deref(),
+                    Err(EngineError::InvalidArgument(
+                        "`type_filter` must not be empty when present".into(),
+                    )),
+                );
+            }
+            if filter.len() > 256 {
+                return engine_result_for(
+                    args.session_id.as_deref(),
+                    Err(EngineError::InvalidArgument(
+                        "`type_filter` is limited to 256 bytes".into(),
+                    )),
+                );
+            }
+            if let Err(why) = reject_command_breakers("type_filter", filter, Quotes::Rejected) {
+                return engine_result_for(
+                    args.session_id.as_deref(),
+                    Err(EngineError::InvalidArgument(why)),
+                );
+            }
+        }
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::ManagedHeap {
+                    type_filter: args.type_filter,
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_MANAGED_ROWS)
+                        .clamp(1, MAX_MANAGED_ROWS),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// Inspect one managed object and, by default, find its GC roots. The address is normally an
+    /// object row returned by `managed_heap` with `type_filter`. Object fields and root discovery
+    /// are separate sections: a sparse dump may contain the object but not the handle table or
+    /// stacks needed to root it. Each section carries its own SOS command and provider provenance.
+    #[rmcp::tool(
+        annotations(
+            title = "Inspect and root a managed object",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ManagedObjectInspection>>()
+    )]
+    async fn managed_object(
+        &self,
+        Parameters(args): Parameters<ManagedObjectArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let address = match parse_u64(&args.address) {
+            Ok(address) if address != 0 => address,
+            Ok(_) => {
+                return engine_result_for(
+                    args.session_id.as_deref(),
+                    Err(EngineError::InvalidArgument(
+                        "`address` must be non-zero".into(),
+                    )),
+                );
+            }
+            Err(why) => {
+                return engine_result_for(
+                    args.session_id.as_deref(),
+                    Err(EngineError::InvalidArgument(format!("address: {why}"))),
+                );
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::ManagedObject {
+                    address,
+                    roots: args.roots.unwrap_or(true),
                     patience_ms: 0,
                 },
             )

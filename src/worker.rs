@@ -70,6 +70,7 @@ use crate::driver::{
 use crate::fault;
 use crate::hazards;
 use crate::ioctl;
+use crate::managed;
 use crate::memmap;
 use crate::proto::{
     EngineOp, Failed, HeapBackendFilter, HeapOp, HeapStateFilter, Interrupted, MAX_MODULE_ROWS,
@@ -4294,6 +4295,31 @@ fn execute(
             process_limit as usize,
             thread_limit as usize,
             frames as usize,
+        ),
+        EngineOp::ManagedTriage { patience_ms } => {
+            managed_triage(e, Duration::from_millis(u64::from(patience_ms)), spent())
+        }
+        EngineOp::ManagedHeap {
+            type_filter,
+            limit,
+            patience_ms,
+        } => managed_heap(
+            e,
+            Duration::from_millis(u64::from(patience_ms)),
+            spent(),
+            type_filter,
+            limit as usize,
+        ),
+        EngineOp::ManagedObject {
+            address,
+            roots,
+            patience_ms,
+        } => managed_object(
+            e,
+            Duration::from_millis(u64::from(patience_ms)),
+            spent(),
+            address,
+            roots,
         ),
         EngineOp::VirtualMemory {
             process,
@@ -9922,6 +9948,308 @@ fn render_threads(list: &structured::ThreadList) -> String {
     }
     render_restoration(&mut out, &list.restoration);
     out
+}
+
+/// One caller-derived clock shared by all SOS commands in a managed composite.
+struct ManagedClock {
+    patience: Duration,
+    before: Duration,
+    started: Instant,
+}
+
+impl ManagedClock {
+    fn new(patience: Duration, before: Duration) -> Self {
+        Self {
+            patience,
+            before,
+            started: Instant::now(),
+        }
+    }
+
+    fn spent(&self) -> Duration {
+        self.before.saturating_add(self.started.elapsed())
+    }
+
+    fn run(&self, e: &DebugEngine, command: &str) -> managed::Run {
+        if !analysis_fits(self.patience, self.spent()) {
+            return managed::Run::not_started(
+                command,
+                "the managed workflow's caller-derived deadline left no bounded interval for this SOS command",
+            );
+        }
+        match e.execute_command_bounded(
+            command,
+            watchdog_budget_ms(self.patience, self.spent()),
+        ) {
+            Ok(run) => managed::Run {
+                command: command.to_string(),
+                output: run.output,
+                cut_short: run.cut_short.map(|interruption| match interruption {
+                    Interruption::Deadline { after_ms } => format!(
+                        "SOS was interrupted after its {after_ms} ms caller-derived deadline; parsed evidence is partial"
+                    ),
+                    Interruption::OnRequest => {
+                        "SOS was interrupted on request; parsed evidence is partial".into()
+                    }
+                }),
+                error: run
+                    .target_gone
+                    .then(|| "the target ended while SOS was running".to_string()),
+                unavailable: None,
+                not_started: None,
+            },
+            Err(error) => managed::Run {
+                command: command.to_string(),
+                output: error.output().unwrap_or_default().to_string(),
+                cut_short: None,
+                error: Some(error.to_string()),
+                unavailable: None,
+                not_started: None,
+            },
+        }
+    }
+}
+
+fn managed_runtime_identity(
+    module: dbgscope::dbgeng::Module,
+    flavor: structured::ManagedRuntimeFlavor,
+) -> structured::ManagedRuntimeIdentity {
+    let path = if module.loaded_image_name.is_empty() {
+        module.image_name.clone()
+    } else {
+        module.loaded_image_name.clone()
+    };
+    structured::ManagedRuntimeIdentity {
+        flavor,
+        version: "unknown".into(),
+        module: module.name,
+        module_path: path,
+        worker_arch: std::env::consts::ARCH.to_string(),
+    }
+}
+
+fn managed_runtimes(e: &DebugEngine) -> Vec<structured::ManagedRuntimeIdentity> {
+    [
+        ("coreclr", structured::ManagedRuntimeFlavor::CoreClr),
+        ("clr", structured::ManagedRuntimeFlavor::NetFramework),
+        ("mscorwks", structured::ManagedRuntimeFlavor::NetFramework),
+    ]
+    .into_iter()
+    .filter_map(|(name, flavor)| {
+        e.module(name)
+            .ok()
+            .map(|module| managed_runtime_identity(module, flavor))
+    })
+    .collect()
+}
+
+fn sos_load_commands(runtime: &structured::ManagedRuntimeIdentity) -> Vec<String> {
+    let mut commands = vec![format!(".loadby sos {}", runtime.module)];
+    if runtime.flavor != structured::ManagedRuntimeFlavor::CoreClr {
+        return commands;
+    }
+
+    let mut candidates = Vec::new();
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        candidates.push(
+            std::path::PathBuf::from(profile)
+                .join(".dotnet")
+                .join("sos")
+                .join("sos.dll"),
+        );
+    }
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        candidates.push(directory.join("winext").join("sos").join("sos.dll"));
+        candidates.push(
+            directory
+                .join("winext")
+                .join("winext")
+                .join("sos")
+                .join("sos.dll"),
+        );
+    }
+    let mut seen = BTreeSet::new();
+    commands.extend(
+        candidates
+            .into_iter()
+            .filter(|path| path.is_file())
+            .filter_map(|path| {
+                let command = format!(".load \"{}\"", path.display());
+                seen.insert(command.clone()).then_some(command)
+            }),
+    );
+    commands
+}
+
+/// Locate a CLR, load a target-compatible SOS in this worker, and prove it by asking its version.
+fn managed_context(
+    e: &DebugEngine,
+    clock: &ManagedClock,
+) -> Result<(managed::Context, managed::Run), (Vec<structured::ManagedRuntimeIdentity>, String)> {
+    let mut runtimes = managed_runtimes(e);
+    let Some(selected) = runtimes.first().cloned() else {
+        return Err((
+            runtimes,
+            "no `coreclr`, `clr`, or `mscorwks` runtime module is loaded in this target".into(),
+        ));
+    };
+    if let Some(limitation) = session_limitation() {
+        return Err((runtimes, limitation));
+    }
+
+    // Cheap and important on a second managed call: once SOS is loaded into this worker, do not
+    // reload it. The command also handles a host whose debugger auto-loaded SOS itself.
+    let mut version_run = clock.run(e, "!sos.eeversion");
+    let mut last = version_run.output.clone();
+    let mut parsed = managed::runtime_and_provider_versions(&version_run.output);
+    if parsed.is_none() {
+        for load in sos_load_commands(&selected) {
+            let loaded = clock.run(e, &load);
+            if loaded.not_started.is_some() || loaded.cut_short.is_some() {
+                last = loaded
+                    .not_started
+                    .or(loaded.cut_short)
+                    .unwrap_or_else(|| loaded.output.clone());
+                break;
+            }
+            last = loaded.output;
+            version_run = clock.run(e, "!sos.eeversion");
+            parsed = managed::runtime_and_provider_versions(&version_run.output);
+            if parsed.is_some() {
+                break;
+            }
+            if !version_run.output.trim().is_empty() {
+                last = version_run.output.clone();
+            }
+        }
+    }
+    let Some((version, provider_version)) = parsed else {
+        let detail = last
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err((
+            runtimes,
+            if detail.is_empty() {
+                "a CLR is loaded, but no target-compatible SOS extension could be found or initialized"
+                    .into()
+            } else {
+                format!(
+                    "a CLR is loaded, but no target-compatible SOS extension could be initialized: {detail}"
+                )
+            },
+        ));
+    };
+    for runtime in &mut runtimes {
+        if runtime.module.eq_ignore_ascii_case(&selected.module) {
+            runtime.version.clone_from(&version);
+        }
+    }
+    let selected = runtimes
+        .iter()
+        .find(|runtime| runtime.module.eq_ignore_ascii_case(&selected.module))
+        .cloned()
+        .unwrap_or(selected);
+    Ok((
+        managed::Context {
+            selected,
+            runtimes,
+            provider_version,
+        },
+        version_run,
+    ))
+}
+
+fn managed_triage(e: &DebugEngine, patience: Duration, before: Duration) -> Result<Output, Failed> {
+    let clock = ManagedClock::new(patience, before);
+    let (context, version_run) = match managed_context(e, &clock) {
+        Ok(context) => context,
+        Err((runtimes, why)) => {
+            let report = managed::unavailable_triage(runtimes, "!sos.eeversion", why);
+            return Ok(Output::typed(managed::render_triage(&report), report));
+        }
+    };
+    let report = managed::triage(
+        &context,
+        version_run,
+        clock.run(e, "!sos.threads"),
+        clock.run(e, "!sos.clrstack"),
+        clock.run(e, "!sos.dumpstack"),
+        clock.run(e, "!sos.pe"),
+    );
+    Ok(Output::typed(managed::render_triage(&report), report))
+}
+
+fn unavailable_managed_run(command: String, why: String) -> managed::Run {
+    managed::Run {
+        command,
+        output: String::new(),
+        cut_short: None,
+        error: None,
+        unavailable: Some(why),
+        not_started: None,
+    }
+}
+
+fn managed_heap(
+    e: &DebugEngine,
+    patience: Duration,
+    before: Duration,
+    type_filter: Option<String>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let clock = ManagedClock::new(patience, before);
+    let command = type_filter.as_ref().map_or_else(
+        || "!sos.dumpheap -stat".to_string(),
+        |filter| format!("!sos.dumpheap -type {filter}"),
+    );
+    let (context, run) = match managed_context(e, &clock) {
+        Ok((context, _)) => {
+            let run = clock.run(e, &command);
+            (Some(context), run)
+        }
+        Err((_, why)) => (None, unavailable_managed_run(command.clone(), why)),
+    };
+    let report = managed::heap(context.as_ref(), type_filter, run, limit);
+    Ok(Output::typed(managed::render_heap(&report), report))
+}
+
+fn managed_object(
+    e: &DebugEngine,
+    patience: Duration,
+    before: Duration,
+    address: u64,
+    roots: bool,
+) -> Result<Output, Failed> {
+    let clock = ManagedClock::new(patience, before);
+    let object_command = format!("!sos.dumpobj {address:x}");
+    let roots_command = format!("!sos.gcroot {address:x}");
+    let (context, object_run, roots_run) = match managed_context(e, &clock) {
+        Ok((context, _)) => {
+            let object_run = clock.run(e, &object_command);
+            let roots_run = if roots {
+                clock.run(e, &roots_command)
+            } else {
+                managed::Run::not_started(
+                    roots_command,
+                    "GC-root discovery was not requested for this object",
+                )
+            };
+            (Some(context), object_run, roots_run)
+        }
+        Err((_, why)) => (
+            None,
+            unavailable_managed_run(object_command, why.clone()),
+            managed::Run::not_started(roots_command, why),
+        ),
+    };
+    let report = managed::object(context.as_ref(), address, object_run, roots_run);
+    Ok(Output::typed(managed::render_object(&report), report))
 }
 
 /// One bounded hang survey. Every source keeps its own status: a WCT refusal cannot erase stacks,

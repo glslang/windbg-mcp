@@ -140,6 +140,7 @@ try {
     [void] (Capture-Command '10-threads.txt' '!sos.threads')
     [void] (Capture-Command '11-managed-stack.txt' '!sos.clrstack')
     [void] (Capture-Command '12-current-exception.txt' '!sos.pe')
+    [void] (Capture-Command '13-mixed-stack.txt' '!sos.dumpstack')
     [void] (Capture-Command '20-heap-stat.txt' '!sos.dumpheap -stat')
     $typed = Capture-Command '21-rooted-type.txt' '!sos.dumpheap -type WindbgMcpManagedFixture.RootedObject'
 

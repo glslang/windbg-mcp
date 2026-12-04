@@ -54,6 +54,7 @@ mod kdwire;
 mod listen;
 mod livesrc;
 mod logbridge;
+mod managed;
 mod memmap;
 mod pooltrace;
 mod progress;
