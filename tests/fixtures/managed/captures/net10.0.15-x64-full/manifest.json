@@ -40,6 +40,10 @@
                          "command":  "!sos.dumpstack"
                      },
                      {
+                         "file":  "14-managed-modules.txt",
+                         "command":  "!sos.dumpdomain"
+                     },
+                     {
                          "file":  "20-heap-stat.txt",
                          "command":  "!sos.dumpheap -stat"
                      },

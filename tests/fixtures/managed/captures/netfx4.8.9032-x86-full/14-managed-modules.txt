@@ -1,0 +1,46 @@
+!sos.dumpdomain
+--------------------------------------
+System Domain:      71c9b800
+LowFrequencyHeap:   71c9bb24
+HighFrequencyHeap:  71c9bb70
+StubHeap:           71c9bbbc
+Stage:              OPEN
+Name:               None
+--------------------------------------
+Shared Domain:      71c9b4b0
+LowFrequencyHeap:   71c9bb24
+HighFrequencyHeap:  71c9bb70
+StubHeap:           71c9bbbc
+Stage:              OPEN
+Name:               None
+Assembly:           033f8f68 [C:\WINDOWS\Microsoft.Net\assembly\GAC_32\mscorlib\v4.0_4.0.0.0__b77a5c561934e089\mscorlib.dll]
+ClassLoader:        033f9020
+  Module Name
+6f341000    C:\WINDOWS\Microsoft.Net\assembly\GAC_32\mscorlib\v4.0_4.0.0.0__b77a5c561934e089\mscorlib.dll
+
+--------------------------------------
+Domain 1:           033d5430
+LowFrequencyHeap:   033d589c
+HighFrequencyHeap:  033d58e8
+StubHeap:           033d5934
+Stage:              OPEN
+SecurityDescriptor: 033d62f0
+Name:               managed-framework-x86.exe
+Assembly:           033f8f68 [C:\WINDOWS\Microsoft.Net\assembly\GAC_32\mscorlib\v4.0_4.0.0.0__b77a5c561934e089\mscorlib.dll]
+ClassLoader:        033f9020
+SecurityDescriptor: 033fb2c8
+  Module Name
+6f341000    C:\WINDOWS\Microsoft.Net\assembly\GAC_32\mscorlib\v4.0_4.0.0.0__b77a5c561934e089\mscorlib.dll
+
+Assembly:           03400d78 [C:\workspace\managed-framework-x86.exe]
+ClassLoader:        03400e30
+SecurityDescriptor: 033fae88
+  Module Name
+03a44044    C:\workspace\managed-framework-x86.exe
+
+Assembly:           034034d8 [C:\WINDOWS\Microsoft.Net\assembly\GAC_MSIL\System\v4.0_4.0.0.0__b77a5c561934e089\System.dll]
+ClassLoader:        03403590
+SecurityDescriptor: 033fb0a8
+  Module Name
+70b31000    C:\WINDOWS\Microsoft.Net\assembly\GAC_MSIL\System\v4.0_4.0.0.0__b77a5c561934e089\System.dll
+

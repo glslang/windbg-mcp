@@ -7,11 +7,13 @@
 
 use crate::structured::{
     self, ManagedException, ManagedExceptionSection, ManagedFrame, ManagedHeapCensus,
-    ManagedHeapObject, ManagedHeapType, ManagedObjectField, ManagedObjectInspection,
-    ManagedObjectSection, ManagedProvenance, ManagedProviderIdentity, ManagedRootsSection,
-    ManagedRuntimeIdentity, ManagedRuntimeSection, ManagedSectionStatus, ManagedStackSection,
-    ManagedThread, ManagedThreadSection, ManagedTriage,
+    ManagedHeapObject, ManagedHeapType, ManagedModule, ManagedModuleSection, ManagedObjectField,
+    ManagedObjectInspection, ManagedObjectSection, ManagedProvenance, ManagedProviderIdentity,
+    ManagedRootsSection, ManagedRuntimeIdentity, ManagedRuntimeSection, ManagedSectionStatus,
+    ManagedStackSection, ManagedThread, ManagedThreadSection, ManagedTriage,
 };
+
+use std::collections::BTreeMap;
 
 pub(crate) const PROVIDER: &str = "sos_text_v1";
 
@@ -211,7 +213,7 @@ fn parse_frames(output: &str) -> Vec<ManagedFrame> {
         .collect()
 }
 
-fn parse_exception(output: &str) -> Option<ManagedException> {
+fn parse_exception(output: &str, frame_limit: usize) -> Option<ManagedException> {
     let address = parse_hex(&label(output, "Exception object:")?)?;
     let type_name = label(output, "Exception type:")?;
     let message = label(output, "Message:").filter(|value| value != "<none>");
@@ -221,14 +223,106 @@ fn parse_exception(output: &str) -> Option<ManagedException> {
             .map(|value| format!("0x{value:08x}"))
             .or(Some(value))
     });
+    let mut frames = parse_frames(output);
+    let total_frames = frames.len();
+    frames.truncate(frame_limit);
     Some(ManagedException {
         address: structured::addr(address),
         type_name,
         message,
         inner_exception,
         hresult,
-        frames: parse_frames(output),
+        frames,
+        total_frames,
+        truncated: total_frames > frame_limit,
     })
+}
+
+fn parse_os_thread_id(output: &str) -> Option<String> {
+    output.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("OS Thread Id: 0x")?;
+        parse_hex(value.split_whitespace().next()?).map(structured::addr)
+    })
+}
+
+fn bracketed_path(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once('[')?;
+    let (path, _) = rest.rsplit_once(']')?;
+    Some(path.to_string())
+}
+
+fn parse_modules(output: &str, limit: usize) -> (usize, Vec<ManagedModule>) {
+    let mut domain = String::new();
+    let mut assembly = None;
+    let mut assembly_path = None;
+    let mut expect_module = false;
+    let mut modules: BTreeMap<(u64, String), ManagedModule> = BTreeMap::new();
+
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let is_domain = trimmed.starts_with("System Domain:")
+            || trimmed.starts_with("Shared Domain:")
+            || trimmed.starts_with("Domain ");
+        if is_domain {
+            domain = trimmed
+                .split_once(':')
+                .map(|(name, _)| name.to_string())
+                .unwrap_or_default();
+            assembly = None;
+            assembly_path = None;
+            expect_module = false;
+            continue;
+        }
+        if let Some(name) = trimmed.strip_prefix("Name:").map(str::trim)
+            && !name.is_empty()
+            && name != "None"
+        {
+            domain = name.to_string();
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Assembly:").map(str::trim) {
+            assembly = rest.split_whitespace().next().and_then(parse_hex);
+            assembly_path = bracketed_path(trimmed);
+            expect_module = false;
+            continue;
+        }
+        if matches!(trimmed, "Module" | "Module Name") {
+            expect_module = true;
+            continue;
+        }
+        if !expect_module {
+            continue;
+        }
+        expect_module = false;
+        let mut fields = trimmed.split_whitespace();
+        let Some(address) = fields.next().and_then(parse_hex) else {
+            continue;
+        };
+        let path = fields.collect::<Vec<_>>().join(" ");
+        let (Some(assembly), Some(assembly_path)) = (assembly, assembly_path.clone()) else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        let key = (address, path.clone());
+        let entry = modules.entry(key).or_insert_with(|| ManagedModule {
+            address: structured::addr(address),
+            path,
+            assembly: structured::addr(assembly),
+            assembly_path,
+            domains: Vec::new(),
+        });
+        if !domain.is_empty() && !entry.domains.contains(&domain) {
+            entry.domains.push(domain.clone());
+        }
+    }
+
+    let total = modules.len();
+    let mut modules = modules.into_values().collect::<Vec<_>>();
+    modules.sort_by(|left, right| left.path.cmp(&right.path));
+    modules.truncate(limit);
+    (total, modules)
 }
 
 pub(crate) fn triage(
@@ -238,15 +332,22 @@ pub(crate) fn triage(
     managed_stack_run: Run,
     mixed_stack_run: Run,
     exception_run: Run,
+    modules_run: Run,
+    thread_limit: usize,
+    frame_limit: usize,
+    module_limit: usize,
 ) -> ManagedTriage {
-    let (total, threads) = parse_threads(&threads_run.output);
-    let managed_frames = parse_frames(&managed_stack_run.output);
-    let mixed_frames = parse_frames(&mixed_stack_run.output);
-    let exception = parse_exception(&exception_run.output);
-    let os_thread_id = managed_stack_run.output.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("OS Thread Id: 0x")?;
-        parse_hex(value.split_whitespace().next()?).map(structured::addr)
-    });
+    let (total, mut threads) = parse_threads(&threads_run.output);
+    let returned_threads = threads.len();
+    threads.truncate(thread_limit);
+    let mut managed_frames = parse_frames(&managed_stack_run.output);
+    let managed_total = managed_frames.len();
+    managed_frames.truncate(frame_limit);
+    let mut mixed_frames = parse_frames(&mixed_stack_run.output);
+    let mixed_total = mixed_frames.len();
+    mixed_frames.truncate(frame_limit);
+    let exception = parse_exception(&exception_run.output, frame_limit);
+    let (module_total, modules) = parse_modules(&modules_run.output, module_limit);
     ManagedTriage {
         runtime: ManagedRuntimeSection {
             status: status(&runtime_run, true, false),
@@ -264,6 +365,7 @@ pub(crate) fn triage(
             provenance: provenance(Some(context), &threads_run.command),
             threads,
             total,
+            truncated: returned_threads > thread_limit || total > thread_limit,
         },
         managed_stack: ManagedStackSection {
             status: status(
@@ -273,8 +375,10 @@ pub(crate) fn triage(
             ),
             note: note(&managed_stack_run),
             provenance: provenance(Some(context), &managed_stack_run.command),
-            os_thread_id,
+            os_thread_id: parse_os_thread_id(&managed_stack_run.output),
             frames: managed_frames,
+            total: managed_total,
+            truncated: managed_total > frame_limit,
         },
         mixed_stack: ManagedStackSection {
             status: status(
@@ -284,21 +388,35 @@ pub(crate) fn triage(
             ),
             note: note(&mixed_stack_run),
             provenance: provenance(Some(context), &mixed_stack_run.command),
-            os_thread_id: None,
+            os_thread_id: parse_os_thread_id(&mixed_stack_run.output),
             frames: mixed_frames,
+            total: mixed_total,
+            truncated: mixed_total > frame_limit,
         },
         exception: ManagedExceptionSection {
             status: status(
                 &exception_run,
-                exception.is_some(),
-                missing_capture(&exception_run)
+                exception.is_some()
                     || exception_run
                         .output
                         .contains("There is no current managed exception"),
+                missing_capture(&exception_run),
             ),
             note: note(&exception_run),
             provenance: provenance(Some(context), &exception_run.command),
             exception,
+        },
+        modules: ManagedModuleSection {
+            status: status(
+                &modules_run,
+                module_total > 0,
+                missing_capture(&modules_run),
+            ),
+            note: note(&modules_run),
+            provenance: provenance(Some(context), &modules_run.command),
+            modules,
+            total: module_total,
+            truncated: module_total > module_limit,
         },
     }
 }
@@ -329,6 +447,7 @@ pub(crate) fn unavailable_triage(
             },
             threads: Vec::new(),
             total: 0,
+            truncated: false,
         },
         managed_stack: ManagedStackSection {
             status: ManagedSectionStatus::NotStarted,
@@ -339,6 +458,8 @@ pub(crate) fn unavailable_triage(
             },
             os_thread_id: None,
             frames: Vec::new(),
+            total: 0,
+            truncated: false,
         },
         mixed_stack: ManagedStackSection {
             status: ManagedSectionStatus::NotStarted,
@@ -349,15 +470,28 @@ pub(crate) fn unavailable_triage(
             },
             os_thread_id: None,
             frames: Vec::new(),
+            total: 0,
+            truncated: false,
         },
         exception: ManagedExceptionSection {
             status: ManagedSectionStatus::NotStarted,
-            note: Some(why),
+            note: Some(why.clone()),
             provenance: ManagedProvenance {
                 command: "!sos.pe".into(),
-                ..provenance
+                ..provenance.clone()
             },
             exception: None,
+        },
+        modules: ManagedModuleSection {
+            status: ManagedSectionStatus::NotStarted,
+            note: Some(why),
+            provenance: ManagedProvenance {
+                command: "!sos.dumpdomain".into(),
+                ..provenance
+            },
+            modules: Vec::new(),
+            total: 0,
+            truncated: false,
         },
     }
 }
@@ -430,7 +564,8 @@ pub(crate) fn heap(
     let parsed = !types.is_empty() || !objects.is_empty() || total_objects.is_some();
     let unavailable =
         missing_capture(&run) || (!run.output.contains("Statistics:") && total_objects.is_none());
-    let mut truncated = types.len() > limit || objects.len() > limit;
+    let total_types = types.len();
+    let mut truncated = total_types > limit || objects.len() > limit;
     types.sort_by_key(|row| std::cmp::Reverse(row.total_size));
     types.truncate(limit);
     objects.truncate(limit);
@@ -450,6 +585,7 @@ pub(crate) fn heap(
         provenance: provenance(context, &run.command),
         type_filter,
         types,
+        total_types,
         objects,
         total_objects,
         total_bytes,
@@ -457,7 +593,12 @@ pub(crate) fn heap(
     }
 }
 
-fn parse_object(run: &Run, context: Option<&Context>, address: u64) -> ManagedObjectSection {
+fn parse_object(
+    run: &Run,
+    context: Option<&Context>,
+    address: u64,
+    limit: usize,
+) -> ManagedObjectSection {
     let type_name = label(&run.output, "Name:");
     let method_table = label(&run.output, "MethodTable:")
         .and_then(|value| parse_hex(&value))
@@ -492,6 +633,8 @@ fn parse_object(run: &Run, context: Option<&Context>, address: u64) -> ManagedOb
         });
     }
     let has_data = type_name.is_some();
+    let total_fields = fields.len();
+    fields.truncate(limit);
     ManagedObjectSection {
         status: status(run, has_data, missing_capture(run)),
         note: note(run),
@@ -502,17 +645,19 @@ fn parse_object(run: &Run, context: Option<&Context>, address: u64) -> ManagedOb
         size,
         module_path,
         fields,
+        total_fields,
+        truncated: total_fields > limit,
     }
 }
 
-fn parse_roots(run: &Run, context: Option<&Context>) -> ManagedRootsSection {
+fn parse_roots(run: &Run, context: Option<&Context>, limit: usize) -> ManagedRootsSection {
     let unique_roots = run.output.lines().find_map(|line| {
         let fields: Vec<&str> = line.trim().split_whitespace().collect();
         (fields.first() == Some(&"Found") && fields.get(2) == Some(&"unique"))
             .then(|| fields.get(1).and_then(|value| parse_count(value)))
             .flatten()
     });
-    let evidence = without_echo(&run.output, &run.command)
+    let mut evidence = without_echo(&run.output, &run.command)
         .map(str::trim_end)
         .filter(|line| {
             let trimmed = line.trim();
@@ -524,12 +669,16 @@ fn parse_roots(run: &Run, context: Option<&Context>) -> ManagedRootsSection {
         .map(str::to_string)
         .collect::<Vec<_>>();
     let has_data = unique_roots.is_some() || !evidence.is_empty();
+    let total_evidence = evidence.len();
+    evidence.truncate(limit);
     ManagedRootsSection {
         status: status(run, has_data, missing_capture(run)),
         note: note(run),
         provenance: provenance(context, &run.command),
         unique_roots,
         evidence,
+        total_evidence,
+        truncated: total_evidence > limit,
     }
 }
 
@@ -538,10 +687,11 @@ pub(crate) fn object(
     address: u64,
     object_run: Run,
     roots_run: Run,
+    limit: usize,
 ) -> ManagedObjectInspection {
     ManagedObjectInspection {
-        object: parse_object(&object_run, context, address),
-        roots: parse_roots(&roots_run, context),
+        object: parse_object(&object_run, context, address, limit),
+        roots: parse_roots(&roots_run, context, limit),
     }
 }
 
@@ -559,16 +709,21 @@ pub(crate) fn render_triage(report: &ManagedTriage) -> String {
         })
         .unwrap_or_else(|| "unavailable".into());
     let mut text = format!(
-        "MANAGED RUNTIME: {:?} {runtime}\nTHREADS: {:?} {} of {}\nMANAGED STACK: {:?} {} frame(s)\nMIXED STACK: {:?} {} frame(s)\nEXCEPTION: {:?}",
+        "MANAGED RUNTIME: {:?} {runtime}\nTHREADS: {:?} {} of {}\nMANAGED STACK: {:?} {} of {} frame(s)\nMIXED STACK: {:?} {} of {} frame(s)\nEXCEPTION: {:?}\nMODULES: {:?} {} of {}",
         report.runtime.status,
         report.threads.status,
         report.threads.threads.len(),
         report.threads.total,
         report.managed_stack.status,
         report.managed_stack.frames.len(),
+        report.managed_stack.total,
         report.mixed_stack.status,
         report.mixed_stack.frames.len(),
+        report.mixed_stack.total,
         report.exception.status,
+        report.modules.status,
+        report.modules.modules.len(),
+        report.modules.total,
     );
     if let Some(exception) = &report.exception.exception {
         text.push_str(&format!(
@@ -588,9 +743,10 @@ pub(crate) fn render_triage(report: &ManagedTriage) -> String {
 
 pub(crate) fn render_heap(report: &ManagedHeapCensus) -> String {
     let mut text = format!(
-        "MANAGED HEAP: {:?}; {} type row(s), {} object row(s)",
+        "MANAGED HEAP: {:?}; {} of {} type row(s), {} object row(s)",
         report.status,
         report.types.len(),
+        report.total_types,
         report.objects.len()
     );
     if let Some(note) = &report.note {
@@ -687,6 +843,10 @@ mod tests {
                 run("!sos.clrstack", &read("11-managed-stack.txt")),
                 run("!sos.dumpstack", &read("13-mixed-stack.txt")),
                 run("!sos.pe", &read("12-current-exception.txt")),
+                run("!sos.dumpdomain", &read("14-managed-modules.txt")),
+                64,
+                64,
+                64,
             );
             assert!(!report.threads.threads.is_empty(), "{directory}");
             assert!(
@@ -699,6 +859,13 @@ mod tests {
             assert_eq!(
                 report.exception.exception.as_ref().unwrap().type_name,
                 "System.InvalidOperationException"
+            );
+            assert!(
+                report
+                    .modules
+                    .modules
+                    .iter()
+                    .any(|module| module.path.to_ascii_lowercase().contains("managed"))
             );
         }
     }
@@ -751,6 +918,7 @@ mod tests {
                 address,
                 run(&format!("!sos.dumpobj {address:x}"), &object_output),
                 run(&format!("!sos.gcroot {address:x}"), &roots_output),
+                64,
             );
             assert_eq!(
                 report.object.type_name.as_deref(),

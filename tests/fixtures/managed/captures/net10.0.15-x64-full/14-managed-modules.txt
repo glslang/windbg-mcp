@@ -1,0 +1,55 @@
+!sos.dumpdomain
+--------------------------------------
+System Domain:      00007ffd11cb4720
+LowFrequencyHeap:   00007FFD11CB4740
+HighFrequencyHeap:  00007FFD11CB47B8
+StubHeap:           00007FFD11CB4830
+Stage:              OPEN
+Name:               None
+--------------------------------------
+Domain 1:           00000124d0ea6230
+LowFrequencyHeap:   00007FFD11CB4740
+HighFrequencyHeap:  00007FFD11CB47B8
+StubHeap:           00007FFD11CB4830
+Stage:              OPEN
+Name:               clrhost
+Assembly:           00000124d0e55010 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Private.CoreLib.dll]
+  Module
+  00007ffcb1cb4000    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Private.CoreLib.dll
+
+Assembly:           00000124d0e55410 [C:\workspace\managed-net10-x64\ManagedFixture.dll]
+  Module
+  00007ffcb1f94110    C:\workspace\managed-net10-x64\ManagedFixture.dll
+
+Assembly:           00000124d0e54f90 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.dll]
+  Module
+  00007ffcb1f95638    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.dll
+
+Assembly:           00000124d0e55290 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Console.dll]
+  Module
+  00007ffcb1f95eb8    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Console.dll
+
+Assembly:           00000124d0e55390 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Threading.dll]
+  Module
+  00007ffcb1f98ba8    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Threading.dll
+
+Assembly:           00000124d0f166e0 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Text.Encoding.Extensions.dll]
+  Module
+  00007ffcb1f9b660    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Text.Encoding.Extensions.dll
+
+Assembly:           00000124d0f14ee0 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.InteropServices.dll]
+  Module
+  00007ffcb1f9cfc0    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Runtime.InteropServices.dll
+
+Assembly:           00000124d0f15e60 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Diagnostics.Process.dll]
+  Module
+  00007ffcb1fcb210    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.Diagnostics.Process.dll
+
+Assembly:           00000124d0f152e0 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.ComponentModel.Primitives.dll]
+  Module
+  00007ffcb1fcb7b0    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\System.ComponentModel.Primitives.dll
+
+Assembly:           00000124d0f15b60 [C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\Microsoft.Win32.Primitives.dll]
+  Module
+  00007ffcb1fd2888    C:\workspacedotnet-x64\shared\Microsoft.NETCore.App\10.0.15\Microsoft.Win32.Primitives.dll
+
