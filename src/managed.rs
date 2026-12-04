@@ -580,7 +580,7 @@ pub(crate) fn heap(
         );
     }
     ManagedHeapCensus {
-        status: status(&run, parsed, unavailable),
+        analysis_status: status(&run, parsed, unavailable),
         note: section_note,
         provenance: provenance(context, &run.command),
         type_filter,
@@ -744,7 +744,7 @@ pub(crate) fn render_triage(report: &ManagedTriage) -> String {
 pub(crate) fn render_heap(report: &ManagedHeapCensus) -> String {
     let mut text = format!(
         "MANAGED HEAP: {:?}; {} of {} type row(s), {} object row(s)",
-        report.status,
+        report.analysis_status,
         report.types.len(),
         report.total_types,
         report.objects.len()
@@ -880,8 +880,9 @@ mod tests {
             run("!sos.dumpheap -stat", full),
             40,
         );
-        assert_eq!(report.status, ManagedSectionStatus::Ok);
+        assert_eq!(report.analysis_status, ManagedSectionStatus::Ok);
         assert_eq!(report.total_objects, Some(8_158));
+        assert!(report.total_types > 1);
         assert!(
             report
                 .types
@@ -893,7 +894,7 @@ mod tests {
             "../tests/fixtures/managed/captures/net10.0.15-x64-small/20-heap-stat.txt"
         );
         let report = heap(None, None, run("!sos.dumpheap -stat", small), 40);
-        assert_eq!(report.status, ManagedSectionStatus::Unavailable);
+        assert_eq!(report.analysis_status, ManagedSectionStatus::Unavailable);
         assert!(report.types.is_empty());
         assert!(report.note.unwrap().contains("CLR heap pages"));
     }
@@ -918,14 +919,18 @@ mod tests {
                 address,
                 run(&format!("!sos.dumpobj {address:x}"), &object_output),
                 run(&format!("!sos.gcroot {address:x}"), &roots_output),
-                64,
+                1,
             );
             assert_eq!(
                 report.object.type_name.as_deref(),
                 Some("WindbgMcpManagedFixture.RootedObject")
             );
-            assert_eq!(report.object.fields.len(), 2);
+            assert_eq!(report.object.fields.len(), 1);
+            assert_eq!(report.object.total_fields, 2);
+            assert!(report.object.truncated);
             assert!(report.roots.unique_roots.unwrap() >= 1);
+            assert!(report.roots.total_evidence >= report.roots.evidence.len());
+            assert!(report.roots.truncated);
         }
     }
 }
