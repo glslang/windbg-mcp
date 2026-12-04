@@ -1,0 +1,98 @@
+!sos.dumpstack
+OS Thread Id: 0x2574 (0)
+
+************* Symbol Loading Error Summary **************
+Module name            Error
+coreclr                The system cannot find the file specified
+
+You can troubleshoot most symbol related issues by turning on symbol loading diagnostics (!sym noisy) and repeating the command that caused symbols to be loaded.
+You should also verify that your symbol search path (.sympath) is correct.
+Current frame: ntdll!ZwWaitLowEventPair + 0x167584
+Child-SP         RetAddr          Caller, Callee
+00000007B317A728 00007ffd5c9f5440 ntdll!ZwWaitLowEventPair + 0x1a5b40
+00000007B317C490 00007ffcb1dc5270 (MethodDesc 00007ffcb1fd50f0 + 0x140 ILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr))
+00000007B317C598 00007ffcb1dc5270 (MethodDesc 00007ffcb1fd50f0 + 0x140 ILStubClass.IL_STUB_PInvoke(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr))
+00000007B317C660 00007ffcb1dc4c24 (MethodDesc 00007ffcb1f95ab0 + 0x124 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean)), calling 00007ffcb1d639c0 (stub for WindbgMcpManagedFixture.Program.MiniDumpWriteDump(IntPtr, UInt32, IntPtr, Int32, IntPtr, IntPtr, IntPtr))
+00000007B317C740 00007ffcb1dc4a21 (MethodDesc 00007ffcb1f95a70 + 0xe1 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95ab0 + 0 WindbgMcpManagedFixture.Program.WriteDump(System.String, Boolean))
+00000007B317C770 00007ffd119f394a coreclr!coreclr_set_error_writer + 0x461a
+00000007B317C790 00007ffd11a13cb4 coreclr!coreclr_set_error_writer + 0x24984, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317C880 00007ffd118de386 coreclr + 0x6e386, calling 00007ffd5cc5e040
+00000007B317C8A0 00007ffd11971dd5 coreclr + 0x101dd5, calling coreclr + 0x104b20
+00000007B317C8F0 00007ffd119718a3 coreclr + 0x1018a3, calling coreclr + 0x101d14
+00000007B317C970 00007ffd118e2995 coreclr + 0x72995, calling 00007ffd5cc5e040
+00000007B317C990 00007ffd119c6a4d coreclr!coreclr_execute_assembly + 0x2a76d, calling 00007ffd5cc5e040
+00000007B317C9A0 00007ffd119b9b3f coreclr!coreclr_execute_assembly + 0x1d85f, calling 00007ffd5cc5e040
+00000007B317CA00 00007ffd118e2718 coreclr + 0x72718, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317CAD0 00007ffd118e26a6 coreclr + 0x726a6, calling coreclr + 0x6e238
+00000007B317CB30 00007ffd11a0ef4e coreclr!coreclr_set_error_writer + 0x1fc1e, calling coreclr + 0x725b0
+00000007B317CBC0 00007ffd119b3734 coreclr!coreclr_execute_assembly + 0x17454, calling coreclr!coreclr_set_error_writer + 0x1fb10
+00000007B317CC90 00007ffd11a03fbe coreclr!coreclr_set_error_writer + 0x14c8e, calling coreclr + 0x3f4c4
+00000007B317CDB0 00007ffcb1dc497e (MethodDesc 00007ffcb1f95a70 + 0x3e WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95a90 + 0 WindbgMcpManagedFixture.Program.ThrowFixtureException())
+00000007B317CE50 00007ffcb1dc497e (MethodDesc 00007ffcb1f95a70 + 0x3e WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95a90 + 0 WindbgMcpManagedFixture.Program.ThrowFixtureException())
+00000007B317CFB0 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317D050 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+00000007B317D078 00007ffd11a0b79c coreclr!coreclr_set_error_writer + 0x1c46c, calling kernel32!RtlCaptureContext
+00000007B317D220 00007ffd11926bfb coreclr + 0xb6bfb, calling kernel32!SetLastError
+00000007B317D2A0 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+00000007B317D390 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+00000007B317D410 00007ffcfebba555 (MethodDesc 00007ffcb1ec75e0 + 0x25 System.InvalidOperationException..ctor(System.String)), calling 00007ffcb1ca0010
+00000007B317D4B0 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317D550 00007ffcb1dc47de (MethodDesc 00007ffcb1f95a50 + 0x5e WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean)), calling (MethodDesc 00007ffcb1f95a70 + 0 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject))
+00000007B317D578 00007ffd11a0b79c coreclr!coreclr_set_error_writer + 0x1c46c, calling kernel32!RtlCaptureContext
+00000007B317D720 00007ffd11926bfb coreclr + 0xb6bfb, calling kernel32!SetLastError
+00000007B317D7A0 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+00000007B317D890 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+00000007B317D910 00007ffcfebba555 (MethodDesc 00007ffcb1ec75e0 + 0x25 System.InvalidOperationException..ctor(System.String)), calling 00007ffcb1ca0010
+00000007B317D980 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317DA20 00007ffcb1dc497e (MethodDesc 00007ffcb1f95a70 + 0x3e WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95a90 + 0 WindbgMcpManagedFixture.Program.ThrowFixtureException())
+00000007B317DA48 00007ffd11a0b79c coreclr!coreclr_set_error_writer + 0x1c46c, calling kernel32!RtlCaptureContext
+00000007B317DBF0 00007ffd11926bfb coreclr + 0xb6bfb, calling kernel32!SetLastError
+00000007B317DC70 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+00000007B317DD60 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+00000007B317DDE0 00007ffcfebba555 (MethodDesc 00007ffcb1ec75e0 + 0x25 System.InvalidOperationException..ctor(System.String)), calling 00007ffcb1ca0010
+00000007B317E000 00007ffcb1dc497e (MethodDesc 00007ffcb1f95a70 + 0x3e WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95a90 + 0 WindbgMcpManagedFixture.Program.ThrowFixtureException())
+00000007B317E030 00007ffd119b361e coreclr!coreclr_execute_assembly + 0x1733e, calling coreclr!coreclr_set_error_writer + 0x23720
+00000007B317E050 00007ffd11a0b849 coreclr!coreclr_set_error_writer + 0x1c519, calling coreclr!coreclr_execute_assembly + 0x17328
+00000007B317E0B8 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+00000007B317E140 00007ffd11a012b1 coreclr!coreclr_set_error_writer + 0x11f81, calling coreclr!coreclr_set_error_writer + 0x1fca0
+00000007B317E150 00007ffd11a13bdc coreclr!coreclr_set_error_writer + 0x248ac, calling coreclr!coreclr_execute_assembly + 0xf710
+00000007B317E220 00007ffd118b768d coreclr + 0x4768d, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317E2C0 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+00000007B317E2E8 00007ffd11a0b79c coreclr!coreclr_set_error_writer + 0x1c46c, calling kernel32!RtlCaptureContext
+00000007B317E490 00007ffd11926bfb coreclr + 0xb6bfb, calling kernel32!SetLastError
+00000007B317E510 00007ffd11989c8e coreclr + 0x119c8e, calling coreclr + 0x312a0
+00000007B317E600 00007ffd119f49c5 coreclr!coreclr_set_error_writer + 0x5695, calling coreclr + 0xb6510
+00000007B317E680 00007ffcfebba555 (MethodDesc 00007ffcb1ec75e0 + 0x25 System.InvalidOperationException..ctor(System.String)), calling 00007ffcb1ca0010
+00000007B317E6B0 00007ffcb1dc4ae7 (MethodDesc 00007ffcb1f95a90 + 0x67 WindbgMcpManagedFixture.Program.ThrowFixtureException()), calling coreclr!coreclr_set_error_writer + 0x1c410
+00000007B317E700 00007ffcb1dc497e (MethodDesc 00007ffcb1f95a70 + 0x3e WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject)), calling (MethodDesc 00007ffcb1f95a90 + 0 WindbgMcpManagedFixture.Program.ThrowFixtureException())
+00000007B317E770 00007ffcb1dc47de (MethodDesc 00007ffcb1f95a50 + 0x5e WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean)), calling (MethodDesc 00007ffcb1f95a70 + 0 WindbgMcpManagedFixture.Program.ThrowAndHold(System.String, Boolean, WindbgMcpManagedFixture.RootedObject))
+00000007B317E7B0 00007ffcb1dc4695 (MethodDesc 00007ffcb1f95a30 + 0x115 WindbgMcpManagedFixture.Program.Main(System.String[])), calling (MethodDesc 00007ffcb1f95a50 + 0 WindbgMcpManagedFixture.Program.EnterManagedFrames(System.String, Boolean))
+00000007B317E820 00007ffd119f3b03 coreclr!coreclr_set_error_writer + 0x47d3
+00000007B317E860 00007ffd118c6af8 coreclr + 0x56af8, calling coreclr!coreclr_set_error_writer + 0x4750
+00000007B317E8D0 00007ffd118c67b7 coreclr + 0x567b7, calling coreclr!coreclr_set_error_writer + 0x23720
+00000007B317E900 00007ffd118da592 coreclr + 0x6a592, calling coreclr + 0x6a450
+00000007B317EA00 00007ffd1193ae90 coreclr + 0xcae90, calling coreclr + 0x566e4
+00000007B317EA20 00007ffd1196f416 coreclr + 0xff416, calling 00007ffd5cc5e040
+00000007B317EB20 00007ffd1193ab62 coreclr + 0xcab62, calling coreclr + 0xcad6c
+00000007B317EBC0 00007ffd1193a523 coreclr + 0xca523, calling coreclr + 0xcaa50
+00000007B317EC40 00007ffd119f4c6a coreclr!coreclr_set_error_writer + 0x593a, calling coreclr + 0x2b5e0
+00000007B317ED00 00007ffcfeb5808f (MethodDesc 00007ffcb1e98638 + 0xaf System.Environment.InitializeCommandLineArgs(Char*, Int32, Char**)), calling 00007ffcb1ca0010
+00000007B317ED60 00007ffd119f3b03 coreclr!coreclr_set_error_writer + 0x47d3
+00000007B317EDA0 00007ffd1187d974 coreclr + 0xd974, calling coreclr!coreclr_set_error_writer + 0x61c0
+00000007B317EE00 00007ffd1199f32e coreclr!coreclr_execute_assembly + 0x304e, calling coreclr + 0x15944
+00000007B317EE90 00007ffd11939475 coreclr + 0xc9475, calling coreclr + 0xca36c
+00000007B317EF70 00007ffd1199c455 coreclr!coreclr_execute_assembly + 0x175, calling coreclr!coreclr_execute_assembly + 0x330
+00000007B317EFA0 00007ffd1199c3b7 coreclr!coreclr_execute_assembly + 0xd7, calling 00007ffd5cc5e040
+00000007B317F040 00007ffd4171dd0a hostpolicy + 0x1dd0a, calling 00007ffd5cc5e040
+00000007B317F170 00007ffd4171dfac hostpolicy + 0x1dfac, calling hostpolicy + 0x1d720
+00000007B317F1B0 00007ffd4171ef21 hostpolicy!corehost_main + 0x171, calling hostpolicy + 0x1df70
+00000007B317F2B0 00007ffd4afad56b hostfxr!hostfxr_close + 0x144b, calling 00007ffd5cc5e040
+00000007B317F340 00007ffd4afb029c hostfxr!hostfxr_close + 0x417c, calling hostfxr!hostfxr_close + 0x1190
+00000007B317F440 00007ffd4afb2676 hostfxr!hostfxr_close + 0x6556, calling hostfxr!hostfxr_close + 0x40d0
+00000007B317F4F0 00007ffd4afb079d hostfxr!hostfxr_close + 0x467d, calling hostfxr!hostfxr_close + 0x6380
+00000007B317F620 00007ffd4afa8998 hostfxr!hostfxr_main_startupinfo + 0xa8, calling hostfxr!hostfxr_close + 0x43d0
+00000007B317F720 00007ff764ac2a28 dotnet + 0x2a28, calling 00007ffd5cc5e040
+00000007B317F760 00007ff764ac7fbd dotnet + 0x7fbd, calling dotnet + 0xafa0
+00000007B317F8F0 00007ff764ac2f2e dotnet + 0x2f2e, calling dotnet + 0x2100
+00000007B317F970 00007ff764acb238 dotnet + 0xb238, calling dotnet + 0x2e00
+00000007B317F980 00007ff764acb2b9 dotnet + 0xb2b9, calling dotnet + 0xba50
