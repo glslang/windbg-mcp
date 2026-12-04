@@ -27,6 +27,23 @@
   not in v1. CPU values are target-recorded lifetime totals in 100 ns units, not a utilization
   sample or a hot-thread verdict. All selected threads share one five-second asynchronous WCT
   budget; a timeout cancels that provider session and leaves the other sections intact.
+- The `managed` tools are a **measured SOS-text contract**, not a typed DbgEng/DAC interface. The
+  accepted `sos_text_v1` fixtures cover .NET 10.0.15 x64 and .NET Framework 4.8.9032 x86; every
+  section therefore carries runtime/provider version and the exact command parsed. A new runtime
+  or provider may leave a section `unavailable` or `error` rather than being treated as the nearest
+  known output. Use module-qualified raw `!sos.*` commands through `execute` for the long tail.
+  Full SOS parity, managed breakpoint parity and every GC diagnostic are outside this surface.
+- Managed triage selects the first recognized CLR (`coreclr`, `clr`, then `mscorwks`) and lists any
+  other recognized runtimes, but it does not merge or independently inspect multiple runtimes in
+  one process. Its managed and mixed stacks are for the debugger's current thread. Sparse dumps
+  are sectioned evidence: a captured exception can coexist with an `unavailable` heap or roots,
+  and none of those states means the target had no objects or roots.
+- SOS must match the target and worker architecture. Current .NET may require
+  `WINDBG_MCP_SOS_PATH`; a service cannot assume the interactive user's `.dotnet\sos` directory is
+  visible. A 32-bit .NET target requires `x86\windbg-mcp.exe` and a 32-bit engine beside it. The
+  opener's `limitation` reports the x64 fallback, which preserves native analysis but cannot load
+  a 32-bit SOS. See [managed-code debugging](managed-code.md) and
+  [engine setup](install.md#bundling-the-windbg-engine).
 - `reachable_from_dispatch` is **x86, x64 and ARM64**, and refuses anything else by name. It
   follows an instruction's control flow, which this build decodes from the encoding for those
   three sets and for no other — so on a target outside them every instruction's flow is unknown

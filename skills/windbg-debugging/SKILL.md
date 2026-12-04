@@ -20,9 +20,10 @@ session of a workflow you haven't run yet in this environment.
 
 | Task | Playbook |
 |------|----------|
-| Build / engine bundling / symbols / elevation / 32-bit .NET | [setup.md](setup.md) |
+| Build / engine bundling / symbols / elevation / SOS setup | [setup.md](setup.md) |
 | Triage a `.dmp` crash dump | [crash-dump.md](crash-dump.md) |
 | Launch/attach a process, or debug the kernel | [live-and-kernel.md](live-and-kernel.md) |
+| Triage managed threads/exceptions, census the GC heap, inspect an object and its roots | [managed-code.md](managed-code.md) |
 | Walk kernel pools or user Segment Heaps | [heap-walking.md](heap-walking.md) |
 | Record / open / navigate / analyze a `.run` trace | [ttd.md](ttd.md) |
 | Enumerate a driver's IOCTLs & test user-mode reachability | [driver-ioctl.md](driver-ioctl.md) |
@@ -44,6 +45,7 @@ already does the job.
 | TTD analysis | `ttd_calls`, `ttd_memory`, `ttd_events`, `index_trace`, `record_trace` |
 | Kernel pool | `pool_find_tag`, `pool_chunk`, `pool_census`, `pool_diagnostics`; live: `pool_trace`, `pool_trace_read` |
 | User Segment Heap | `heap_list`, `heap_allocations`, `heap_chunk`, `heap_census`, `heap_diagnostics` |
+| Managed code (opt-in) | `managed_triage`, `managed_heap`, `managed_object` |
 | Server | `server_log` — the server's own records: the supervisor's, plus your own sessions' workers, tagged by session |
 | Raw | `execute` — run any debugger command, returns full text output |
 

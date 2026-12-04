@@ -18,6 +18,10 @@
 - `TTD.exe` (the standalone Time Travel Debugging recorder) for `record_trace` — it sits at
   `ttd\TTD.exe` inside the WinDbg payload, so the engine copy below already brings it and the
   server finds it there. A copy on `PATH` still wins, which is how you override the choice.
+- **For the opt-in managed tools**, a target-compatible SOS extension. .NET Framework normally
+  supplies its own; current .NET can use a `dotnet-sos` install, selected explicitly with
+  `WINDBG_MCP_SOS_PATH` when automatic discovery cannot reach it. A 32-bit target also needs the
+  x86 worker/engine deployment described below.
 - A reachable symbol server (e.g. `srv*https://msdl.microsoft.com/download/symbols`) for symbol-name
   queries like `ttd_calls("ucrtbase!_stdio_common_vfprintf")`. Offline, address-based queries and the
   data model still work; symbol *names* won't resolve.
@@ -103,6 +107,7 @@ and each needs files that engine does not ship:
 | Crash-dump `!analyze` | `winext\` for the extension, `triage\` for its module attribution |
 | `driver_object` / `device_object` / `irp_stack` | `winxp\kdexts.dll` |
 | `module!name` symbols anywhere | `msdia140.dll` + `symsrv.dll`, plus a symbol path |
+| Structured current-.NET triage/heap/object workflows | a target-compatible `sos.dll`; set `WINDBG_MCP_SOS_PATH` when it is not beside the runtime or in the discovered `.dotnet\sos`/bundled locations |
 | SOS on a 32-bit .NET target | an `x86\` subdirectory holding a 32-bit engine **and** `x86\windbg-mcp.exe` — an extension loads into the debugger's own process, so only a 32-bit host can load a 32-bit `sos.dll` |
 
 The fix is a one-time file copy: `DebugCreate` binds to whichever `dbgeng.dll` the loader finds
@@ -122,3 +127,23 @@ kernel connection profiles and the differences an ARM64 host brings are written 
 Most of these fail *quietly* rather than loudly — a missing `triage\` turns `!analyze` into
 `ANALYSIS_INCONCLUSIVE`, a missing `msdia140.dll` silently downgrades symbols to exports — so it is
 worth doing deliberately rather than discovering later.
+
+## SOS for the opt-in managed tools
+
+.NET Framework's `.loadby sos clr` route normally selects the extension paired with the installed
+runtime. For current .NET, install the supported SOS tool and materialize its extension:
+
+```pwsh
+dotnet tool install --global dotnet-sos   # or: dotnet tool update --global dotnet-sos
+dotnet-sos install
+$env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
+windbg-mcp.exe --tools managed
+```
+
+The variable is read by each engine worker, so set it before the server starts. It is particularly
+important for a listener installed as a service: LocalSystem has a different profile and does not
+inherit an interactive user's tool directory. The DLL must match the worker architecture and
+support the target runtime; a path only selects a provider, it cannot make an incompatible SOS or
+DAC work. Every managed result reports the worker architecture, runtime/provider versions and
+source command so the selection is inspectable. The workflow and provider contract are in
+[managed-code debugging](managed-code.md).

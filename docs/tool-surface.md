@@ -5,11 +5,11 @@ how much of that surface a run serves, and four behaviours the table has no room
 
 ## Serving fewer tools (`--tools`)
 
-The default serves every ordinary group and omits the `securekernel` extra. Explicit `--tools all`
-serves all 105 tools. Their definitions are paid before the model has asked anything, once
+The default serves every ordinary group and omits the `managed` and `securekernel` extras. Explicit
+`--tools all` serves all 108 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
-figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-03 by the executable
-reporting `initialize.serverInfo.version` as `0.24.0+g959b8b30`, rather than
+figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-04 by the executable
+reporting `initialize.serverInfo.version` as `0.24.0+g3cf5991b`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -27,14 +27,14 @@ windbg-mcp.exe --tools session,inspect,crash
 | `--tools` | Tools | Model context |
 |---|---:|---:|
 | *(absent)* — ordinary groups | 82 | 139,770 B |
-| `all` | 105 | 175,742 B |
+| `all` | 108 | 179,902 B |
 | `session,inspect,exec,crash` | 49 | 85,568 B |
 | `session,inspect,crash` | 35 | 62,571 B |
 | `crash` | 14 | 24,597 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
-individual tool names, or `all`. `securekernel` is marked as an extra: it must be named explicitly
-and is included by `all`.
+individual tool names, or `all`. `managed` and `securekernel` are marked as extras: they must be
+named explicitly and are included by `all`.
 Anything else is refused at startup, with the valid names — a surface that quietly serves something
 other than what was asked for is worse than one that will not start.
 
@@ -65,7 +65,7 @@ is written into the command line the SCM stores, and read back at every start). 
 
 A `--listen` server names its clients, and **a client may be served a surface of its own** — which
 is what lets one listener hold a local model that can fit thirty-five tools beside a hosted client
-that can hold 105, against the same debug sessions:
+that can hold 108, against the same debug sessions:
 
 ```pwsh
 setx WINDBG_MCP_LISTEN_TOKEN_BENCH "<a long random string>"

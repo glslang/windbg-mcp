@@ -338,6 +338,25 @@ Three limits worth taking on knowingly:
   takes the first match takes the emulation build. That is the same ordering trap as
   [#131](https://github.com/glslang/windbg-mcp/issues/131), which is easy to walk into twice.
 
+### Install SOS for the managed tool group
+
+The typed `managed_triage`, `managed_heap` and `managed_object` tools parse a deliberately small,
+versioned SOS command set. They are in the opt-in `managed` tool group. .NET Framework normally
+finds its own provider through `.loadby sos clr`; current .NET often needs the provider installed
+and named explicitly:
+
+```pwsh
+dotnet tool install --global dotnet-sos   # use `update` if it already exists
+dotnet-sos install
+$env:WINDBG_MCP_SOS_PATH = "$env:USERPROFILE\.dotnet\sos\sos.dll"
+```
+
+Set the variable before starting the MCP server. A Windows service runs under a different profile,
+so point it at a deployment path readable by that identity rather than at the interactive user's
+profile. The selected DLL still has to match the worker architecture and target runtime. A provider
+that cannot initialize appears as an `unavailable` managed section with the load/version evidence;
+it is not an empty heap. See [the managed-code playbook](managed-code.md).
+
 ### 32-bit .NET targets need a 32-bit server
 
 Only for **32-bit .NET Framework** targets — a 32-bit dump, which is what `procdump.exe -ma` (as
