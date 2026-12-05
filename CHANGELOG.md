@@ -18,7 +18,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing schemas. `WUDFx02000.dll` is recognised as UMDF without applying a KMDF layout. The
   serial-KD acceptance, maintainer capture helper and decision not to wrap build-sensitive PnP,
   device-stack, outstanding-IRP and Verifier extension text are documented in
-  `docs/framework-drivers.md`. This closes `FOLLOWUPS.md` item 108.
+  `docs/framework-drivers.md`. The `windbg-debugging` IOCTL playbook now reads a KMDF driver's
+  switch at its `io_device_control` candidate rather than at the shared framework dispatcher, and
+  keeps the warning that a candidate does not establish the request route. This closes
+  `FOLLOWUPS.md` item 108.
+- **Managed-code triage is an opt-in `managed` tool group (workflow gate W7).** New
+  `managed_triage`, `managed_heap` and `managed_object` cover the common SOS path for current .NET
+  and .NET Framework targets: recognized runtimes, managed threads, current managed and mixed
+  stacks, the current exception and managed modules; a type census, or the object addresses
+  matching a type filter; and one object's fields with bounded GC-root evidence. The provider is
+  parsed SOS output under a versioned contract, `sos_text_v1`, because neither DbgEng's data model
+  nor dbgscope exposes equivalent typed managed evidence. So every section carries its own status
+  (`ok`, `partial`, `unavailable`, `error`, `not_started`), the runtime, the worker architecture,
+  the provider version and the exact SOS command it parsed, and a sparse dump missing CLR heap pages
+  reports the heap `unavailable` rather than empty. SOS loads only from an allowlist — the
+  `WINDBG_MCP_SOS_PATH` the server was started with, the current user's `dotnet-sos` install, the
+  server's bundled `winext` locations, and the local .NET Framework directory matching the worker
+  and CLR — never from a runtime directory recorded in a dump. A command whose output passes a
+  4 MiB capture ceiling is parsed as partial evidence. A 32-bit .NET Framework target goes to the
+  x86 worker. Like `securekernel`, the group is left out of the default surface;
+  `--tools managed,inspect` or `--tools all` serves it. Captures from .NET 10.0.15 x64 and .NET
+  Framework 4.8.9032 x86 pin the parsed shapes. The workflow ships as a new skill,
+  `windbg-managed-code`, and `docs/managed-code.md` has the provider setup and limits.
+- **Dump capture and richer session startup (workflow gate W6).** New `create_dump`, in the
+  always-served `session` group, writes a user minidump with explicit content additions (full
+  memory, handle data, thread info and the rest of DbgEng's minidump flags), a full user dump, or a
+  small, summary or full kernel dump, through dbgscope's typed dump writer. An existing file is
+  refused unless `overwrite` is set, and DbgEng enforces that rather than a check made beforehand.
+  The result carries the absolute host path, the available file metadata and the target's
+  execution state before and after. A completed write that failed keeps the same evidence beside
+  the error, since it can leave a partial file; a timeout omits it, since the worker may still be
+  writing. `attach_process` takes an exact, case-insensitive executable `name` as an alternative
+  to `pid`. No match, or more than one, is refused before any worker starts, and an ambiguous name
+  returns its candidate PIDs. A unique match is bound to that process instance by creation time and
+  held open through DbgEng's attach, so PID reuse cannot redirect it. `launch` gains
+  `working_directory`, a complete replacement `environment`, and `children` (`ignore` or `debug`).
+  Under `debug`, processes the launched one creates belong to the session once they are confirmed
+  as host-observed descendants, while a hidden `.attach`, `.create` or `.restart` still retires
+  the handle. Two options were measured and left out: a suspended launch never reached its initial
+  stop on ARM64, and a noninvasive attach has its own stop and teardown semantics rather than a
+  boolean's.
+- **Verified mutation, breakpoint state and event filters (workflow gate W5).** New
+  `write_memory` and `write_register` use dbgscope's typed write primitives rather than `eb` or
+  `r` command text. Both take an optional `expected` value that is checked before the write (a
+  mismatch changes nothing) and an explicit process/thread `context`, and both read the result
+  back. The answer carries the previous, requested and observed values and a verification status.
+  A write that landed but could not be read back stays a success carrying `readback_error`, and a
+  partial memory write stays a success carrying `write_error`, so a caller is not invited to retry a
+  mutation that happened. `write_memory` takes an address or a module+RVA `coordinate`.
+  `write_register` writes only a full integer register of the selected context's architecture, and
+  refuses subregisters and aliases rather than widening the write. New `set_breakpoint_enabled`
+  disables or re-enables a breakpoint by id and reads back the whole inventory. New
+  `event_filters` lists DbgEng's exception and event filters with typed execution and continuation
+  states. New `set_event_filter` sets one by exception code or specific-event index, or removes an
+  arbitrary exception filter, and reads the result back. Listing and changing are separate tools,
+  so the read-only one is not advertised as destructive. The typed writes stay outside
+  `debug_batch` until their rollback semantics are decided. This closes `FOLLOWUPS.md` items 2 and
+  94.
+- **Virtual memory, memory search and handles are structured (workflow gate W4).** New
+  `virtual_memory` answers for the region containing one address, or lists bounded regions with a
+  continuation. Each region carries base, end, size, allocation base, raw and decoded
+  state/protection/type, and the image it belongs to where one is known. New `search_memory` scans
+  a bounded range page by page for exact bytes, a sized integer, a target-width pointer, or ASCII,
+  UTF-8 or UTF-16 text. Free, reserved and unreadable holes are kept as rows and no match crosses
+  one, and matches dropped by the limit are counted apart from the work done. New `handles` lists
+  a stopped live-local process's handles by joining a host `SystemExtendedHandleInformation`
+  snapshot for that exact PID with DbgEng's type, name and basic data. A name that is present,
+  absent or unreadable stays distinct from an invalid handle. A dump or remote target may inspect
+  only one caller-supplied handle, because its PIDs are never joined to this host's handle table.
+  All three take an optional user-process selector and report whether the prior context was
+  restored. Acceptance compared the regions with an independent `VirtualQuery` snapshot on ARM64
+  and x64 fixtures.
 - **Hang and deadlock triage is one bounded structured survey (workflow gate W3).** New
   `hang_triage` returns independent process, thread, stack, cumulative-CPU and wait sections,
   preserving useful evidence when another source is partial or unavailable. Windows Wait Chain
@@ -39,6 +109,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unavailable rather than empty, while native stacks, numeric disassembly and module+RVA
   coordinates remain usable. The implementation pins dbgscope's matching bounded symbol APIs at
   `65db0f64317c58a43a5d11ad747b91c257e87630`, which also contains W3's typed thread timing.
+- **Process, thread and frame context is structured and selectable (workflow gate W1).** New
+  `processes` lists a user-mode session's processes with DbgEng engine ids and system PIDs kept
+  apart, the selected flag, and each PEB. `threads` returns typed records instead of raw `~`
+  output: engine and system thread ids, TEB and data offset, or the processor on a kernel target.
+  It can be scoped to one user process. `current_location` carries the full selected
+  process/thread/processor/frame context, and `backtrace` takes an optional `context` that selects
+  a process and thread for that call only. A selector names its namespace (`engine_id` or
+  `system_id`), and an id given in the wrong one is refused rather than reinterpreted. Every
+  scoped call restores the prior context and reports whether that was confirmed. When no stored
+  crash context fixes the frames, `exception_triage` now says whether the selected thread is the
+  event thread, instead of joining one thread's exception record to another thread's frames. This
+  closes `FOLLOWUPS.md` item 59. Kernel process discovery is a different walk and is refused
+  explicitly.
 - **The server serves its own skills over MCP** (the skills extension, SEP-2640,
   `io.modelcontextprotocol/skills`). `skills/list`, `skills/get` and `resources/read` carry the
   playbooks the Claude Code plugin installs, so a client with no plugin — a listener's remote
@@ -53,21 +136,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at the version's release tag — not the commit, so a rebuild does not make a client approve the
   skill again; those pages are build inputs too, and `skills/` and `docs/**/*.md` are
   checked out with LF everywhere so a Windows build serves the same bytes and digests as any other.
-- **`stack_lineage` detects active Stack Moonwalk-style contradictions without
-  claiming that a coherent stack is authentic.** On stopped local x64 user
-  processes it correlates typed unwind coverage, bounded call-site decoding,
-  CET policy and ordinary/shadow returns; it can temporarily select an OS TID
-  through dbgscope's restoration guard. On x64 user dumps it can inspect the
-  current or typed stored-exception context through a distinct event guard and
-  never queries the host with recorded process/thread ids. Every signal keeps
-  gaps and coverage explicit, and the aggregate is `anomalous`,
-  `no_anomaly_observed`, or `inconclusive`. The CET-compatible adversarial
-  fixture plants one active ordinary/shadow return mismatch and catches it
-  while normal, tail-call, SEH, thread-pool and fiber controls stay
-  non-anomalous. TTD, kernel and non-x64 profiles remain explicitly gated.
+- **`stack_lineage` detects active Stack Moonwalk-style contradictions without claiming that a
+  coherent stack is authentic.** On stopped local x64 user processes it correlates typed unwind
+  coverage, bounded call-site decoding, CET policy and ordinary/shadow returns. A
+  `thread_system_id` is resolved through dbgscope's typed thread inventory and selected under its
+  context guard for that call only. On x64 user dumps it can read the `current` or
+  `stored_exception` context; the exception's DbgEng engine ids are never treated as host ids, and
+  the host is never queried with recorded process or thread ids. Every signal keeps gaps and
+  coverage explicit, and the aggregate is `anomalous`, `no_anomaly_observed` or `inconclusive`. An
+  ordinary/shadow alignment with more than one optimal answer claims no per-frame shadow mapping,
+  and the alignment search is bounded by the ordinary/shadow grid. The CET-compatible adversarial
+  fixture plants one active ordinary/shadow return mismatch and catches it, while normal,
+  tail-call, SEH, thread-pool and fiber controls stay non-anomalous. Against unmodified
+  SilentMoonwalk stopped at `USER32!MessageBoxA`, the CET-on build reports `anomalous`, with four
+  of six compared returns contradicting the shadow stack. With CET off, the same unwind-coherent
+  construction is `inconclusive`, a measured blind spot rather than a clean result. A
+  contradiction is evidence of a mismatched return, not a spoof classifier: a ROP chain leaves the
+  same one. The path-scrubbed captures are under `docs/samples/`, and this closes `FOLLOWUPS.md`
+  item 140. TTD, kernel and non-x64 profiles remain explicitly gated.
+- **`tools/run_mcp_script.ps1` runs a script of tool calls with no model in the loop.** It starts
+  its own `windbg-mcp` over stdio and runs one `tools/call` per line
+  (`tool <positional> name=value ...`), checking every line against the server's own
+  `tools/list` before anything runs. Every result (structured content, text, `isError`, elapsed
+  time) goes into one JSON capture headed by the `serverInfo` that answered. `session_id` is filled
+  in from the latest opener, a call that passes `-TimeoutSeconds` is interrupted with its partial
+  result kept, and sessions the script opened are ended on the way out. It runs under Windows
+  PowerShell 5.1. `tools/mcp_scripts/moonwalk_capture.txt` is the stack-lineage capture recipe it
+  was written for.
 
 ### Changed
 
+- **The default surface grows from 66 to 83 tools, and `--tools all` from 89 to 109.** Seventeen
+  of the twenty new tools join ordinary groups: `create_dump` joins `session`, twelve join
+  `inspect`, and the four that change the target join `exec`. The three managed tools
+  form a second opt-in group beside `securekernel`, so `--tools` now has ten groups. A client on a
+  tight context budget can narrow its surface with `--tools` as before, and
+  `docs/token-budget.md` has each profile's measured cost.
 - **The Secure Kernel playbook is a skill of its own, `windbg-secure-kernel`**, moved out of
   `windbg-debugging` with its tool map and elevation rows. Its tools are the `securekernel` group,
   which the default surface leaves out, so inside `windbg-debugging` it named tools most clients
@@ -99,6 +203,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text replaces the "where it happened to be" wording. A replay `run_to_address` timeout no longer
   suggests the input does not reach the address. Needs dbgscope's `ttd_position` and
   `ReplayLanding`.
+- **`tools/run_stack_lineage_tool.ps1` opens the file it checked.** `Test-Path` resolved a relative
+  `-Server`, `-Fixture` or `-Dump` against PowerShell's location, but `[IO.Path]::GetFullPath`
+  resolved it against the process working directory, which `Set-Location` does not move. So the
+  documented `-Dump .\target\...` checked one file and opened another, and failed on a missing
+  `session_id`. Each path is now resolved once, up front. The server is stopped with
+  `taskkill /T /F` instead of `Process.Kill($true)`, which exists only on .NET Core and threw
+  under Windows PowerShell 5.1.
 
 ## [0.24.0] - 2026-11-05
 
