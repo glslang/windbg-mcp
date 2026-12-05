@@ -143,8 +143,21 @@ needs a second copy of the key. Print the profile **name** and the port when rep
 attaching to, never the value; `attach_kernel {}` lists the configured names without disclosing any
 of them. Only ask the user for a raw connection when no profile is configured at all.
 
-`--test-threads=1` is not optional: the filter matches **eight** tests, and the KD transport is
-single-owner, so in parallel the second attach fails and can leave the target halted.
+`--test-threads=1` is not optional: the filter matches **ten** tests (counted 2026-12-05 by
+`grep -E 'fn [a-z0-9_]*live_kernel' tests/mcp_smoke.rs`, which is quicker than trusting this
+number), and the KD transport is single-owner, so in parallel the second attach fails and can leave
+the target halted.
+
+**One of them reads the guest's pool rather than this server, so a red there needs a control.**
+`a_live_kernel_pool_walk_is_bounded_and_leaves_its_session_usable` puts at least eight allocated
+blocks to `!pool` and compares them with the walk, and how many an anchor's pages hold is a fact
+about the target. On 2026-12-05, at 42 days of `ctf-vm` uptime, one anchor held seven, and the run
+failed on the *minimum* with nothing unreadable and nothing in disagreement. v0.24.0 failed
+identically against that guest, which is what made it the target and not the change. Taking the
+next tag's anchor did not help, because none of the next five tags offered an LFH chunk. The oracle
+now uses every LFH chunk its candidate tags return as an anchor, asks about each page once, and
+still requires half the minimum from stepped pages. If it fails on a minimum, run the last release
+against the same guest before blaming the branch.
 
 A fifth tier **records its own target** rather than opening a checked-in one, which is what no other
 tier does and why the three TTD defects of 2026-08-25 (#231, #232, #233) all shipped: a `.run` is
@@ -185,11 +198,13 @@ $env:WINDBG_MCP_SMOKE_SKSYM = "C:\Windows\System32\securekernel.exe"
 cargo test --bins sksym -- --nocapture
 ```
 
-Three things about it. **The engine has to be beside the *test* binary**, which is
-`target\debug\deps\` and not `target\debug` — so the bundle `docs/install.md` lists has to be copied
-one directory further down than the memory of doing it for `target\debug` suggests, and without
-`msdia140.dll` and `symsrv.dll` there the PDB does not load and the test fails rather than standing
-down. **It asserts nothing about the type probes**, deliberately: whether a Microsoft public PDB
+Three things about it. **The engine has to be beside the *test* binary**, not beside
+`target\debug\windbg-mcp.exe`, and where the test binary lives depends on the Cargo version.
+It was `target\debug\deps\`. Cargo 1.100 writes it under
+`target\debug\build\windbg-mcp\<hash>\out\`, and there is no `deps\` at all (measured 2026-12-05).
+So read the path off `cargo test --bins --no-run`, which prints it, rather than from this
+sentence. Copy the bundle `docs/install.md` lists into that directory: without `msdia140.dll` and
+`symsrv.dll` there the PDB does not load and the test fails rather than standing down. **It asserts nothing about the type probes**, deliberately: whether a Microsoft public PDB
 carries type records is Microsoft's to change, and pinning today's answer (none) would fail on
 exactly the build this gate would most want to hear about — so the probes print and the reader reads
 them. And the *other five* tests in that module need no engine at all and cover the arithmetic, so a
@@ -207,8 +222,16 @@ is the `windbg-mcp.exe` in `target\debug`, where the bundle already is.
 
 ```pwsh
 $env:WINDBG_MCP_SMOKE_SK_CAPTURE = "D:\Hyper-V\Virtual Machines\Snapshots\<id>.vmrs"
+$env:WINDBG_MCP_SK_LIVE_POLICY = "C:\private\sk-capture-policy.json"
 cargo test --test mcp_smoke a_secure_kernel_capture -- --nocapture
 ```
+
+**The policy is not optional, and its absence is a panic, not a skip.** The decode loads the SDK's
+`vmsavedstatedumpprovider.dll`, and the server loads a provider only from a root the startup
+policy admits. So the tier asserts the variable is set before it starts. A capture needs nothing
+else from the policy: `{"kit_roots": ["C:\\Program Files (x86)\\Windows Kits\\10"]}` is a whole,
+valid one (`skpolicy::Policy::from_file` accepts a capture-only policy). The run on 2026-12-05
+that found this had the variable unset and failed the main `mcp_smoke` run on this test alone.
 
 `WINDBG_MCP_SMOKE_SK_IMAGE` overrides the image the decode identifies against, which defaults to
 this host's `C:\Windows\System32\securekernel.exe`; give it the guest's build when the two differ,
