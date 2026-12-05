@@ -8259,6 +8259,16 @@ fn frame_shadow_evidence(
             reason: "the terminal frame has no eligible return address".to_string(),
         };
     }
+    if signal.evidence.alignment == lineage::Alignment::Ambiguous {
+        return lineage::FrameShadowEvidence {
+            status: lineage::SignalStatus::Unavailable,
+            shadow_index: None,
+            shadow_address: None,
+            value: None,
+            reason: "the optimal alignment is ambiguous, so no per-frame shadow mapping is proven"
+                .to_string(),
+        };
+    }
     if let Some(matched) = signal
         .evidence
         .matches
@@ -25050,6 +25060,52 @@ mod tests {
                 && inconclusive.contains("Recapture")
                 && inconclusive.contains("raise the frame bound")
         );
+    }
+
+    #[test]
+    fn ambiguous_shadow_alignment_never_claims_a_per_frame_mapping() {
+        let signal = lineage::analyze_shadow(&lineage::ShadowInput {
+            walked: 3,
+            ssp: Some(0x7000),
+            ordinary: vec![
+                lineage::OrdinaryReturn {
+                    frame_index: 0,
+                    address: 0x10,
+                },
+                lineage::OrdinaryReturn {
+                    frame_index: 1,
+                    address: 0x10,
+                },
+            ],
+            shadow: vec![
+                lineage::ShadowReturn {
+                    shadow_index: 0,
+                    address: 0x10,
+                },
+                lineage::ShadowReturn {
+                    shadow_index: 1,
+                    address: 0x20,
+                },
+            ],
+            relevant_interval_complete: true,
+            read_gaps: Vec::new(),
+            ordinary_truncated: false,
+            shadow_truncated: false,
+        });
+        assert_eq!(signal.evidence.alignment, lineage::Alignment::Ambiguous);
+
+        for frame_index in [0, 1] {
+            let evidence = frame_shadow_evidence(frame_index, 0x10, Some(0x7000), &signal);
+            assert_eq!(evidence.status, lineage::SignalStatus::Unavailable);
+            assert_eq!(evidence.shadow_index, None);
+            assert_eq!(evidence.shadow_address, None);
+            assert_eq!(evidence.value, None);
+            assert!(
+                evidence
+                    .reason
+                    .contains("no per-frame shadow mapping is proven")
+            );
+        }
     }
 
     #[test]
