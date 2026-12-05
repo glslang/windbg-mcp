@@ -115,10 +115,11 @@ What that means for packaging, read from the manifests rather than assumed:
 - The MCPB bundle stages only `windbg-mcp.exe` and `LICENSE` (`.github/workflows/release.yml`), so
   it carries the provider roles and no driver.
 
-The memory operation is pinned to one `Vid.sys` build (`H3_VID_TIMESTAMP`, `H3_VID_SIZEOFIMAGE`)
-and answers `identity` on any other. That fail-closed behaviour moves with it, and so does its
-cost: a Windows update that ships a new `Vid.sys` stops the live path until the pin is re-derived.
-It is a build-bound fact like the `vmwp` dispatcher profile, and the driver's README says so.
+The memory operation selects offsets from a table of exact `Vid.sys` image identities (PE timestamp
+and `SizeOfImage`) and answers `identity` on any other. That fail-closed behaviour moves with it,
+and so does its cost: a Windows update that ships a new `Vid.sys` stops the live path until the
+layout is independently re-derived and admitted. Each layout is a build-bound fact like the
+`vmwp` dispatcher profile; the driver's README records the admitted identities and source hashes.
 
 ### The providers
 

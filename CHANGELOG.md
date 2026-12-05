@@ -166,6 +166,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The built-in h3probe memory provider admits `Vid.sys 10.0.26100.9974` by exact image
+  identity.** Its build-sensitive offsets now live in a layout table selected by the loaded PE
+  timestamp and `SizeOfImage`; the existing `26100.9711` layout remains admitted. The new layout
+  was independently derived from `Vid.sys` SHA-256
+  `5FC4ED1937689192FA598818F25E13B5F45539A6EF17BABF0FA19CCF9418C99B`. Every other image still
+  fails closed with the typed `identity` result before an offset is used.
 - **The default surface grows from 66 to 83 tools, and `--tools all` from 89 to 109.** Seventeen
   of the twenty new tools join ordinary groups: `create_dump` joins `session`, twelve join
   `inspect`, and the four that change the target join `exec`. The three managed tools

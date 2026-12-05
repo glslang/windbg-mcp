@@ -49,9 +49,22 @@ The memory operation's request is `{Version, OwnerPid, PartitionHandle, Partitio
 Reserved}` (40 bytes) and its answer `{Version, Result, Stage, Status, Length, Reserved, Gpn}` (32
 bytes), followed for a read by the page's bytes; `C_ASSERT`s pin both. `Result` is `ok`,
 `not-present`, `refused`, `error` or `identity`, and `Stage` names the step that decided it. The
-caller supplies no pointer: the driver checks the exact `Vid.sys` build, attaches to the named vmwp,
-refuses a kernel-handle value, requires the handle's partition to record that process as its owner
-and to carry the caller's partition ID, and detaches and dereferences on every path.
+caller supplies no pointer: the driver selects offsets only for an exact `Vid.sys` image identity,
+attaches to the named vmwp, refuses a kernel-handle value, requires the handle's partition to record
+that process as its owner and to carry the caller's partition ID, and detaches and dereferences on
+every path.
+
+The admitted x64 image identities are:
+
+| File version | PE timestamp | SizeOfImage | Derivation SHA-256 |
+|---|---:|---:|---|
+| `10.0.26100.9711` | `D2E40B4A` | `000DC000` | `633171F0...D6AD369` |
+| `10.0.26100.9974` | `171EFB58` | `000DD000` | `5FC4ED1937689192FA598818F25E13B5F45539A6EF17BABF0FA19CCF9418C99B` |
+
+The driver checks the timestamp and `SizeOfImage` available from the loaded image before using a
+layout; the hash records the file from which that layout was derived. Any other identity answers
+`identity` rather than guessing at a compatible layout. A Windows update that changes `Vid.sys`
+therefore stops the live memory path until its layout is independently re-derived and admitted.
 
 Every handle shares one hypercall input/output page pair. A driver fast mutex covers composing,
 issuing, and copying each call, so concurrent providers cannot splice their operations. An unknown
