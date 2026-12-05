@@ -17,18 +17,23 @@ use serde::Serialize;
 use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CONTEXT, CONTEXT_ALL_AMD64, CONTEXT_AMD64, CONTEXT_XSTATE_AMD64, GetEnabledXStateFeatures,
-    GetThreadContext, GetXStateFeaturesMask, InitializeContext, LocateXStateFeature,
-    SetXStateFeaturesMask,
+    CONTEXT, CONTEXT_AMD64, CONTEXT_XSTATE_AMD64,
+};
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT_ALL_AMD64, GetEnabledXStateFeatures, GetThreadContext, GetXStateFeaturesMask,
+    InitializeContext, LocateXStateFeature, SetXStateFeaturesMask,
 };
 use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
-use windows_sys::Win32::System::SystemServices::{
-    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY, XSAVE_CET_U_FORMAT, XSTATE_CET_U,
-};
+use windows_sys::Win32::System::SystemServices::PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY;
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::SystemServices::{XSAVE_CET_U_FORMAT, XSTATE_CET_U};
 use windows_sys::Win32::System::Threading::{
-    GetProcessMitigationPolicy, OpenProcess, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
-    ProcessUserShadowStackPolicy, THREAD_GET_CONTEXT,
+    GetProcessMitigationPolicy, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    ProcessUserShadowStackPolicy,
 };
+#[cfg(target_arch = "x86_64")]
+use windows_sys::Win32::System::Threading::{OpenThread, THREAD_GET_CONTEXT};
 
 pub(crate) const PROBE_FLAG: &str = "--stack-lineage-probe";
 
@@ -727,6 +732,7 @@ fn context_transport(
 
 /// Converts an API-returned pointer into an offset only when the whole record is inside `buffer`.
 /// No pointer is dereferenced here; integer bounds are established before safe slice reads below.
+#[cfg(target_arch = "x86_64")]
 fn contained_offset(buffer: &[u8], pointer: *const u8, length: usize) -> Option<usize> {
     if pointer.is_null() {
         return None;
@@ -737,6 +743,7 @@ fn contained_offset(buffer: &[u8], pointer: *const u8, length: usize) -> Option<
     (end <= buffer.len()).then_some(offset)
 }
 
+#[cfg(target_arch = "x86_64")]
 fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
     let requested_context_flags = CONTEXT_ALL_AMD64 | CONTEXT_XSTATE_AMD64;
     // SAFETY: this host query takes no pointer and returns the system feature mask by value.
@@ -908,6 +915,24 @@ fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
         ia32_pl3_ssp_msr: cet.map(|value| value.1),
         matches_typed_ssp: typed_ssp.zip(cet).map(|(ssp, value)| ssp == value.1),
         error: None,
+    }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn thread_xstate(_thread_id: u32, _typed_ssp: Option<u64>) -> XstateObservation {
+    XstateObservation {
+        status: "unavailable",
+        requested_context_flags: 0,
+        context_buffer_length: None,
+        returned_context_flags: None,
+        enabled_xstate_features: 0,
+        returned_xstate_features: None,
+        cet_u_present: None,
+        cet_u_length: None,
+        ia32_cet_u_msr: None,
+        ia32_pl3_ssp_msr: None,
+        matches_typed_ssp: None,
+        error: Some("the stack-lineage XSTATE probe requires an x64 build".to_string()),
     }
 }
 
@@ -1153,6 +1178,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn api_pointer_ranges_must_be_wholly_inside_the_owned_buffer() {
         let buffer = [0u8; 32];
         assert_eq!(contained_offset(&buffer, buffer.as_ptr(), 32), Some(0));
