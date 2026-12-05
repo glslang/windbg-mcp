@@ -1164,27 +1164,44 @@ static void H3ChainStat(H3_CHAINSTAT_OUT *Out)
  * invalid and its markers are not to be believed.
  */
 
-/* From Vid.sys 10.0.26100.9711, SHA-256 633171F0...D6AD369.  The owner
- * comparison in VidIoControlPreProcess is still [partition+0x3780] at RVAs
- * 0x2BF87 and 0x2E93B; the constructor stores PsGetCurrentProcess there at
- * RVA 0xC70D.  Checked before any build-specific offset is used. */
-#define H3_VID_TIMESTAMP      0xD2E40B4AUL
-#define H3_VID_SIZEOFIMAGE    0x000DC000UL
+/* Every offset below is admitted only for an exact loaded-image identity.
+ * 26100.9711 is kept for hosts that have not taken the later servicing update;
+ * 26100.9974 was derived independently from its image and public PDB. */
+typedef struct _H3_VID_LAYOUT {
+    ULONG TimeDateStamp;
+    ULONG SizeOfImage;
+    ULONG PartitionVpCount;
+    ULONG PartitionVpArray;
+    ULONG PartitionClients;
+    ULONG PartitionVectorTable;
+    ULONG VpStride;
+    ULONG VpPartition;
+    ULONG VpMessage;
+    ULONG VpVector;
+    ULONG VpHandler;
+    ULONG VpReason;
+    ULONG VpStamp;
+    ULONG PartitionOwnerProcess;
+    ULONG PartitionMemoryBlockTable;
+    ULONG MemoryBlockPartition;
+    ULONG MemoryBlockHandle;
+    ULONG MemoryBlockState;
+    ULONG MemoryBlockPages;
+    ULONG MemoryBlockUserContext;
+} H3_VID_LAYOUT;
 
-/* Partition object (the context Hyper-V holds for VidInterceptIsrCallback). */
-#define H3_VID_P_VPCOUNT      0x0AA8   /* ULONG,  Vid!VidVpLookup refuses > 0x800 */
-#define H3_VID_P_VPARRAY      0x0AB0   /* PVOID                                   */
-#define H3_VID_P_CLIENTS      0x0B58   /* PVOID, stride 0xB0                      */
-#define H3_VID_P_VECTORTABLE  0x0B68   /* PUCHAR, indexed by exception vector     */
-#define H3_VID_VP_STRIDE      0x0980
-
-/* Per-VP structure. */
-#define H3_VID_V_PARTITION    0x0000   /* back-pointer; the validity check */
-#define H3_VID_V_MESSAGE      0x0030   /* HV_MESSAGE copy                  */
-#define H3_VID_V_VECTOR       0x0068   /* exception vector in the payload  */
-#define H3_VID_V_HANDLER      0x0158
-#define H3_VID_V_REASON       0x0200
-#define H3_VID_V_STAMP        0x0208
+static const H3_VID_LAYOUT g_H3VidLayouts[] = {
+    /* 10.0.26100.9711, SHA-256 633171F0...D6AD369. */
+    { 0xD2E40B4AUL, 0x000DC000UL,
+      0x0AA8, 0x0AB0, 0x0B58, 0x0B68, 0x0980,
+      0x0000, 0x0030, 0x0068, 0x0158, 0x0200, 0x0208,
+      0x3780, 0x0AC8, 0x0008, 0x0018, 0x0020, 0x0030, 0x00B0 },
+    /* 10.0.26100.9974, SHA-256 5FC4ED19...418C99B. */
+    { 0x171EFB58UL, 0x000DD000UL,
+      0x0AA8, 0x0AB0, 0x0B58, 0x0B68, 0x0980,
+      0x0000, 0x0030, 0x0068, 0x0158, 0x0200, 0x0208,
+      0x3780, 0x0AC8, 0x0008, 0x0018, 0x0020, 0x0030, 0x00B0 },
+};
 
 #define H3_VIDVP_MAX      8
 #define H3_VIDVP_MSGBYTES 0x40
@@ -1252,7 +1269,6 @@ typedef struct _H3_VIDVP_OUT {
  * not mix with the ntddk.h this driver already uses.  KAPC_STATE is 48 bytes on
  * x64; the opaque 64 is slack, and ULONG64[] to force 8-byte alignment.
  * ------------------------------------------------------------------------- */
-#define H3_VID_P_OWNERPROC   0x3780   /* PEPROCESS; the gate's own field */
 #define H3_VID_REGISTER      0x221148 /* in 16B {u8 Vec; u8 pad[3]; u32 Param; u64 Ctx}, out 8 */
 #define H3_VID_UNREGISTER    0x2211E8 /* in 8B {u64 Handle}, out 0                             */
 #define H3_VIDREG_POISON     0xAAAAAAAAAAAAAAAAULL
@@ -1475,12 +1491,6 @@ typedef struct _H3_VTLENABLE_OUT {
 #define H3_VID_READ_PAGES    0x22113F /* METHOD_NEITHER: in 0x40, out 8 */
 #define H3_VID_PAGE_BYTES    0x1000
 
-#define H3_VID_P_MBTABLE     0x0AC8   /* {PVOID *Entry; ULONG Count;}            */
-#define H3_VID_MB_PARTITION  0x0008   /* back-pointer to the partition            */
-#define H3_VID_MB_HANDLE     0x0018   /* the table index handed to user mode      */
-#define H3_VID_MB_STATE      0x0020   /* LONG; the read refuses a nonzero state   */
-#define H3_VID_MB_PAGES      0x0030   /* page count; the read's own bound         */
-#define H3_VID_MB_USERCTX    0x00B0   /* translate's second field                 */
 #define H3_VID_MB_RECORD     0x00B8
 #define H3_VID_MBTABLE_MAX   0x1000   /* a sanity bound on the walk, not VID's    */
 
@@ -1694,14 +1704,17 @@ static BOOLEAN H3SafeRead(const void *Src, void *Dst, SIZE_T Bytes)
     }
 }
 
-static NTSTATUS H3CheckVidBuild(ULONG *Stamp, ULONG *Size)
+static NTSTATUS H3CheckVidBuild(ULONG *Stamp, ULONG *Size,
+                                const H3_VID_LAYOUT **Layout)
 {
     PUCHAR b = (PUCHAR)g_VidBase;
     PIMAGE_DOS_HEADER dos;
     PIMAGE_NT_HEADERS64 nt;
+    ULONG i;
 
     *Stamp = 0;
     *Size = 0;
+    *Layout = NULL;
     if (!g_VidBase || g_VidSize < sizeof(IMAGE_DOS_HEADER)) return STATUS_NOT_FOUND;
     dos = (PIMAGE_DOS_HEADER)b;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return STATUS_INVALID_IMAGE_FORMAT;
@@ -1713,11 +1726,15 @@ static NTSTATUS H3CheckVidBuild(ULONG *Stamp, ULONG *Size)
 
     *Stamp = nt->FileHeader.TimeDateStamp;
     *Size  = nt->OptionalHeader.SizeOfImage;
-    if (*Stamp != H3_VID_TIMESTAMP || *Size != H3_VID_SIZEOFIMAGE) {
-        /* Not the build the offsets came from. Say so; do not guess. */
-        return STATUS_REVISION_MISMATCH;
+    for (i = 0; i < sizeof(g_H3VidLayouts) / sizeof(g_H3VidLayouts[0]); i++) {
+        if (*Stamp == g_H3VidLayouts[i].TimeDateStamp &&
+            *Size == g_H3VidLayouts[i].SizeOfImage) {
+            *Layout = &g_H3VidLayouts[i];
+            return STATUS_SUCCESS;
+        }
     }
-    return STATUS_SUCCESS;
+    /* Not a build the offsets came from. Say so; do not guess. */
+    return STATUS_REVISION_MISMATCH;
 }
 
 static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
@@ -1727,6 +1744,7 @@ static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
     PUCHAR p;
     PUCHAR vparray = NULL;
     PUCHAR vectbl = NULL;
+    const H3_VID_LAYOUT *layout;
     NTSTATUS st;
     ULONG i;
 
@@ -1734,7 +1752,8 @@ static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
     Out->Version = 1;
     Out->VidBase = (ULONG64)(ULONG_PTR)g_VidBase;
 
-    Out->Status = (ULONG)H3CheckVidBuild(&Out->VidTimeDateStamp, &Out->VidSizeOfImage);
+    Out->Status = (ULONG)H3CheckVidBuild(&Out->VidTimeDateStamp, &Out->VidSizeOfImage,
+                                         &layout);
     if (Out->Status != STATUS_SUCCESS) return;
 
     /* The pointer comes from Hyper-V's own table, under its own lock. */
@@ -1777,10 +1796,10 @@ static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
 
     p = (PUCHAR)context;
 
-    if (!H3SafeRead(p + H3_VID_P_VPCOUNT, &Out->VpCount, sizeof(ULONG)) ||
-        !H3SafeRead(p + H3_VID_P_VPARRAY, &vparray, sizeof(PVOID)) ||
-        !H3SafeRead(p + H3_VID_P_VECTORTABLE, &vectbl, sizeof(PVOID)) ||
-        !H3SafeRead(p + H3_VID_P_CLIENTS, &Out->ClientArray, sizeof(PVOID))) {
+    if (!H3SafeRead(p + layout->PartitionVpCount, &Out->VpCount, sizeof(ULONG)) ||
+        !H3SafeRead(p + layout->PartitionVpArray, &vparray, sizeof(PVOID)) ||
+        !H3SafeRead(p + layout->PartitionVectorTable, &vectbl, sizeof(PVOID)) ||
+        !H3SafeRead(p + layout->PartitionClients, &Out->ClientArray, sizeof(PVOID))) {
         Out->Status = (ULONG)STATUS_PARTIAL_COPY;
         return;
     }
@@ -1800,13 +1819,13 @@ static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
 
     for (i = 0; i < Out->VpCount && Out->Returned < H3_VIDVP_MAX; i++) {
         H3_VIDVP_ENTRY *e = &Out->Vp[Out->Returned++];
-        PUCHAR v = vparray + (SIZE_T)i * H3_VID_VP_STRIDE;
+        PUCHAR v = vparray + (SIZE_T)i * layout->VpStride;
         PVOID back = NULL;
         UCHAR vector = 0;
 
         e->Vp = (ULONG64)(ULONG_PTR)v;
 
-        if (!H3SafeRead(v + H3_VID_V_PARTITION, &back, sizeof(PVOID))) {
+        if (!H3SafeRead(v + layout->VpPartition, &back, sizeof(PVOID))) {
             e->ReadFailed = 1;
             continue;
         }
@@ -1814,28 +1833,28 @@ static void H3VidVp(const H3_VIDVP_IN *In, H3_VIDVP_OUT *Out)
         e->Valid = (back == context) ? 1 : 0;
         if (!e->Valid) continue;   /* the walk is wrong here; believe nothing */
 
-        if (!H3SafeRead(v + H3_VID_V_MESSAGE, e->Message, H3_VIDVP_MSGBYTES)) {
+        if (!H3SafeRead(v + layout->VpMessage, e->Message, H3_VIDVP_MSGBYTES)) {
             e->ReadFailed = 2;
             continue;
         }
         e->MessageType = *(ULONG *)&e->Message[0];
         e->PayloadSize = e->Message[4];
 
-        if (!H3SafeRead(v + H3_VID_V_VECTOR, &vector, sizeof(UCHAR))) {
+        if (!H3SafeRead(v + layout->VpVector, &vector, sizeof(UCHAR))) {
             e->ReadFailed = 3;
             continue;
         }
         e->Vector = vector;
 
-        if (!H3SafeRead(v + H3_VID_V_HANDLER, &e->Handler, sizeof(ULONG64))) {
+        if (!H3SafeRead(v + layout->VpHandler, &e->Handler, sizeof(ULONG64))) {
             e->ReadFailed = 4;
             continue;
         }
-        if (!H3SafeRead(v + H3_VID_V_REASON, &e->Reason, sizeof(ULONG))) {
+        if (!H3SafeRead(v + layout->VpReason, &e->Reason, sizeof(ULONG))) {
             e->ReadFailed = 5;
             continue;
         }
-        if (!H3SafeRead(v + H3_VID_V_STAMP, &e->Stamp, sizeof(ULONG64))) {
+        if (!H3SafeRead(v + layout->VpStamp, &e->Stamp, sizeof(ULONG64))) {
             e->ReadFailed = 6;
             continue;
         }
@@ -1868,6 +1887,7 @@ static void H3VidReg(const H3_VIDREG_IN *In, H3_VIDREG_OUT *Out)
     PFILE_OBJECT fileObj = NULL;
     IO_STATUS_BLOCK iosb;
     NTSTATUS st;
+    const H3_VID_LAYOUT *layout;
     ULONG64 got = H3_VIDREG_POISON;
     struct { UCHAR Vector; UCHAR Pad[3]; ULONG Parameter; ULONG64 Context; } reg;
 
@@ -1876,7 +1896,8 @@ static void H3VidReg(const H3_VIDREG_IN *In, H3_VIDREG_OUT *Out)
     Out->RegisterStatus = H3_VIDREG_NOTRUN;
     Out->HandleOut = got;
 
-    Out->BuildStatus = (ULONG)H3CheckVidBuild(&Out->VidTimeDateStamp, &Out->VidSizeOfImage);
+    Out->BuildStatus = (ULONG)H3CheckVidBuild(&Out->VidTimeDateStamp,
+                                              &Out->VidSizeOfImage, &layout);
     if (Out->BuildStatus != STATUS_SUCCESS) return;
     if (In->Vector > 0xFF) return;
 
@@ -1902,7 +1923,8 @@ static void H3VidReg(const H3_VIDREG_IN *In, H3_VIDREG_OUT *Out)
                                              (PVOID *)&fileObj, NULL))) {
         ULONG_PTR part = (ULONG_PTR)fileObj->FsContext & ~(ULONG_PTR)3;
         ULONG64 owner = 0;
-        if (part && H3SafeRead((PUCHAR)part + H3_VID_P_OWNERPROC, &owner, sizeof(owner))) {
+        if (part && H3SafeRead((PUCHAR)part + layout->PartitionOwnerProcess,
+                               &owner, sizeof(owner))) {
             Out->OwnerField = owner;
             Out->OwnerRead = 1;
             Out->OwnerMatched = (owner == Out->AttachedProcess) ? 1 : 0;
@@ -1964,11 +1986,12 @@ static void H3VidSlot(const H3_VIDSLOT_IN *In, H3_VIDSLOT_OUT *Out)
     ULONG vp;
     ULONG64 slotVa = 0;
     ULONG stampIgnored, sizeIgnored;
+    const H3_VID_LAYOUT *layout;
 
     RtlZeroMemory(Out, sizeof(*Out));
     Out->MapStatus = 0xFFFFFFFFUL;
 
-    Out->BuildStatus = (ULONG)H3CheckVidBuild(&stampIgnored, &sizeIgnored);
+    Out->BuildStatus = (ULONG)H3CheckVidBuild(&stampIgnored, &sizeIgnored, &layout);
     if (Out->BuildStatus != STATUS_SUCCESS) return;
     if (In->VpIndex >= H3_VID_SANE_VPS) return;
 
@@ -1987,7 +2010,8 @@ static void H3VidSlot(const H3_VIDSLOT_IN *In, H3_VIDSLOT_OUT *Out)
                                              (PVOID *)&fileObj, NULL))) {
         ULONG_PTR part = (ULONG_PTR)fileObj->FsContext & ~(ULONG_PTR)3;
         ULONG64 owner = 0;
-        if (part && H3SafeRead((PUCHAR)part + H3_VID_P_OWNERPROC, &owner, sizeof(owner))) {
+        if (part && H3SafeRead((PUCHAR)part + layout->PartitionOwnerProcess,
+                               &owner, sizeof(owner))) {
             Out->OwnerField = owner;
             Out->OwnerMatched = (owner == Out->AttachedProcess) ? 1 : 0;
         }
@@ -2034,6 +2058,7 @@ static void H3VidLoop(const H3_VIDLOOP_IN *In, H3_VIDLOOP_OUT *Out)
     UCHAR hdr[H3_VIDLOOP_CAPTURE];
     PVOID userIn = NULL;          /* 0x221107 is METHOD_NEITHER: its input must be USER memory */
     SIZE_T userInSize = 0x1000;
+    const H3_VID_LAYOUT *layout;
 
     RtlZeroMemory(Out, sizeof(*Out));
     Out->MapStatus = 0xFFFFFFFFUL;
@@ -2041,7 +2066,7 @@ static void H3VidLoop(const H3_VIDLOOP_IN *In, H3_VIDLOOP_OUT *Out)
     Out->UnregisterStatus = 0xFFFFFFFFUL;
     Out->LastCompleteStatus = 0xFFFFFFFFUL;
 
-    Out->BuildStatus = (ULONG)H3CheckVidBuild(&stampIgnored, &sizeIgnored);
+    Out->BuildStatus = (ULONG)H3CheckVidBuild(&stampIgnored, &sizeIgnored, &layout);
     if (Out->BuildStatus != STATUS_SUCCESS) return;
     if (In->VpIndex >= H3_VID_SANE_VPS || In->Vector > 0xFF) return;
 
@@ -2065,7 +2090,8 @@ static void H3VidLoop(const H3_VIDLOOP_IN *In, H3_VIDLOOP_OUT *Out)
                                              (PVOID *)&fileObj, NULL))) {
         ULONG_PTR part = (ULONG_PTR)fileObj->FsContext & ~(ULONG_PTR)3;
         ULONG64 owner = 0;
-        if (part && H3SafeRead((PUCHAR)part + H3_VID_P_OWNERPROC, &owner, sizeof(owner))) {
+        if (part && H3SafeRead((PUCHAR)part + layout->PartitionOwnerProcess,
+                               &owner, sizeof(owner))) {
             Out->OwnerMatched = (owner == (ULONG64)(ULONG_PTR)proc) ? 1 : 0;
         }
         ObDereferenceObject(fileObj);
@@ -2181,8 +2207,8 @@ detach:
  * H3VidOwnerRelease undoes exactly what was taken.
  */
 static BOOLEAN H3VidOwnerAttach(ULONG OwnerPid, ULONG64 PartitionHandle, H3_VIDIDENT *Id,
-                                H3_APC_STATE *Apc, PVOID *Proc, PFILE_OBJECT *FileObj,
-                                ULONG_PTR *Partition)
+                                const H3_VID_LAYOUT **Layout, H3_APC_STATE *Apc,
+                                PVOID *Proc, PFILE_OBJECT *FileObj, ULONG_PTR *Partition)
 {
     NTSTATUS st;
     ULONG_PTR part;
@@ -2193,7 +2219,8 @@ static BOOLEAN H3VidOwnerAttach(ULONG OwnerPid, ULONG64 PartitionHandle, H3_VIDI
     *Partition = 0;
     Id->LookupStatus = 0xFFFFFFFFUL;
     Id->HandleStatus = 0xFFFFFFFFUL;
-    Id->BuildStatus = (ULONG)H3CheckVidBuild(&Id->VidTimeDateStamp, &Id->VidSizeOfImage);
+    Id->BuildStatus = (ULONG)H3CheckVidBuild(&Id->VidTimeDateStamp,
+                                             &Id->VidSizeOfImage, Layout);
     if (Id->BuildStatus != STATUS_SUCCESS) return FALSE;
     if (OwnerPid == 0 || PartitionHandle == 0) {
         Id->LookupStatus = (ULONG)STATUS_INVALID_PARAMETER;
@@ -2228,7 +2255,8 @@ static BOOLEAN H3VidOwnerAttach(ULONG OwnerPid, ULONG64 PartitionHandle, H3_VIDI
         return FALSE;
     }
     part = (ULONG_PTR)(*FileObj)->FsContext & ~(ULONG_PTR)3;
-    if (!part || !H3SafeRead((PUCHAR)part + H3_VID_P_OWNERPROC, &owner, sizeof(owner))) {
+    if (!part || !H3SafeRead((PUCHAR)part + (*Layout)->PartitionOwnerProcess,
+                             &owner, sizeof(owner))) {
         return FALSE;
     }
     Id->OwnerField = owner;
@@ -2317,13 +2345,14 @@ static void H3VidTranslate(const H3_VIDTRANSLATE_IN *In, H3_VIDTRANSLATE_OUT *Ou
     PVOID user = NULL;
     SIZE_T userSize = PAGE_SIZE;
     NTSTATUS st;
+    const H3_VID_LAYOUT *layout;
 
     RtlZeroMemory(Out, sizeof(*Out));
     Out->Version = H3_VIDMEM_PROBE_VERSION;
     Out->UserBufferStatus = 0xFFFFFFFFUL;
     Out->TranslateStatus = 0xFFFFFFFFUL;
     Out->Gpn = In->Gpa >> 12;
-    if (!H3VidOwnerAttach(In->OwnerPid, In->PartitionHandle, &Out->Id, &apc,
+    if (!H3VidOwnerAttach(In->OwnerPid, In->PartitionHandle, &Out->Id, &layout, &apc,
                           &proc, &fileObj, &part)) {
         goto release_translate;
     }
@@ -2359,7 +2388,8 @@ release_translate:
  * The read IOCTL looks the handle up again under the lock, and the caller
  * translates again afterwards to show the block did not change underneath.
  */
-static NTSTATUS H3VidFindMemoryBlock(ULONG_PTR Partition, ULONG64 UserContext,
+static NTSTATUS H3VidFindMemoryBlock(ULONG_PTR Partition, const H3_VID_LAYOUT *Layout,
+                                     ULONG64 UserContext,
                                      ULONG64 *Handle, ULONG64 *Pages,
                                      ULONG *Count, ULONG *Matches)
 {
@@ -2372,8 +2402,9 @@ static NTSTATUS H3VidFindMemoryBlock(ULONG_PTR Partition, ULONG64 UserContext,
     *Count = 0;
     *Matches = 0;
     if (!UserContext) return STATUS_INVALID_PARAMETER;
-    if (!H3SafeRead((PUCHAR)Partition + H3_VID_P_MBTABLE, &table, sizeof(table)) ||
-        !H3SafeRead((PUCHAR)Partition + H3_VID_P_MBTABLE + sizeof(PVOID), &count,
+    if (!H3SafeRead((PUCHAR)Partition + Layout->PartitionMemoryBlockTable,
+                    &table, sizeof(table)) ||
+        !H3SafeRead((PUCHAR)Partition + Layout->PartitionMemoryBlockTable + sizeof(PVOID), &count,
                     sizeof(count))) {
         return STATUS_PARTIAL_COPY;
     }
@@ -2389,12 +2420,12 @@ static NTSTATUS H3VidFindMemoryBlock(ULONG_PTR Partition, ULONG64 UserContext,
         }
         if ((LONG_PTR)mb >= 0) continue;           /* a free slot */
         if (!H3SafeRead((PVOID)mb, rec, sizeof(rec))) continue;
-        if (*(ULONG_PTR *)(rec + H3_VID_MB_PARTITION) != Partition) continue;
-        if (*(ULONG64 *)(rec + H3_VID_MB_HANDLE) != i) continue;
-        if (*(ULONG64 *)(rec + H3_VID_MB_USERCTX) != UserContext) continue;
+        if (*(ULONG_PTR *)(rec + Layout->MemoryBlockPartition) != Partition) continue;
+        if (*(ULONG64 *)(rec + Layout->MemoryBlockHandle) != i) continue;
+        if (*(ULONG64 *)(rec + Layout->MemoryBlockUserContext) != UserContext) continue;
         (*Matches)++;
         *Handle = i;
-        *Pages = *(ULONG64 *)(rec + H3_VID_MB_PAGES);
+        *Pages = *(ULONG64 *)(rec + Layout->MemoryBlockPages);
     }
     if (*Matches == 0) return STATUS_NOT_FOUND;
     if (*Matches != 1) return STATUS_OBJECT_NAME_COLLISION;
@@ -2429,6 +2460,7 @@ static void H3VidReadProbe(const H3_VIDREADPROBE_IN *In, H3_VIDREADPROBE_OUT *Ou
     ULONG64 completion = H3_VIDREG_POISON;
     ULONG64 recheckInformation = 0;
     NTSTATUS st;
+    const H3_VID_LAYOUT *layout;
 
     RtlZeroMemory(Out, sizeof(*Out));
     Out->Version = H3_VIDMEM_PROBE_VERSION;
@@ -2444,7 +2476,7 @@ static void H3VidReadProbe(const H3_VIDREADPROBE_IN *In, H3_VIDREADPROBE_OUT *Ou
         Out->Result = H3_MEM_ERROR;
         return;
     }
-    if (!H3VidOwnerAttach(In->OwnerPid, In->PartitionHandle, &Out->Id, &apc,
+    if (!H3VidOwnerAttach(In->OwnerPid, In->PartitionHandle, &Out->Id, &layout, &apc,
                           &proc, &fileObj, &part)) {
         goto release_read_probe;
     }
@@ -2468,7 +2500,7 @@ static void H3VidReadProbe(const H3_VIDREADPROBE_IN *In, H3_VIDREADPROBE_OUT *Ou
         goto free_read_probe;
     }
 
-    st = H3VidFindMemoryBlock(part, Out->TranslateField[1], &Out->MemoryBlockHandle,
+    st = H3VidFindMemoryBlock(part, layout, Out->TranslateField[1], &Out->MemoryBlockHandle,
                               &Out->MemoryBlockPages, &Out->TableCount, &Out->TableMatches);
     Out->ScanStatus = (ULONG)st;
     if (!NT_SUCCESS(st)) goto free_read_probe;
@@ -2607,6 +2639,7 @@ static void H3MemPage(const H3_MEM_REQUEST *Req, const UCHAR *Patch, H3_MEM_ANSW
     ULONG count = 0, matches = 0;
     ULONG offset = (ULONG)(Req->Gpa & (H3_VID_PAGE_BYTES - 1));
     NTSTATUS st;
+    const H3_VID_LAYOUT *layout;
 
     RtlZeroMemory(Ans, sizeof(*Ans));
     RtlZeroMemory(&id, sizeof(id));
@@ -2618,8 +2651,8 @@ static void H3MemPage(const H3_MEM_REQUEST *Req, const UCHAR *Patch, H3_MEM_ANSW
         return;
     }
 
-    if (!H3VidOwnerAttach(Req->OwnerPid, Req->PartitionHandle, &id, &apc, &proc, &fileObj,
-                          &part)) {
+    if (!H3VidOwnerAttach(Req->OwnerPid, Req->PartitionHandle, &id, &layout, &apc, &proc,
+                          &fileObj, &part)) {
         if (id.BuildStatus != STATUS_SUCCESS) {
             H3MemAnswer(Ans, H3_MEM_IDENTITY, H3_MEM_STAGE_BUILD, (NTSTATUS)id.BuildStatus);
         } else if (id.LookupStatus != STATUS_SUCCESS) {
@@ -2671,7 +2704,7 @@ static void H3MemPage(const H3_MEM_REQUEST *Req, const UCHAR *Patch, H3_MEM_ANSW
         goto free_mem;
     }
 
-    st = H3VidFindMemoryBlock(part, fields[1], &handle, &pages, &count, &matches);
+    st = H3VidFindMemoryBlock(part, layout, fields[1], &handle, &pages, &count, &matches);
     if (NT_SUCCESS(st) && fields[2] >= pages) st = STATUS_INVALID_DEVICE_STATE;
     if (!NT_SUCCESS(st)) {
         H3MemAnswer(Ans, H3_MEM_ERROR, H3_MEM_STAGE_BLOCK, st);
