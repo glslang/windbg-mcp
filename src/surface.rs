@@ -843,8 +843,21 @@ pub(crate) fn render(report: &crate::structured::DriverSurface) -> String {
     // the light of, and a qualification printed after the thing it qualifies is one a reader reaches
     // having already drawn the conclusion.
     if let Some(framework) = &report.framework {
-        let _ = writeln!(out, "  Framework       {}", framework.framework);
-        let _ = writeln!(out, "  [!] {}", framework.note);
+        let _ = writeln!(out, "  Framework       {}", framework.recognition.framework);
+        if let Some(runtime) = &framework.runtime {
+            let _ = writeln!(
+                out,
+                "  Runtime         {} {} (machine {:#06x}, timestamp {:#010x}, size {:#x}, \
+                 checksum {:#010x})",
+                crate::structured::renderable(&runtime.image),
+                runtime.version,
+                runtime.machine,
+                runtime.identity.timestamp,
+                runtime.identity.size,
+                runtime.checksum,
+            );
+        }
+        let _ = writeln!(out, "  [!] {}", framework.recognition.note);
     }
 
     // ---- dispatch --------------------------------------------------------
@@ -977,6 +990,49 @@ pub(crate) fn render(report: &crate::structured::DriverSurface) -> String {
         };
     }
 
+    // ---- framework-held callback registrations --------------------------
+    if let Some(callbacks) = report
+        .framework
+        .as_ref()
+        .and_then(|framework| framework.callbacks.as_ref())
+    {
+        let _ = writeln!(
+            out,
+            "\nFramework callbacks ({}){}",
+            callbacks.callback_count,
+            section_marker(callbacks.status)
+        );
+        let _ = writeln!(out, "  [!] {}", callbacks.note);
+        for device in &callbacks.devices {
+            let _ = writeln!(
+                out,
+                "  Device {}{}",
+                device.device,
+                device
+                    .framework_device
+                    .as_deref()
+                    .map(|address| format!("  FxDevice {address}"))
+                    .unwrap_or_default()
+            );
+            render_framework_callbacks(&mut out, "    ", &device.callbacks);
+            for file in &device.file_objects {
+                let _ = writeln!(out, "    File-object config {}", file.address);
+                render_framework_callbacks(&mut out, "      ", &file.callbacks);
+            }
+            for queue in &device.queues {
+                let _ = writeln!(
+                    out,
+                    "    Queue {}  dispatch {}",
+                    queue.address, queue.dispatch
+                );
+                render_framework_callbacks(&mut out, "      ", &queue.callbacks);
+            }
+            for issue in &device.issues {
+                let _ = writeln!(out, "    [!] {issue}");
+            }
+        }
+    }
+
     // ---- the control codes -----------------------------------------------
     let _ = writeln!(out, "\nIOCTL map{}", section_marker(report.ioctl.status));
     if let Some(note) = &report.ioctl.note {
@@ -995,6 +1051,41 @@ pub(crate) fn render(report: &crate::structured::DriverSurface) -> String {
         indented(&mut out, "  ", &crate::hazards::render(scan));
     }
     out
+}
+
+fn render_framework_callbacks(
+    out: &mut String,
+    indent: &str,
+    callbacks: &[crate::structured::FrameworkCallback],
+) {
+    use std::fmt::Write as _;
+    for callback in callbacks {
+        let _ = writeln!(
+            out,
+            "{indent}{}  {}",
+            framework_callback_role(callback.role),
+            location(&callback.location)
+        );
+    }
+}
+
+fn framework_callback_role(role: crate::structured::FrameworkCallbackRole) -> &'static str {
+    use crate::structured::FrameworkCallbackRole as Role;
+    match role {
+        Role::IoInCallerContext => "io_in_caller_context",
+        Role::FileCreate => "file_create",
+        Role::CxFileCreate => "cx_file_create",
+        Role::FileCleanup => "file_cleanup",
+        Role::FileClose => "file_close",
+        Role::IoDefault => "io_default",
+        Role::IoStop => "io_stop",
+        Role::IoResume => "io_resume",
+        Role::IoRead => "io_read",
+        Role::IoWrite => "io_write",
+        Role::IoDeviceControl => "io_device_control",
+        Role::IoInternalDeviceControl => "io_internal_device_control",
+        Role::IoCanceledOnQueue => "io_canceled_on_queue",
+    }
 }
 
 /// An address with its coordinate, where there is one.
@@ -1584,7 +1675,8 @@ mod tests {
         report.framework = compose_framework(
             Some((crate::framework::Framework::Kmdf, "Wdf01000".to_string())),
             None,
-        );
+        )
+        .map(Into::into);
         let text = render(&report);
         let framework = text
             .find("Framework")

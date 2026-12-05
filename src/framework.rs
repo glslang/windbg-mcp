@@ -9,15 +9,17 @@
 //! `reachable_from_dispatch` -- inherit the expectation from whoever read the table. (The other
 //! driver tools do not come near it: `device_security` and `device_object` read a device,
 //! `driver_hazards` an image, `decode_ioctl` one code.) For a WDM driver the entries are the
-//! driver's. For a KMDF driver they name the *framework*, and nothing in the answer said so -- so
-//! `driver_surface` reported a driver dispatching nothing of its own, `ioctl_map` started from code
-//! that is not the driver's and found no control codes, and both readings were true about the table
-//! and about nothing a caller had asked.
+//! driver's. For an ordinary KMDF client they name the *framework* (a client opting out of dispatch
+//! override keeps its own table), and nothing in the answer said so -- so `driver_surface` reported
+//! a driver dispatching nothing of its own, `ioctl_map` started from code that is not the driver's
+//! and found no control codes, and both readings were true about the table and about nothing a
+//! caller had asked.
 //!
-//! This answers the one question that turns those into true answers: **is this a framework
-//! driver**. It is deliberately not the question *where are its real callbacks*, which is
-//! structure-walking against the framework's own types and a version of it
-//! (`FOLLOWUPS.md` item 108 step 2).
+//! This answers that recognition question first, then -- only for an exact `Wdf01000.sys` identity
+//! whose internal layout was measured -- reads the registered callback candidates held in each
+//! device's file-object and queue state. Those registrations are evidence, not a route table: a
+//! class extension may own a callback, a manual queue may be consumed from unregistered code, and
+//! nothing here claims which routine a particular request will reach.
 //!
 //! # The two tells, and why both
 //!
@@ -68,8 +70,8 @@
 //! `WdfDeviceInitAssignWdmIrpPreprocessCallback`, and
 //! `WdfDeviceConfigureWdmIrpDispatchCallback`. What any of them *does* with a request -- complete it,
 //! pend it, hand it to a queue through `WdfDeviceWdmDispatchPreprocessedIrp` or
-//! `WdfDeviceWdmDispatchIrpToIoQueue`, or something else -- is the driver's choice and is step 2's
-//! question (`FOLLOWUPS.md` item 108), not a claim this file makes.
+//! `WdfDeviceWdmDispatchIrpToIoQueue`, or something else -- is the driver's choice, not a claim the
+//! registered-candidate decoder added when `FOLLOWUPS.md` item 108 closed.
 //!
 //! **And the answer is not even necessarily in a callback.** `_WDF_IO_QUEUE_DISPATCH_TYPE` on this
 //! build is `Invalid`, `Sequential`, `Parallel`, `Manual`, `Max`: a driver whose queue is **manual**
@@ -89,7 +91,8 @@
 //! me characterising a framework this crate does not own, from partial evidence, in prose no code here
 //! depends on. So the characterisation is gone: what stays is what was *measured on this build* -- the
 //! queue slots, the dispatch types, the registration names, the call path -- as names to look for, and
-//! the taxonomy belongs to WDF's own documentation.
+//! the taxonomy belongs to WDF's own documentation. The decoder below consequently reports the slots
+//! it actually reads and no route taxonomy on top of them.
 //! Naming one slot as *the* place was the overclaim the rest of this file's history is about, in the
 //! one sentence that looked like architecture rather than evidence -- and it is the one that would
 //! send a reader to the wrong callback.
@@ -97,22 +100,23 @@
 //! # Engine-free
 //!
 //! Like [`crate::surface`], [`crate::device`] and [`crate::hazards`], nothing here takes a
-//! `DebugEngine`: one entry point takes an import table, the other a module name, and the worker
-//! supplies both from what it has already read.
+//! `DebugEngine`: recognition takes an import table or module name, and callback recovery takes a
+//! primitive image identity, device addresses, a memory-read closure and a stop poll. The worker
+//! supplies those from its engine thread.
 
 use dbgscope::pe;
 
 /// A driver framework this build recognises.
 ///
-/// One variant, and the enum is still an enum: UMDF is a different image in a different mode
-/// (`WUDFx02000.dll`, user mode) and is **out of scope** rather than covered -- see
-/// [`Framework::note`], which says so in the answer rather than leaving a caller to assume a
-/// recognised `None` ruled it out.
+/// KMDF and UMDF are different target families. Recognising the UMDF runtime labels code in that
+/// user-mode framework; it does not license the KMDF per-device layout decoder below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Framework {
-    /// Kernel-Mode Driver Framework: the client driver binds to `Wdf01000.sys`, which owns the
-    /// dispatch table and calls the driver's own code as callbacks.
+    /// Kernel-Mode Driver Framework: the client binds to `Wdf01000.sys`, which can own the
+    /// dispatch table and call the driver's own code as callbacks.
     Kmdf,
+    /// User-Mode Driver Framework 2: `WUDFx02000.dll` in a driver-host process.
+    Umdf,
 }
 
 /// The import that says a driver bound to KMDF: **this name, from this library, and both.**
@@ -157,12 +161,14 @@ const KMDF_BIND_CLASS: &str = "WdfVersionBindClass";
 /// framework that owns this driver's dispatch" would be false. Merging the lists would make one of
 /// the two questions wrong, so they cross-reference instead.
 const KMDF_IMAGE: &str = "Wdf01000";
+const UMDF_IMAGE: &str = "WUDFx02000";
 
 impl Framework {
     /// The `snake_case` a structured result carries.
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Kmdf => "kmdf",
+            Self::Umdf => "umdf",
         }
     }
 
@@ -188,7 +194,12 @@ impl Framework {
     /// case and for `driver_hazards`' is the same list. [`Table::NotEstablished`] is the state that
     /// had nowhere to go.
     fn note(self, table: Table) -> String {
-        let Self::Kmdf = self;
+        if matches!(self, Self::Umdf) {
+            return "this routine is in `WUDFx02000.dll`, the user-mode driver framework. It is a \
+                    distinct target family from KMDF; recognising it does not apply the \
+                    `Wdf01000.sys` per-device callback layout."
+                .to_string();
+        }
         // **The base says only what *binding* establishes, which is that this driver is a client of a
         // framework that can take a dispatch table over -- never that it took this one.** Every
         // consequence of that having happened is in the clause below, because reading the table is
@@ -226,8 +237,8 @@ impl Framework {
             }
         });
         note.push_str(
-            " UMDF (`WUDFx02000.dll`, user mode) is a different framework and is not recognised at \
-             all.",
+            " UMDF (`WUDFx02000.dll`, user mode) is a different recognised framework family and \
+             is never read with this KMDF layout.",
         );
         note
     }
@@ -250,6 +261,10 @@ impl Framework {
                 "the KMDF framework image `Wdf01000.sys` this driver dispatches its whole table \
                  through -- the `framework` field says what that means for this answer"
             }
+            Self::Umdf => {
+                "the UMDF runtime `WUDFx02000.dll` -- a user-mode framework image, not a KMDF \
+                 dispatch table"
+            }
         }
     }
 
@@ -270,6 +285,10 @@ impl Framework {
                 "the KMDF framework image `Wdf01000.sys` -- this entry dispatches into it, while \
                  this driver's table as a whole was not read as the framework's, so nothing here \
                  says that it is"
+            }
+            Self::Umdf => {
+                "the UMDF runtime `WUDFx02000.dll` -- user-mode framework code rather than a \
+                 KMDF entry in this driver's table"
             }
         }
     }
@@ -366,13 +385,20 @@ pub(crate) fn client_report(
 /// *address*, nothing here has read a driver object, and the sentence is not a clause of the
 /// others. A `debug_assert` kept them apart for one round; two functions make it unexpressible.
 pub(crate) fn code_report(framework: Framework) -> crate::structured::DriverFramework {
-    let Framework::Kmdf = framework;
+    let note = match framework {
+        Framework::Kmdf => {
+            "this routine is in `Wdf01000.sys`, the KMDF framework, rather than in a driver that \
+             binds to it -- so this answers about code every KMDF driver on the target shares, and \
+             about none of them in particular. Where a client driver's own control-code comparison \
+             is, this build cannot say."
+        }
+        Framework::Umdf => {
+            "this routine is in `WUDFx02000.dll`, the UMDF runtime, rather than in one user-mode \
+             driver. UMDF is a distinct framework family and no KMDF per-device layout is applied."
+        }
+    };
     crate::structured::DriverFramework {
-        note: "this routine is in `Wdf01000.sys`, the KMDF framework, rather than in a driver that \
-               binds to it -- so this answers about code every KMDF driver on the target shares, and \
-               about none of them in particular. Where a client driver's own control-code comparison \
-               is, this build cannot say."
-            .to_string(),
+        note: note.to_string(),
         framework: framework.name().to_string(),
         tells: vec![crate::structured::FrameworkTell::FrameworkImage],
         dispatch_image: None,
@@ -382,8 +408,7 @@ pub(crate) fn code_report(framework: Framework) -> crate::structured::DriverFram
 /// Whether a module **is** a framework's own image, by the name the inventory gave it.
 ///
 /// Compared case-insensitively against the base name, with any extension taken off, because the
-/// two spellings in play are the inventory's `Wdf01000` and a file name's `Wdf01000.sys` and a
-/// caller holds whichever its own lookup produced.
+/// spellings in play are the inventory name and the corresponding `.sys` or `.dll` file name.
 ///
 /// **The extension is stripped case-insensitively too**, which the first version of this did not:
 /// `strip_suffix` is exact, so `WDF01000.SYS` kept its suffix and failed the comparison that was
@@ -396,19 +421,522 @@ pub(crate) fn image_is(module: &str) -> Option<Framework> {
     // panic here is a session. There is no such name in a real inventory and that is not the
     // standard this applies to one.
     let stem = match stem.len().checked_sub(4).filter(|cut| {
-        stem.get(*cut..)
-            .is_some_and(|tail| tail.eq_ignore_ascii_case(".sys"))
+        stem.get(*cut..).is_some_and(|tail| {
+            tail.eq_ignore_ascii_case(".sys") || tail.eq_ignore_ascii_case(".dll")
+        })
     }) {
         Some(cut) => stem.get(..cut).unwrap_or(stem),
         None => stem,
     };
-    stem.eq_ignore_ascii_case(KMDF_IMAGE)
-        .then_some(Framework::Kmdf)
+    if stem.eq_ignore_ascii_case(KMDF_IMAGE) {
+        Some(Framework::Kmdf)
+    } else if stem.eq_ignore_ascii_case(UMDF_IMAGE) {
+        Some(Framework::Umdf)
+    } else {
+        None
+    }
+}
+
+/// The PE identity used to select a measured KMDF layout.
+///
+/// A file name and an OS build are deliberately absent. `Wdf01000.sys` has its own servicing
+/// version, and `/Brepro` images use the timestamp field as a reproducible-build hash; the whole
+/// tuple is the exact image measured below.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImageBuild {
+    pub(crate) machine: u32,
+    pub(crate) timestamp: u32,
+    pub(crate) size: u32,
+    pub(crate) checksum: u32,
+}
+
+/// A callback method before the worker attributes it to a module+RVA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawCallback {
+    pub(crate) role: crate::structured::FrameworkCallbackRole,
+    pub(crate) address: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawFileObjectCallbacks {
+    pub(crate) address: u64,
+    pub(crate) callbacks: Vec<RawCallback>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawQueueCallbacks {
+    pub(crate) address: u64,
+    pub(crate) dispatch: u32,
+    pub(crate) callbacks: Vec<RawCallback>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawDeviceCallbacks {
+    pub(crate) device: u64,
+    pub(crate) framework_device: Option<u64>,
+    pub(crate) callbacks: Vec<RawCallback>,
+    pub(crate) file_objects: Vec<RawFileObjectCallbacks>,
+    pub(crate) queues: Vec<RawQueueCallbacks>,
+    pub(crate) issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RawCallbackSurvey {
+    pub(crate) version: &'static str,
+    pub(crate) devices: Vec<RawDeviceCallbacks>,
+    pub(crate) cap_hit: bool,
+    pub(crate) stopped: Option<crate::walk::Halt>,
+}
+
+/// An image which did identify as KMDF, but whose internal layout was not measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct UnsupportedLayout(pub(crate) ImageBuild);
+
+impl std::fmt::Display for UnsupportedLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Wdf01000.sys identity machine={:#06x}, timestamp={:#010x}, size={:#x}, \
+             checksum={:#010x} has no measured callback layout",
+            self.0.machine, self.0.timestamp, self.0.size, self.0.checksum
+        )
+    }
+}
+
+/// The one callback layout accepted by this build.
+///
+/// Measured live on 2026-12-05 against ARM64 `Wdf01000.sys 1.35.26100.3323`: PE timestamp
+/// `0x13a4411b`, size `0xd7000`, checksum `0x000dd168`, PDB
+/// `BE2182AEE4BF10214FB829CC4DA0FBDF1`. The capture in
+/// `tools/capture_wdf_callbacks.ps1` established the WDM-device mapping, both package list heads,
+/// the queue node offset and every method slot below. `vdrvroot.sys` supplied an in-client
+/// `io_device_control` control and USBXHCI supplied a class-extension-owned one.
+#[derive(Debug, Clone, Copy)]
+struct KmdfLayout {
+    version: &'static str,
+    device_extension: u32,
+    extension_backpointer: u32,
+    fx_device_size: usize,
+    fx_device_object: u32,
+    fx_device_pkg_io: u32,
+    fx_device_pkg_general: u32,
+    pkg_io_size: usize,
+    pkg_io_queue_head: u32,
+    pkg_io_in_caller_context: u32,
+    pkg_general_size: usize,
+    pkg_general_file_head: u32,
+    file_info_size: usize,
+    queue_size: usize,
+    queue_pkg_io: u32,
+    queue_dispatch: u32,
+    queue_node: u32,
+}
+
+const KMDF_1_35_ARM64: ImageBuild = ImageBuild {
+    machine: 0xaa64,
+    timestamp: 0x13a4_411b,
+    size: 0x0d_7000,
+    checksum: 0x000d_d168,
+};
+
+const KMDF_1_35_LAYOUT: KmdfLayout = KmdfLayout {
+    version: "1.35.26100.3323",
+    device_extension: 0x40,
+    extension_backpointer: 0x30,
+    fx_device_size: 0x300,
+    fx_device_object: 0x90,
+    fx_device_pkg_io: 0x2c0,
+    fx_device_pkg_general: 0x2d0,
+    pkg_io_size: 0x190,
+    pkg_io_queue_head: 0x80,
+    pkg_io_in_caller_context: 0x188,
+    pkg_general_size: 0xd0,
+    pkg_general_file_head: 0x80,
+    file_info_size: 0xa0,
+    queue_size: 0x3b0,
+    queue_pkg_io: 0x160,
+    queue_dispatch: 0xb4,
+    queue_node: 0x388,
+};
+
+const FX_DEVICE_TYPE: u16 = 0x1002;
+const FX_QUEUE_TYPE: u16 = 0x1003;
+const FX_PKG_IO_TYPE: u16 = 0x1100;
+const FX_PKG_GENERAL_TYPE: u16 = 0x1104;
+const FX_QUEUE_NODE_TYPE: u32 = 1;
+const MAX_FILE_OBJECT_CONFIGS: usize = 64;
+const MAX_IO_QUEUES: usize = 256;
+
+fn layout_for(image: ImageBuild) -> Result<KmdfLayout, UnsupportedLayout> {
+    (image == KMDF_1_35_ARM64)
+        .then_some(KMDF_1_35_LAYOUT)
+        .ok_or(UnsupportedLayout(image))
+}
+
+/// Recover the registered methods held in KMDF's measured per-device state.
+///
+/// Engine-free like the rest of this module: the worker supplies bounded memory reads and a halt
+/// poll. A corrupt device or list is an issue on that device, never a reason to discard callbacks
+/// already read from another one. An unmeasured image is refused before the first target read.
+pub(crate) fn recover_kmdf_callbacks(
+    image: ImageBuild,
+    devices: &[u64],
+    mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    mut halt: impl FnMut() -> Option<crate::walk::Halt>,
+) -> Result<RawCallbackSurvey, UnsupportedLayout> {
+    let layout = layout_for(image)?;
+    let mut survey = RawCallbackSurvey {
+        version: layout.version,
+        devices: Vec::new(),
+        cap_hit: false,
+        stopped: None,
+    };
+    for &device in devices {
+        if let Some(stopped) = halt() {
+            survey.stopped = Some(stopped);
+            break;
+        }
+        survey.devices.push(recover_device(
+            layout,
+            device,
+            &mut read,
+            &mut halt,
+            &mut survey.cap_hit,
+            &mut survey.stopped,
+        ));
+        if survey.stopped.is_some() {
+            break;
+        }
+    }
+    Ok(survey)
+}
+
+fn recover_device(
+    layout: KmdfLayout,
+    device: u64,
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    halt: &mut impl FnMut() -> Option<crate::walk::Halt>,
+    cap_hit: &mut bool,
+    stopped: &mut Option<crate::walk::Halt>,
+) -> RawDeviceCallbacks {
+    use crate::structured::FrameworkCallbackRole as Role;
+    let mut out = RawDeviceCallbacks {
+        device,
+        framework_device: None,
+        callbacks: Vec::new(),
+        file_objects: Vec::new(),
+        queues: Vec::new(),
+        issues: Vec::new(),
+    };
+
+    let extension = match pointer(
+        read,
+        device.saturating_add(u64::from(layout.device_extension)),
+    ) {
+        Ok(0) => {
+            out.issues
+                .push("the WDM device has no DeviceExtension".into());
+            return out;
+        }
+        Ok(extension) => extension,
+        Err(why) => {
+            out.issues.push(why);
+            return out;
+        }
+    };
+    let Some(backpointer) = extension.checked_sub(u64::from(layout.extension_backpointer)) else {
+        out.issues
+            .push("the DeviceExtension is smaller than the measured KMDF backpointer".into());
+        return out;
+    };
+    let fx_device = match pointer(read, backpointer) {
+        Ok(0) => {
+            out.issues.push(format!(
+                "the measured KMDF backpointer at {backpointer:#018x} is null"
+            ));
+            return out;
+        }
+        Ok(fx_device) => fx_device,
+        Err(why) => {
+            out.issues.push(why);
+            return out;
+        }
+    };
+    let fx = match exact(read, fx_device, layout.fx_device_size) {
+        Ok(fx) => fx,
+        Err(why) => {
+            out.issues.push(why);
+            return out;
+        }
+    };
+    if half(&fx, 0x8) != Some(FX_DEVICE_TYPE)
+        || half(&fx, 0xa) != Some(layout.fx_device_size as u16)
+        || word64(&fx, layout.fx_device_object) != Some(device)
+    {
+        out.issues.push(format!(
+            "{fx_device:#018x} did not validate as this device's measured FxDevice"
+        ));
+        return out;
+    }
+    out.framework_device = Some(fx_device);
+
+    let pkg_general = word64(&fx, layout.fx_device_pkg_general).unwrap_or(0);
+    if pkg_general != 0 {
+        match exact(read, pkg_general, layout.pkg_general_size) {
+            Ok(pkg) if half(&pkg, 0x8) == Some(FX_PKG_GENERAL_TYPE) => {
+                recover_file_objects(layout, pkg_general, read, halt, cap_hit, stopped, &mut out)
+            }
+            Ok(_) => out.issues.push(format!(
+                "{pkg_general:#018x} did not validate as the measured FxPkgGeneral"
+            )),
+            Err(why) => out.issues.push(why),
+        }
+    }
+
+    let pkg_io = word64(&fx, layout.fx_device_pkg_io).unwrap_or(0);
+    if pkg_io != 0 {
+        match exact(read, pkg_io, layout.pkg_io_size) {
+            Ok(pkg) if half(&pkg, 0x8) == Some(FX_PKG_IO_TYPE) => {
+                push_callback(
+                    &mut out.callbacks,
+                    Role::IoInCallerContext,
+                    word64(&pkg, layout.pkg_io_in_caller_context).unwrap_or(0),
+                );
+                recover_queues(layout, pkg_io, read, halt, cap_hit, stopped, &mut out);
+            }
+            Ok(_) => out.issues.push(format!(
+                "{pkg_io:#018x} did not validate as the measured FxPkgIo"
+            )),
+            Err(why) => out.issues.push(why),
+        }
+    }
+    out
+}
+
+fn recover_file_objects(
+    layout: KmdfLayout,
+    pkg: u64,
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    halt: &mut impl FnMut() -> Option<crate::walk::Halt>,
+    cap_hit: &mut bool,
+    stopped: &mut Option<crate::walk::Halt>,
+    device: &mut RawDeviceCallbacks,
+) {
+    use crate::structured::FrameworkCallbackRole as Role;
+    let head = pkg.saturating_add(u64::from(layout.pkg_general_file_head));
+    let mut next = match pointer(read, head) {
+        Ok(next) => next,
+        Err(why) => {
+            device.issues.push(why);
+            return;
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut previous = head;
+    while next != head {
+        if let Some(why) = halt() {
+            *stopped = Some(why);
+            return;
+        }
+        if next == 0 || !seen.insert(next) {
+            device.issues.push(format!(
+                "the file-object configuration list is malformed at {next:#018x}"
+            ));
+            return;
+        }
+        if device.file_objects.len() == MAX_FILE_OBJECT_CONFIGS {
+            *cap_hit = true;
+            device.issues.push(format!(
+                "the file-object configuration list continues past {MAX_FILE_OBJECT_CONFIGS} records"
+            ));
+            return;
+        }
+        let record = match exact(read, next, layout.file_info_size) {
+            Ok(record) => record,
+            Err(why) => {
+                device.issues.push(why);
+                return;
+            }
+        };
+        if word64(&record, 8) != Some(previous) {
+            device.issues.push(format!(
+                "the file-object configuration at {next:#018x} does not link back to \
+                 {previous:#018x}"
+            ));
+            return;
+        }
+        let mut callbacks = Vec::new();
+        for (role, offset) in [
+            (Role::FileCreate, 0x18),
+            (Role::CxFileCreate, 0x28),
+            (Role::FileCleanup, 0x38),
+            (Role::FileClose, 0x48),
+        ] {
+            push_callback(&mut callbacks, role, word64(&record, offset).unwrap_or(0));
+        }
+        device.file_objects.push(RawFileObjectCallbacks {
+            address: next,
+            callbacks,
+        });
+        previous = next;
+        next = word64(&record, 0).unwrap_or(0);
+    }
+}
+
+fn recover_queues(
+    layout: KmdfLayout,
+    pkg: u64,
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    halt: &mut impl FnMut() -> Option<crate::walk::Halt>,
+    cap_hit: &mut bool,
+    stopped: &mut Option<crate::walk::Halt>,
+    device: &mut RawDeviceCallbacks,
+) {
+    use crate::structured::FrameworkCallbackRole as Role;
+    let head = pkg.saturating_add(u64::from(layout.pkg_io_queue_head));
+    let mut next = match pointer(read, head) {
+        Ok(next) => next,
+        Err(why) => {
+            device.issues.push(why);
+            return;
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut previous = head;
+    while next != head {
+        if let Some(why) = halt() {
+            *stopped = Some(why);
+            return;
+        }
+        if next == 0 || !seen.insert(next) {
+            device
+                .issues
+                .push(format!("the I/O queue list is malformed at {next:#018x}"));
+            return;
+        }
+        if device.queues.len() == MAX_IO_QUEUES {
+            *cap_hit = true;
+            device.issues.push(format!(
+                "the I/O queue list continues past {MAX_IO_QUEUES} records"
+            ));
+            return;
+        }
+        let link = match exact(read, next, 0x18) {
+            Ok(link) => link,
+            Err(why) => {
+                device.issues.push(why);
+                return;
+            }
+        };
+        let following = word64(&link, 0).unwrap_or(0);
+        if word64(&link, 8) != Some(previous) {
+            device.issues.push(format!(
+                "the I/O queue link at {next:#018x} does not link back to {previous:#018x}"
+            ));
+            return;
+        }
+        let Some(queue_at) = next.checked_sub(u64::from(layout.queue_node)) else {
+            device.issues.push(format!(
+                "the I/O queue link {next:#018x} precedes the measured node offset"
+            ));
+            return;
+        };
+        let queue = match exact(read, queue_at, layout.queue_size) {
+            Ok(queue) => queue,
+            Err(why) => {
+                device.issues.push(why);
+                return;
+            }
+        };
+        if half(&queue, 0x8) != Some(FX_QUEUE_TYPE)
+            || half(&queue, 0xa) != Some(layout.queue_size as u16)
+            || word64(&queue, layout.queue_pkg_io) != Some(pkg)
+            || word32(&queue, layout.queue_node + 0x10) != Some(FX_QUEUE_NODE_TYPE)
+        {
+            device.issues.push(format!(
+                "{queue_at:#018x} did not validate as a measured FxIoQueue on this device"
+            ));
+            previous = next;
+            next = following;
+            continue;
+        }
+        let mut callbacks = Vec::new();
+        for (role, offset) in [
+            (Role::IoDefault, 0x188),
+            (Role::IoStop, 0x198),
+            (Role::IoResume, 0x1a8),
+            (Role::IoRead, 0x1b8),
+            (Role::IoWrite, 0x1c8),
+            (Role::IoDeviceControl, 0x1d8),
+            (Role::IoInternalDeviceControl, 0x1e8),
+            (Role::IoCanceledOnQueue, 0x1f8),
+        ] {
+            push_callback(&mut callbacks, role, word64(&queue, offset).unwrap_or(0));
+        }
+        device.queues.push(RawQueueCallbacks {
+            address: queue_at,
+            dispatch: word32(&queue, layout.queue_dispatch).unwrap_or(0),
+            callbacks,
+        });
+        previous = next;
+        next = following;
+    }
+}
+
+fn push_callback(
+    callbacks: &mut Vec<RawCallback>,
+    role: crate::structured::FrameworkCallbackRole,
+    address: u64,
+) {
+    if address != 0 {
+        callbacks.push(RawCallback { role, address });
+    }
+}
+
+fn exact(
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    address: u64,
+    size: usize,
+) -> Result<Vec<u8>, String> {
+    match read(address, size) {
+        Some(bytes) if bytes.len() >= size => Ok(bytes),
+        Some(bytes) => Err(format!(
+            "only {} of {size} bytes read at {address:#018x}",
+            bytes.len()
+        )),
+        None => Err(format!("{size} bytes would not read at {address:#018x}")),
+    }
+}
+
+fn pointer(
+    read: &mut impl FnMut(u64, usize) -> Option<Vec<u8>>,
+    address: u64,
+) -> Result<u64, String> {
+    exact(read, address, 8).and_then(|bytes| {
+        word64(&bytes, 0).ok_or_else(|| format!("pointer would not decode at {address:#018x}"))
+    })
+}
+
+fn half(bytes: &[u8], offset: u32) -> Option<u16> {
+    let at = offset as usize;
+    Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn word32(bytes: &[u8], offset: u32) -> Option<u32> {
+    let at = offset as usize;
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn word64(bytes: &[u8], offset: u32) -> Option<u64> {
+    let at = offset as usize;
+    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use std::collections::BTreeMap;
 
     fn named(library: &str, name: &str) -> pe::Import {
         pe::Import {
@@ -568,6 +1096,19 @@ mod tests {
                 && !in_framework.contains("this is a KMDF driver"),
             "{in_framework}"
         );
+
+        let in_umdf = code_report(Framework::Umdf);
+        assert_eq!(in_umdf.framework, "umdf");
+        assert_eq!(
+            in_umdf.tells,
+            vec![crate::structured::FrameworkTell::FrameworkImage]
+        );
+        assert!(
+            in_umdf.note.contains("distinct framework family")
+                && in_umdf.note.contains("no KMDF per-device layout"),
+            "{}",
+            in_umdf.note
+        );
     }
 
     /// An ordinal import cannot be the tell, and must not panic the match either.
@@ -589,8 +1130,207 @@ mod tests {
         for spelling in ["Wdf01000", "wdf01000", "WDF01000.SYS", "Wdf01000.sys"] {
             assert_eq!(image_is(spelling), Some(Framework::Kmdf), "{spelling}");
         }
-        for other in ["WdfLdr", "Wdf01000x", "wdf", "mountmgr", "WUDFx02000"] {
+        for spelling in [
+            "WUDFx02000",
+            "wudfx02000.dll",
+            "C:\\Windows\\System32\\WUDFx02000.DLL",
+        ] {
+            assert_eq!(image_is(spelling), Some(Framework::Umdf), "{spelling}");
+        }
+        for other in ["WdfLdr", "Wdf01000x", "wdf", "mountmgr", "WUDFx02000x"] {
             assert_eq!(image_is(other), None, "{other}");
         }
+    }
+
+    fn put16(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn put64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    struct KmdfFixture {
+        memory: BTreeMap<u64, Vec<u8>>,
+        device: u64,
+    }
+
+    impl KmdfFixture {
+        fn measured() -> Self {
+            let device: u64 = 0x100000;
+            let extension: u64 = 0x200030;
+            let fx_device: u64 = 0x300000;
+            let pkg_io: u64 = 0x400000;
+            let pkg_general: u64 = 0x500000;
+            let file: u64 = 0x600000;
+            let queue: u64 = 0x700000;
+            let file_head = pkg_general + 0x80;
+            let queue_head = pkg_io + 0x80;
+
+            let mut memory = BTreeMap::new();
+            memory.insert(device + 0x40, extension.to_le_bytes().to_vec());
+            memory.insert(extension - 0x30, fx_device.to_le_bytes().to_vec());
+
+            let mut fx = vec![0; 0x300];
+            put16(&mut fx, 0x8, FX_DEVICE_TYPE);
+            put16(&mut fx, 0xa, 0x300);
+            put64(&mut fx, 0x90, device);
+            put64(&mut fx, 0x2c0, pkg_io);
+            put64(&mut fx, 0x2d0, pkg_general);
+            memory.insert(fx_device, fx);
+
+            let mut general = vec![0; 0xd0];
+            put16(&mut general, 0x8, FX_PKG_GENERAL_TYPE);
+            put64(&mut general, 0x80, file);
+            memory.insert(pkg_general, general);
+
+            let mut file_info = vec![0; 0xa0];
+            put64(&mut file_info, 0, file_head);
+            put64(&mut file_info, 8, file_head);
+            put64(&mut file_info, 0x18, 0x810010);
+            put64(&mut file_info, 0x38, 0x810030);
+            put64(&mut file_info, 0x48, 0x810040);
+            memory.insert(file, file_info);
+
+            let mut io = vec![0; 0x190];
+            put16(&mut io, 0x8, FX_PKG_IO_TYPE);
+            put64(&mut io, 0x80, queue + 0x388);
+            put64(&mut io, 0x188, 0x820000);
+            memory.insert(pkg_io, io);
+
+            let mut queue_bytes = vec![0; 0x3b0];
+            put16(&mut queue_bytes, 0x8, FX_QUEUE_TYPE);
+            put16(&mut queue_bytes, 0xa, 0x3b0);
+            put32(&mut queue_bytes, 0xb4, 2);
+            put64(&mut queue_bytes, 0x160, pkg_io);
+            put64(&mut queue_bytes, 0x188, 0x830000);
+            put64(&mut queue_bytes, 0x1d8, 0x830050);
+            put64(&mut queue_bytes, 0x388, queue_head);
+            put64(&mut queue_bytes, 0x390, queue_head);
+            put32(&mut queue_bytes, 0x398, FX_QUEUE_NODE_TYPE);
+            memory.insert(queue, queue_bytes);
+
+            Self { memory, device }
+        }
+
+        fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+            let (base, bytes) = self.memory.range(..=address).next_back()?;
+            let offset = usize::try_from(address.checked_sub(*base)?).ok()?;
+            Some(bytes.get(offset..offset.checked_add(size)?)?.to_vec())
+        }
+    }
+
+    #[test]
+    fn the_measured_layout_recovers_file_device_and_queue_callbacks() {
+        use crate::structured::FrameworkCallbackRole as Role;
+
+        let fixture = KmdfFixture::measured();
+        let survey = recover_kmdf_callbacks(
+            KMDF_1_35_ARM64,
+            &[fixture.device],
+            |address, size| fixture.read(address, size),
+            || None,
+        )
+        .expect("the exact measured image is admitted");
+
+        assert_eq!(survey.version, "1.35.26100.3323");
+        assert!(!survey.cap_hit);
+        assert_eq!(survey.stopped, None);
+        let device = &survey.devices[0];
+        assert_eq!(device.framework_device, Some(0x300000));
+        assert!(device.issues.is_empty(), "{:?}", device.issues);
+        assert_eq!(
+            device.callbacks,
+            [RawCallback {
+                role: Role::IoInCallerContext,
+                address: 0x820000,
+            }]
+        );
+        assert_eq!(
+            device.file_objects[0].callbacks,
+            [
+                RawCallback {
+                    role: Role::FileCreate,
+                    address: 0x810010,
+                },
+                RawCallback {
+                    role: Role::FileCleanup,
+                    address: 0x810030,
+                },
+                RawCallback {
+                    role: Role::FileClose,
+                    address: 0x810040,
+                },
+            ]
+        );
+        assert_eq!(device.queues[0].dispatch, 2);
+        assert_eq!(
+            device.queues[0].callbacks,
+            [
+                RawCallback {
+                    role: Role::IoDefault,
+                    address: 0x830000,
+                },
+                RawCallback {
+                    role: Role::IoDeviceControl,
+                    address: 0x830050,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unmeasured_identity_is_refused_before_target_memory_is_read() {
+        for image in [
+            ImageBuild {
+                machine: 0x8664,
+                ..KMDF_1_35_ARM64
+            },
+            ImageBuild {
+                timestamp: KMDF_1_35_ARM64.timestamp ^ 1,
+                ..KMDF_1_35_ARM64
+            },
+            ImageBuild {
+                size: KMDF_1_35_ARM64.size + 1,
+                ..KMDF_1_35_ARM64
+            },
+            ImageBuild {
+                checksum: KMDF_1_35_ARM64.checksum ^ 1,
+                ..KMDF_1_35_ARM64
+            },
+        ] {
+            let reads = std::cell::Cell::new(0);
+            let refused = recover_kmdf_callbacks(
+                image,
+                &[0x100000],
+                |_, _| {
+                    reads.set(reads.get() + 1);
+                    None
+                },
+                || None,
+            )
+            .expect_err("a near identity must not select the closest layout");
+            assert_eq!(refused.0, image);
+            assert_eq!(reads.get(), 0);
+        }
+    }
+
+    #[test]
+    fn a_bad_device_does_not_discard_callbacks_from_another_device() {
+        let fixture = KmdfFixture::measured();
+        let survey = recover_kmdf_callbacks(
+            KMDF_1_35_ARM64,
+            &[fixture.device, 0xdead0000],
+            |address, size| fixture.read(address, size),
+            || None,
+        )
+        .unwrap();
+        assert_eq!(survey.devices.len(), 2);
+        assert!(!survey.devices[0].queues[0].callbacks.is_empty());
+        assert!(!survey.devices[1].issues.is_empty());
     }
 }
