@@ -533,6 +533,14 @@ None of these is a bug. They are recorded because they were invisible, and
    model-visible and **425,930 B** on the wire, leaving 580 B (0.41%) under the model ceiling and
    1,070 B (0.25%) under the wire ceiling.
 
+   Rebasing the final lineage surface onto W8 leaves the model arithmetic unchanged: one
+   1,773 B definition moves W8's **108 tools and 179,902 B** to **109 tools and 181,675 B**. The
+   current schema generator makes the lineage row **10,425 wire bytes**, of which 8,547 B is its
+   output schema; with its array comma, the complete payload moves **547,576 -> 558,002 B**. The
+   model ceiling stays **184,000 B**. The wire ceiling deliberately moves **556,000 -> 570,000
+   B**, leaving 11,998 B (2.1%); the golden records 360,825 B of output schemas and 557,882 B in
+   the serialized tool rows.
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
    is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with

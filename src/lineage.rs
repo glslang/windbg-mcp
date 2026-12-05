@@ -515,9 +515,9 @@ pub fn analyze_shadow(input: &ShadowInput) -> Signal<ShadowEvidence> {
         .iter()
         .map(|entry| entry.address)
         .collect::<Vec<_>>();
-    let alignments = optimal_alignments(&ordinary_values, &shadow_values);
-    let ambiguous = alignments.len() > 1;
-    let pairs = alignments.first().cloned().unwrap_or_default();
+    let alignment = optimal_alignment(&ordinary_values, &shadow_values);
+    let ambiguous = alignment.ambiguous;
+    let pairs = alignment.pairs;
     let mut ordinary_matched = vec![false; input.ordinary.len()];
     let mut shadow_matched = vec![false; input.shadow.len()];
     let matches = pairs
@@ -1088,9 +1088,31 @@ fn address(value: u64) -> String {
     format!("{value:#018x}")
 }
 
-/// Returns at most two distinct optimal exact-value alignments. Two are enough to prove that the
-/// mapping is ambiguous; retaining more would spend exponential work to learn nothing new.
-fn optimal_alignments(ordinary: &[u64], shadow: &[u64]) -> Vec<Vec<(usize, usize)>> {
+#[derive(Debug, Clone, Copy, Default)]
+struct AlignmentSummary {
+    sequence: usize,
+    ambiguous: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AlignmentNode {
+    ordinary: usize,
+    shadow: usize,
+    tail: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OptimalAlignment {
+    pairs: Vec<(usize, usize)>,
+    ambiguous: bool,
+}
+
+/// Returns one optimal exact-value alignment and whether another distinct alignment exists.
+///
+/// Each suffix state is reduced once to an interned canonical pair sequence plus one ambiguity
+/// bit. Skip paths that reach the same sequence therefore compare as the same answer instead of
+/// recursively enumerating the same leaf. Work and state stay bounded by the ordinary/shadow grid.
+fn optimal_alignment(ordinary: &[u64], shadow: &[u64]) -> OptimalAlignment {
     let mut score = vec![vec![0usize; shadow.len() + 1]; ordinary.len() + 1];
     for ordinary_at in (0..ordinary.len()).rev() {
         for shadow_at in (0..shadow.len()).rev() {
@@ -1104,70 +1126,69 @@ fn optimal_alignments(ordinary: &[u64], shadow: &[u64]) -> Vec<Vec<(usize, usize
                 .max(score[ordinary_at][shadow_at + 1]);
         }
     }
-    let mut out = Vec::new();
-    let mut current = Vec::new();
-    collect_alignments(ordinary, shadow, &score, 0, 0, &mut current, &mut out);
-    out
+
+    // Sequence id zero is empty. Every other id indexes `nodes` one-based. A matched pair belongs
+    // to one grid state, which creates at most one node; skip states reuse a child's id. Equal ids
+    // are therefore exact equality of complete pair sequences, with no hash or deep comparison.
+    let mut summaries =
+        vec![vec![AlignmentSummary::default(); shadow.len() + 1]; ordinary.len() + 1];
+    let mut nodes = Vec::<AlignmentNode>::new();
+    for ordinary_at in (0..ordinary.len()).rev() {
+        for shadow_at in (0..shadow.len()).rev() {
+            let wanted = score[ordinary_at][shadow_at];
+            if wanted == 0 {
+                continue;
+            }
+            let mut summary = None;
+            if ordinary[ordinary_at] == shadow[shadow_at]
+                && 1 + score[ordinary_at + 1][shadow_at + 1] == wanted
+            {
+                let child = summaries[ordinary_at + 1][shadow_at + 1];
+                nodes.push(AlignmentNode {
+                    ordinary: ordinary_at,
+                    shadow: shadow_at,
+                    tail: child.sequence,
+                });
+                let sequence = nodes.len();
+                merge_alignment_summary(
+                    &mut summary,
+                    AlignmentSummary {
+                        sequence,
+                        ambiguous: child.ambiguous,
+                    },
+                );
+            }
+            if score[ordinary_at + 1][shadow_at] == wanted {
+                merge_alignment_summary(&mut summary, summaries[ordinary_at + 1][shadow_at]);
+            }
+            if score[ordinary_at][shadow_at + 1] == wanted {
+                merge_alignment_summary(&mut summary, summaries[ordinary_at][shadow_at + 1]);
+            }
+            summaries[ordinary_at][shadow_at] =
+                summary.expect("a positive LCS score has an optimal successor");
+        }
+    }
+
+    let summary = summaries[0][0];
+    let mut pairs = Vec::with_capacity(score[0][0]);
+    let mut sequence = summary.sequence;
+    while sequence != 0 {
+        let node = nodes[sequence - 1];
+        pairs.push((node.ordinary, node.shadow));
+        sequence = node.tail;
+    }
+    OptimalAlignment {
+        pairs,
+        ambiguous: summary.ambiguous,
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_alignments(
-    ordinary: &[u64],
-    shadow: &[u64],
-    score: &[Vec<usize>],
-    ordinary_at: usize,
-    shadow_at: usize,
-    current: &mut Vec<(usize, usize)>,
-    out: &mut Vec<Vec<(usize, usize)>>,
-) {
-    if out.len() >= 2 {
-        return;
-    }
-    if score[ordinary_at][shadow_at] == 0 {
-        if !out.contains(current) {
-            out.push(current.clone());
+fn merge_alignment_summary(summary: &mut Option<AlignmentSummary>, candidate: AlignmentSummary) {
+    match summary {
+        Some(current) => {
+            current.ambiguous |= candidate.ambiguous || current.sequence != candidate.sequence;
         }
-        return;
-    }
-    let wanted = score[ordinary_at][shadow_at];
-    if ordinary_at < ordinary.len()
-        && shadow_at < shadow.len()
-        && ordinary[ordinary_at] == shadow[shadow_at]
-        && 1 + score[ordinary_at + 1][shadow_at + 1] == wanted
-    {
-        current.push((ordinary_at, shadow_at));
-        collect_alignments(
-            ordinary,
-            shadow,
-            score,
-            ordinary_at + 1,
-            shadow_at + 1,
-            current,
-            out,
-        );
-        current.pop();
-    }
-    if ordinary_at < ordinary.len() && score[ordinary_at + 1][shadow_at] == wanted {
-        collect_alignments(
-            ordinary,
-            shadow,
-            score,
-            ordinary_at + 1,
-            shadow_at,
-            current,
-            out,
-        );
-    }
-    if shadow_at < shadow.len() && score[ordinary_at][shadow_at + 1] == wanted {
-        collect_alignments(
-            ordinary,
-            shadow,
-            score,
-            ordinary_at,
-            shadow_at + 1,
-            current,
-            out,
-        );
+        None => *summary = Some(candidate),
     }
 }
 
@@ -1262,6 +1283,18 @@ mod tests {
         let result = analyze_shadow(&input(&[0x10], &[0x10, 0x10]));
         assert_eq!(result.status, SignalStatus::Unavailable);
         assert_eq!(result.evidence.alignment, Alignment::Ambiguous);
+    }
+
+    #[test]
+    fn divergent_prefixes_reaching_one_match_have_bounded_unambiguous_alignment() {
+        let mut ordinary = vec![0x10; 255];
+        let mut shadow = vec![0x20; 255];
+        ordinary.push(0x30);
+        shadow.push(0x30);
+
+        let result = optimal_alignment(&ordinary, &shadow);
+        assert_eq!(result.pairs, vec![(255, 255)]);
+        assert!(!result.ambiguous);
     }
 
     #[test]
