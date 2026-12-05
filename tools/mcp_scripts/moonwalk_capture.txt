@@ -1,0 +1,25 @@
+# Stopped-snapshot capture of a SilentMoonwalk build (FOLLOWUPS.md item 140, M6.1).
+# Run on the isolated guest, once per binary:
+#   .\tools\run_mcp_script.ps1 -Script .\tools\mcp_scripts\moonwalk_capture.txt `
+#       -Vars @{ exe = 'C:\lab\SilentMoonwalk.exe' } -Out .\capture.json -ContinueOnError
+# Everything below is read-only once the breakpoint is hit. The runner ends the session on exit,
+# which terminates the launched process at the observation stop.
+
+launch          "{{exe}}"
+set_breakpoint  user32!MessageBoxA
+go
+current_location
+execute         version
+execute         vertarget
+modules         SilentMoonwalk
+modules         KERNELBASE
+modules         ntdll
+modules         user32
+registers
+# 'dt <type> <symbol>' reads the symbol as a field name; the address has to be an expression.
+execute         dt SilentMoonwalk!SPOOFER @@masm(SilentMoonwalk!sConfig)
+execute         dq SilentMoonwalk!returnAddress L1
+execute         dq poi(SilentMoonwalk!returnAddress) L1
+backtrace       frames=128
+stack_lineage   frames=128
+backtrace       frames=128
