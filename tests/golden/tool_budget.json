@@ -177,8 +177,8 @@
       "inputSchema": 652,
       "modelVisible": 1735,
       "name": "driver_surface",
-      "outputSchema": 11952,
-      "wire": 13836
+      "outputSchema": 14490,
+      "wire": 16374
     },
     {
       "annotations": 130,
@@ -979,10 +979,10 @@
     "inputSchema": 114668,
     "instructions": 2022,
     "modelVisible": 179902,
-    "outputSchema": 349740,
-    "payload": 545038,
+    "outputSchema": 352278,
+    "payload": 547576,
     "tools": 108,
-    "wire": 544919,
+    "wire": 547457,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

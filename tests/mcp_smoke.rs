@@ -3137,6 +3137,11 @@ const MODEL_VISIBLE_CEILING: usize = 184_000;
 /// 4,580 B and 5,173 B respectively; the remaining three bytes are their array commas. The output
 /// closures keep runtime/provider provenance and independent section status local to these tools;
 /// no existing row moves. The new ceiling leaves 10,962 B (2.0%).
+///
+/// **W8 stays under 556,000** (2026-12-05). Exact-build KMDF callback recovery extends only
+/// `driver_surface`'s output closure, from 11,952 -> 14,490 B. The payload moves 545,038 ->
+/// 547,576 B; the model-visible surface remains 179,902 B because output schemas are not sent to
+/// the model. The existing ceiling leaves 8,424 B (1.5%).
 const WIRE_CEILING: usize = 556_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
