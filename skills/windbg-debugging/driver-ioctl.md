@@ -90,9 +90,12 @@ want only the map, or when you want the symbolic links, which the composite leav
    registered in none of those slots. `driver_object` prints the debugger's raw table, so on that
    output the tell is the module name on every entry. The driver-side tell is an import of
    `WdfVersionBind` from `WdfLdr.sys`, which `driver_hazards` reports.
-2. **Recover the switch.** `disassemble { "address": "<dispatchVA>" }` or `execute { "command":
-   "uf <dispatchVA>" }` to read the `IoControlCode` comparisons / jump-table constants. Each
-   `cmp`/case constant is a candidate IOCTL.
+2. **Recover the switch.** For WDM, inspect `<dispatchVA>`. For KMDF, inspect the address of the
+   `io_device_control` callback candidate selected from `driver_surface`, not the shared framework
+   dispatcher—and keep the warning above: a candidate does not establish the request route. Use
+   `disassemble { "address": "<candidateVA>" }` or `execute { "command": "uf <candidateVA>" }` to
+   read the `IoControlCode` comparisons / jump-table constants. Each `cmp`/case constant is a
+   candidate IOCTL.
 3. **Decode each candidate** with `decode_ioctl` to get its method + required access (and the
    `METHOD_NEITHER`/`FILE_ANY_ACCESS` flags).
 4. **Device surface.** `device_security { "device": "\\Device\\MyDevice" }` answers the

@@ -600,7 +600,8 @@ KMDF. Close item 108 only with exact-build live or dump evidence.
 **Completed 2026-12-05:** `driver_surface` now recovers registered file-object and
 I/O-queue callback candidates for the exact measured ARM64
 `Wdf01000.sys 1.35.26100.3323` identity, preserving partial per-device evidence and
-refusing any one-field identity mismatch before a target read. Serial-KD acceptance
+refusing any one-field identity mismatch before a framework callback-memory read (the surrounding
+`driver_surface` survey has already read the driver object and devices). Serial-KD acceptance
 resolved `vdrvroot`'s `io_device_control` callback to `vdrvroot+0xa2b0`; the WDM
 `mountmgr` control retained its own dispatch and IOCTL map; and an image-target UMDF
 probe labelled `WUDFx02000!FxFrameworkEntryUm` without applying the KMDF decoder.
