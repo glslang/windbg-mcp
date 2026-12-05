@@ -725,6 +725,18 @@ fn context_transport(
     }
 }
 
+/// Converts an API-returned pointer into an offset only when the whole record is inside `buffer`.
+/// No pointer is dereferenced here; integer bounds are established before safe slice reads below.
+fn contained_offset(buffer: &[u8], pointer: *const u8, length: usize) -> Option<usize> {
+    if pointer.is_null() {
+        return None;
+    }
+    let start = buffer.as_ptr() as usize;
+    let offset = (pointer as usize).checked_sub(start)?;
+    let end = offset.checked_add(length)?;
+    (end <= buffer.len()).then_some(offset)
+}
+
 fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
     let requested_context_flags = CONTEXT_ALL_AMD64 | CONTEXT_XSTATE_AMD64;
     // SAFETY: this host query takes no pointer and returns the system feature mask by value.
@@ -786,6 +798,17 @@ fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
             Some(context_length),
         );
     }
+    let Some(context_offset) = contained_offset(
+        &buffer,
+        context.cast::<u8>().cast_const(),
+        size_of::<CONTEXT>(),
+    ) else {
+        return unavailable(
+            "InitializeContext returned a CONTEXT pointer outside its caller-owned buffer"
+                .to_string(),
+            Some(context_length),
+        );
+    };
 
     let cet_u_mask = 1u64 << XSTATE_CET_U;
     // SAFETY: `context` points into the initialized buffer above. The requested feature mask is
@@ -839,13 +862,39 @@ fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
     let mut cet_u_length = 0u32;
     // SAFETY: this asks Windows to locate one feature within the initialized context buffer.
     let cet_u = unsafe { LocateXStateFeature(context, XSTATE_CET_U, &mut cet_u_length) };
-    let cet =
-        (!cet_u.is_null() && cet_u_length as usize >= size_of::<XSAVE_CET_U_FORMAT>()).then(|| {
-            // SAFETY: LocateXStateFeature returned at least one complete SDK CET_U record. Use an
-            // unaligned read because the API, not Rust's allocator, owns the feature alignment.
-            unsafe { std::ptr::read_unaligned(cet_u.cast::<XSAVE_CET_U_FORMAT>()) }
-        });
-    let returned_context_flags = unsafe { (*context).ContextFlags };
+    let cet = if cet_u.is_null() || (cet_u_length as usize) < size_of::<XSAVE_CET_U_FORMAT>() {
+        None
+    } else {
+        let Some(cet_offset) = contained_offset(
+            &buffer,
+            cet_u.cast::<u8>().cast_const(),
+            size_of::<XSAVE_CET_U_FORMAT>(),
+        ) else {
+            return unavailable(
+                "LocateXStateFeature returned a CET_U pointer outside the CONTEXT buffer"
+                    .to_string(),
+                Some(context_length),
+            );
+        };
+        let read_u64 = |field: usize| {
+            let at = cet_offset + field;
+            u64::from_ne_bytes(
+                buffer[at..at + size_of::<u64>()]
+                    .try_into()
+                    .expect("the complete CET_U record was bounds-checked"),
+            )
+        };
+        Some((
+            read_u64(std::mem::offset_of!(XSAVE_CET_U_FORMAT, Ia32CetUMsr)),
+            read_u64(std::mem::offset_of!(XSAVE_CET_U_FORMAT, Ia32Pl3SspMsr)),
+        ))
+    };
+    let context_flags_at = context_offset + std::mem::offset_of!(CONTEXT, ContextFlags);
+    let returned_context_flags = u32::from_ne_bytes(
+        buffer[context_flags_at..context_flags_at + size_of::<u32>()]
+            .try_into()
+            .expect("the complete CONTEXT record was bounds-checked"),
+    );
     XstateObservation {
         status: "available",
         requested_context_flags,
@@ -855,11 +904,9 @@ fn thread_xstate(thread_id: u32, typed_ssp: Option<u64>) -> XstateObservation {
         returned_xstate_features: Some(returned_xstate_features),
         cet_u_present: Some(cet_u_present && cet.is_some()),
         cet_u_length: Some(cet_u_length),
-        ia32_cet_u_msr: cet.map(|value| value.Ia32CetUMsr),
-        ia32_pl3_ssp_msr: cet.map(|value| value.Ia32Pl3SspMsr),
-        matches_typed_ssp: typed_ssp
-            .zip(cet)
-            .map(|(ssp, value)| ssp == value.Ia32Pl3SspMsr),
+        ia32_cet_u_msr: cet.map(|value| value.0),
+        ia32_pl3_ssp_msr: cet.map(|value| value.1),
+        matches_typed_ssp: typed_ssp.zip(cet).map(|(ssp, value)| ssp == value.1),
         error: None,
     }
 }
@@ -1103,5 +1150,20 @@ mod tests {
         assert_eq!(policy.audit_user_shadow_stack, Some(false));
         assert_eq!(policy.strict_mode, Some(true));
         assert_eq!(policy.block_non_cet_binaries, Some(false));
+    }
+
+    #[test]
+    fn api_pointer_ranges_must_be_wholly_inside_the_owned_buffer() {
+        let buffer = [0u8; 32];
+        assert_eq!(contained_offset(&buffer, buffer.as_ptr(), 32), Some(0));
+        assert_eq!(
+            contained_offset(&buffer, buffer.as_ptr().wrapping_add(8), 16),
+            Some(8)
+        );
+        assert_eq!(
+            contained_offset(&buffer, buffer.as_ptr().wrapping_add(24), 9),
+            None
+        );
+        assert_eq!(contained_offset(&buffer, std::ptr::null(), 1), None);
     }
 }
