@@ -28,9 +28,15 @@
          child processes, so doing it first would immunise the server too and the run would prove
          nothing.
 
-    The evidence is the worker's log line, not the worker's death: it dies either way, killed by
-    Ctrl+C before the fix and exiting through EOF after it. Only the release path logs
-    "supervisor is gone".
+    The evidence is the worker's exit code, not the worker's death: it dies either way, killed by
+    Ctrl+C before the fix (STATUS_CONTROL_C_EXIT, 0xC000013A) and leaving through its EOF release
+    path after it, which ends in exit(0).
+
+    It used to be the worker's log line, "supervisor is gone", and since 0.24.0 that line cannot
+    arrive. A worker's stderr is now a private pipe the supervisor forwards, rather than the
+    supervisor's own stderr inherited, so the Ctrl+C that ends the supervisor ends the forwarder
+    with it and the line has nowhere to go. A release that worked then read as a FAIL. The
+    supervisor's own stderr is still read and shown, as context.
 
 .PARAMETER Exe
     The server to test. Defaults to the release build, like the other example drivers.
@@ -127,11 +133,11 @@ $CTRL_C_EVENT = 0
 $THIS_CONSOLE = 0
 
 try {
-    # ---- start the server, capturing the stderr both processes share ----
+    # ---- start the server, capturing its stderr ----
     #
-    # A worker inherits the supervisor's stderr, so this one pipe carries both. ReadToEndAsync
-    # consumes it as it arrives (no buffer stall) and completes only when *every* writer has
-    # closed it -- which is to say, when the worker is finally gone.
+    # The supervisor's alone: a worker writes to a private pipe the supervisor forwards into this
+    # one, which carries worker lines only while the supervisor is alive to copy them.
+    # ReadToEndAsync consumes it as it arrives, so the server never stalls on a full buffer.
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
     $psi.UseShellExecute = $false
@@ -187,9 +193,13 @@ try {
     if ($status -notmatch 'engine pid (\d+)') { throw "no engine pid in session_status:`n$status" }
     $workerPid = [int]$Matches[1]
     Note "worker pid $workerPid"
-    if (-not (Get-Process -Id $workerPid -ErrorAction SilentlyContinue)) {
+    $worker = Get-Process -Id $workerPid -ErrorAction SilentlyContinue
+    if (-not $worker) {
         throw "the worker was not running before the test even started"
     }
+    # Opened now, while the worker is alive: the exit code is the verdict, and it can be read
+    # after the exit only through a handle that was already held when it happened.
+    $null = $worker.Handle
 
     # ---- arm, then fire ----
     #
@@ -240,10 +250,16 @@ try {
         Note "stderr never closed, so no transcript is available to read"
     }
 
-    # The discriminator. A worker killed by the Ctrl+C never reaches this line; one that met EOF
-    # logs it before asking its engine to detach.
-    $released = $log -match 'supervisor is gone'
-    Note "worker logged the release: $released"
+    # The discriminator. A worker killed by the Ctrl+C exits STATUS_CONTROL_C_EXIT; one that met
+    # EOF leaves through the release path, whose last act is exit(0). Read only once the worker is
+    # gone of its own accord: one ended above exits with whatever Stop-Process gave it.
+    $released = $false
+    if ($workerGone) {
+        $exitCode = $worker.ExitCode
+        Note ("worker exit code: 0x{0:X8}" -f $exitCode)
+        $released = ($exitCode -eq 0)
+    }
+    Note "worker left through the release path: $released"
     foreach ($line in ($log -split "`r?`n" | Where-Object { $_ -match 'worker|shutting down' })) {
         Note "  | $line"
     }
@@ -254,8 +270,8 @@ try {
     if (-not $supervisorExited) {
         [void]$reasons.Add("the supervisor survived the Ctrl+C, so nothing was actually tested")
     }
-    if (-not $released) {
-        [void]$reasons.Add("the worker never logged the release, so it was killed before it could detach")
+    if ($workerGone -and -not $released) {
+        [void]$reasons.Add("the worker exited with a code other than 0, so it was killed before it could detach")
     }
     if (-not $workerGone) {
         [void]$reasons.Add("the worker outlived its budget rather than exiting on EOF")

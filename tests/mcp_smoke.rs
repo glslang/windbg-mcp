@@ -20458,7 +20458,8 @@ const POOL_ORACLE_PER_PAGE: usize = 4;
 /// (1,032s on 2026-10-07).
 const POOL_ORACLE_BIG_PAGE_SAMPLES: usize = 4;
 
-/// How many of the census's tags to try before giving up on finding an LFH-backed anchor.
+/// How many of the census's tags to try, each for an LFH-backed anchor, before giving up — on
+/// finding any anchor at all, or on the anchors found reaching [`POOL_ORACLE_MINIMUM`] between them.
 const POOL_ORACLE_TAG_CANDIDATES: usize = 6;
 
 /// The fewest of those comparisons that must actually have happened for the run to mean anything.
@@ -20473,6 +20474,20 @@ const POOL_ORACLE_TAG_CANDIDATES: usize = 6;
 /// that was already correct, so a minimum of one would be satisfied by the half of the decoder
 /// that never broke.
 const POOL_ORACLE_MINIMUM: usize = 8;
+
+/// How many of those comparisons must come from a page *away from* its anchor, the stepped pages
+/// where the high slots are.
+///
+/// While the oracle used one anchor this needed no constant: one anchor's own page supplies at
+/// most [`POOL_ORACLE_PER_PAGE`], so the rest of the minimum had to come from its steps. Pooling
+/// anchors would let several anchors' own pages make up the whole count, so the guarantee is
+/// stated here and asserted instead.
+const POOL_ORACLE_MINIMUM_STEPPED: usize = POOL_ORACLE_MINIMUM - POOL_ORACLE_PER_PAGE;
+
+/// The most anchors the oracle will step from before failing on its minimum. Each costs up to
+/// five `!pool` round trips over KD and a `pool_chunk` per block, so this bounds how long a guest
+/// that cannot supply the minimum keeps the test running.
+const POOL_ORACLE_MAX_ANCHORS: usize = 6;
 
 /// The global the pool walker needs before it can read anything: the allocator's root.
 ///
@@ -20718,116 +20733,160 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
     // prints "large page allocation" and no per-block state, so stepping pages from one of them
     // found nothing to compare and the control run failed on the *minimum* rather than on a
     // disagreement. Failing for the wrong reason is still a wrong test.
-    let mut anchor = None;
-    let mut anchor_tag = String::new();
-    for candidate in tags.iter().take(POOL_ORACLE_TAG_CANDIDATES) {
+    //
+    // **And one anchor's pages need not hold enough, so the comparisons are pooled across
+    // anchors** until both minimums are met: every LFH chunk a candidate tag returns is an anchor,
+    // and then the next tag's are. How many allocated blocks an anchor's pages hold is a fact
+    // about the target's pool rather than about the decoder. Measured on `ctf-vm` 2026-12-05, at
+    // 42 days of uptime: the first anchor (`0x4d6d5265`) reached 7 across its five page steps,
+    // with nothing unreadable and nothing in disagreement, and v0.24.0's build failed identically
+    // against the same guest. The next five tags offered no LFH chunk at all, so taking one
+    // anchor per tag still stopped at 7.
+    //
+    // Pooling must not buy the count with the pages this exists to get away from, and must not
+    // count a block twice. One anchor guaranteed by construction that at least
+    // [`POOL_ORACLE_MINIMUM_STEPPED`] of its comparisons came from pages it did not sit on, and
+    // that is now an assertion of its own. And a page is put to `!pool` once, whichever anchors
+    // reach it.
+    let mut anchors: Vec<String> = Vec::new();
+    let mut pages_asked = std::collections::BTreeSet::<u64>::new();
+    let mut compared = 0usize;
+    let mut stepped = 0usize;
+    let mut disagreed = 0usize;
+    let mut unreadable: Vec<String> = Vec::new();
+    let mut big_pages = BigPageOracle::default();
+    let enough = |compared: usize, stepped: usize| {
+        compared >= POOL_ORACLE_MINIMUM && stepped >= POOL_ORACLE_MINIMUM_STEPPED
+    };
+    'tags: for candidate in tags.iter().take(POOL_ORACLE_TAG_CANDIDATES) {
+        if enough(compared, stepped) || anchors.len() >= POOL_ORACLE_MAX_ANCHORS {
+            break;
+        }
         let found = server.tool_data(
             "pool_find_tag",
             json!({ "tag": candidate, "session_id": session, "limit": 8 }),
             POOL_CALL_BUDGET,
         );
-        let lfh = found["chunks"]
+        let lfh: Vec<u64> = found["chunks"]
             .as_array()
             .into_iter()
             .flatten()
-            .find(|chunk| chunk["backend"] == "lfh")
-            .and_then(|chunk| chunk["header_address"].as_str())
-            .and_then(|address| u64::from_str_radix(address.trim_start_matches("0x"), 16).ok());
-        if let Some(address) = lfh {
-            anchor = Some(address);
-            anchor_tag = candidate.clone();
-            break;
-        }
-    }
-    let anchor = anchor.unwrap_or_else(|| {
-        panic!(
-            "none of the census's first {POOL_ORACLE_TAG_CANDIDATES} tags ({tags:?}) has an \
-             LFH-backed chunk to anchor on, so the LFH half of the decoder cannot be put to the \
-             engine at all. That is a failure rather than a skip: a live kernel with no LFH \
-             allocation is not a thing, so this is a walk that decoded none of them."
-        )
-    });
-    let tag = anchor_tag.as_str();
-
-    // Walk *forward* through the region rather than staying on the anchor's page. An LFH
-    // subsegment of 171 blocks spans twenty-odd pages, and the slots whose bitmap bits were read
-    // wrongly are the high ones — pages an allocated anchor is nowhere near, since a block the
-    // walk got wrong is one it called free and so never handed back.
-    let mut compared = 0usize;
-    let mut disagreed = 0usize;
-    let mut unreadable: Vec<String> = Vec::new();
-    let mut big_pages = BigPageOracle::default();
-    for step in POOL_ORACLE_PAGE_STEPS {
-        let page = (anchor & !0xfff) + step * 0x1000;
-        let command = format!("!pool {page:#x}");
-        let call = server.call_tool(
-            "execute",
-            json!({ "command": command, "session_id": session }),
-            POOL_CALL_BUDGET,
-        );
-        if is_tool_error(&call) {
-            unreadable.push(format!("{page:#x}: `!pool` failed"));
-            continue;
-        }
-        let answer = text_of(&call["result"]).replace(&command, "");
-        let mut on_this_page = 0usize;
-        for line in answer.lines() {
-            // Checked before the per-page cap and before the `(Allocated)` filter: a big-pool
-            // allocation is a *different line shape*, `!pool` prints at most one of them per
-            // page, and it names the allocation rather than the page asked about — so several
-            // steps inside one allocation all name it and it is compared once.
-            big_pages.compare(server, session, line);
-            if on_this_page >= POOL_ORACLE_PER_PAGE {
-                break;
+            .filter(|chunk| chunk["backend"] == "lfh")
+            .filter_map(|chunk| chunk["header_address"].as_str())
+            .filter_map(|address| u64::from_str_radix(address.trim_start_matches("0x"), 16).ok())
+            .collect();
+        for anchor in lfh {
+            if enough(compared, stepped) || anchors.len() >= POOL_ORACLE_MAX_ANCHORS {
+                break 'tags;
             }
-            let line = line.trim_start();
-            // Only blocks the engine calls allocated. A false *free* is the failure being hunted,
-            // so the engine's "allocated" is the claim worth putting back to the walk.
-            if !line.contains("(Allocated)") {
+            // Walk *forward* through the region rather than staying on the anchor's page. An LFH
+            // subsegment of 171 blocks spans twenty-odd pages, and the slots whose bitmap bits
+            // were read wrongly are the high ones — pages an allocated anchor is nowhere near,
+            // since a block the walk got wrong is one it called free and so never handed back.
+            let pages: Vec<(u64, bool)> = POOL_ORACLE_PAGE_STEPS
+                .iter()
+                .map(|step| ((anchor & !0xfff) + step * 0x1000, *step != 0))
+                .filter(|(page, _)| !pages_asked.contains(page))
+                .collect();
+            if pages.is_empty() {
                 continue;
             }
-            let Some(header) = line
-                .trim_start_matches('*')
-                .split_whitespace()
-                .next()
-                .and_then(|address| u64::from_str_radix(&address.replace('`', ""), 16).ok())
-            else {
-                continue;
-            };
-            // `!pool` names the header; the tools are asked about the payload, as a caller holds
-            // it. A `_POOL_HEADER` is 0x10 and every block listed this way carries one.
-            let payload = header + 0x10;
-            let chunk = server.tool_data(
-                "pool_chunk",
-                json!({ "address": format!("{payload:#x}"), "session_id": session }),
-                POOL_CALL_BUDGET,
-            );
-            if chunk["covered"] != true {
-                // A live walk's coverage is legitimately partial, so an address it never reached
-                // is not a disagreement about state.
-                unreadable.push(format!("{payload:#x}: not covered by the walk"));
-                continue;
-            }
-            let ours = chunk["chunk"]["state"].as_str().unwrap_or_default();
-            if ours != "allocated" {
-                disagreed += 1;
-                eprintln!(
-                    "DISAGREE {payload:#x}: `!pool` says allocated, this walk says `{ours}`\n  {line}"
+            let before = compared;
+            for (page, away_from_anchor) in pages {
+                pages_asked.insert(page);
+                let command = format!("!pool {page:#x}");
+                let call = server.call_tool(
+                    "execute",
+                    json!({ "command": command, "session_id": session }),
+                    POOL_CALL_BUDGET,
                 );
+                if is_tool_error(&call) {
+                    unreadable.push(format!("{page:#x}: `!pool` failed"));
+                    continue;
+                }
+                let answer = text_of(&call["result"]).replace(&command, "");
+                let mut on_this_page = 0usize;
+                for line in answer.lines() {
+                    // Checked before the per-page cap and before the `(Allocated)` filter: a big-pool
+                    // allocation is a *different line shape*, `!pool` prints at most one of them per
+                    // page, and it names the allocation rather than the page asked about — so several
+                    // steps inside one allocation all name it and it is compared once.
+                    big_pages.compare(server, session, line);
+                    if on_this_page >= POOL_ORACLE_PER_PAGE {
+                        break;
+                    }
+                    let line = line.trim_start();
+                    // Only blocks the engine calls allocated. A false *free* is the failure being hunted,
+                    // so the engine's "allocated" is the claim worth putting back to the walk.
+                    if !line.contains("(Allocated)") {
+                        continue;
+                    }
+                    let Some(header) = line
+                        .trim_start_matches('*')
+                        .split_whitespace()
+                        .next()
+                        .and_then(|address| {
+                            u64::from_str_radix(&address.replace('`', ""), 16).ok()
+                        })
+                    else {
+                        continue;
+                    };
+                    // `!pool` names the header; the tools are asked about the payload, as a caller holds
+                    // it. A `_POOL_HEADER` is 0x10 and every block listed this way carries one.
+                    let payload = header + 0x10;
+                    let chunk = server.tool_data(
+                        "pool_chunk",
+                        json!({ "address": format!("{payload:#x}"), "session_id": session }),
+                        POOL_CALL_BUDGET,
+                    );
+                    if chunk["covered"] != true {
+                        // A live walk's coverage is legitimately partial, so an address it never reached
+                        // is not a disagreement about state.
+                        unreadable.push(format!("{payload:#x}: not covered by the walk"));
+                        continue;
+                    }
+                    let ours = chunk["chunk"]["state"].as_str().unwrap_or_default();
+                    if ours != "allocated" {
+                        disagreed += 1;
+                        eprintln!(
+                            "DISAGREE {payload:#x}: `!pool` says allocated, this walk says `{ours}`\n  {line}"
+                        );
+                    }
+                    compared += 1;
+                    if away_from_anchor {
+                        stepped += 1;
+                    }
+                    on_this_page += 1;
+                }
             }
-            compared += 1;
-            on_this_page += 1;
+            anchors.push(format!(
+                "`{candidate}` at {anchor:#x}: {} compared",
+                compared - before
+            ));
         }
     }
+    assert!(
+        !anchors.is_empty(),
+        "none of the census's first {POOL_ORACLE_TAG_CANDIDATES} tags ({tags:?}) has an \
+         LFH-backed chunk to anchor on, so the LFH half of the decoder cannot be put to the \
+         engine at all. That is a failure rather than a skip: a live kernel with no LFH \
+         allocation is not a thing, so this is a walk that decoded none of them."
+    );
     // A text parse that matches nothing is indistinguishable from a target on which everything
     // agreed, so comparing nothing fails rather than skips. And this assertion lives at the
     // helper's own level: the first live run had it nested inside a "walk completed" arm, which a
     // `partial` walk skipped whole, and the test passed having compared nothing.
     assert!(
         compared >= POOL_ORACLE_MINIMUM,
-        "anchored on `{tag}` at {anchor:#x}, only {compared} block(s) could be compared against \
-         `!pool` — fewer than the {POOL_ORACLE_MINIMUM} this needs to mean anything. What went \
-         wrong: {unreadable:?}"
+        "anchored on {anchors:?}, only {compared} block(s) could be compared against `!pool` — \
+         fewer than the {POOL_ORACLE_MINIMUM} this needs to mean anything. What went wrong: \
+         {unreadable:?}"
+    );
+    assert!(
+        stepped >= POOL_ORACLE_MINIMUM_STEPPED,
+        "anchored on {anchors:?}, only {stepped} of the {compared} comparisons came from a page \
+         stepped to away from its anchor, against the {POOL_ORACLE_MINIMUM_STEPPED} required. \
+         An anchor's own page is where the decoder was always right."
     );
     assert_eq!(
         disagreed, 0,
@@ -20835,7 +20894,10 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
          walk (lines above). A live allocated object reported as freed is the worst direction for \
          these tools to be wrong in, and it is what `FOLLOWUPS.md` item 96 was about."
     );
-    println!("{compared} block(s) the engine calls allocated agreed with this walk");
+    println!(
+        "{compared} block(s) the engine calls allocated agreed with this walk, anchored on \
+         {anchors:?}"
+    );
     big_pages.sample_the_table(server, session);
     big_pages.assert_agreement();
 }

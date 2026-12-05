@@ -1,5 +1,8 @@
 param(
-    [string]$Exe = "$PSScriptRoot\..\target\release\windbg-mcp.exe"
+    [string]$Exe = "$PSScriptRoot\..\target\release\windbg-mcp.exe",
+    # A UDP port nothing on this host is using. The script holds it itself, so no target and no
+    # debugger package are involved.
+    [int]$Port = 50000
 )
 $ErrorActionPreference = "Stop"
 
@@ -44,11 +47,20 @@ function Call([string]$name, $toolArgs, [int]$t = 60000) {
     $p = @{ name = $name; arguments = $toolArgs }
     return Send-Request "tools/call" $p $t
 }
+# A tool that fails answers with a *result* carrying isError, not a JSON-RPC error; the latter is
+# kept for a request the protocol itself refused.
+function Get-Message($resp) {
+    if ($resp.error) { return $resp.error.message }
+    return ($resp.result.content | Where-Object { $_.type -eq 'text' } | ForEach-Object { $_.text }) -join "`n"
+}
+function Test-Failed($resp) {
+    return [bool]$resp.error -or ($resp.result.isError -eq $true)
+}
 function Report([string]$label, $resp, [string]$expectSubstr) {
     Write-Host "`n--- $label ---" -ForegroundColor Yellow
-    $msg = $null
-    if ($resp.error) { $msg = $resp.error.message; Write-Host "error.message: $msg" }
-    elseif ($resp.result.content) { $msg = ($resp.result.content | Where-Object { $_.type -eq 'text' } | ForEach-Object { $_.text }) -join "`n"; Write-Host "result: $msg" }
+    $msg = Get-Message $resp
+    if ($resp.error) { Write-Host "error.message: $msg" }
+    else { Write-Host "result (isError=$(Test-Failed $resp)): $msg" }
     if ($expectSubstr) {
         if ($msg -match [regex]::Escape($expectSubstr)) { Write-Host "PASS: contains '$expectSubstr'" -ForegroundColor Green }
         else { Write-Host "FAIL: expected '$expectSubstr'" -ForegroundColor Red }
@@ -60,34 +72,40 @@ try {
     Send-Notification "notifications/initialized" $null
 
     Write-Host "`n========== BUG 2: execution control with no debuggee must not crash ==========" -ForegroundColor Magenta
-    Report "go (no target)"         (Call "go" @{})        "No active debuggee"
-    Report "step_into (no target)"  (Call "step_into" @{}) "No active debuggee"
-    Report "step_over (no target)"  (Call "step_over" @{}) "No active debuggee"
+    Report "go (no target)"         (Call "go" @{})        "no debug session is open"
+    Report "step_into (no target)"  (Call "step_into" @{}) "no debug session is open"
+    Report "step_over (no target)"  (Call "step_over" @{}) "no debug session is open"
     # Liveness probe: if the process had crashed on the go calls above, this throws "SERVER CLOSED STDOUT".
     Report "modules (server still alive?)" (Call "modules" @{}) $null
     Write-Host "[verify] server survived execution-control-with-no-debuggee calls" -ForegroundColor Green
 
     Write-Host "`n========== BUG 1: attach failure must be a clean error, not a panic ==========" -ForegroundColor Magenta
-    # Occupy UDP 50000 with a background kd so windbg-mcp's AttachKernel fails (port in use).
-    $kd  = "C:\Program Files\WindowsApps\Microsoft.WinDbg_1.2603.20001.0_x64__8wekyb3d8bbwe\amd64\kd.exe"
-    $key = "<KDNET-KEY>" # replace with your target's KDNET key to exercise this path
-    $kdout = "$PSScriptRoot\..\target\kd_hold.out"
-    $kp = $null
-    if (Test-Path $kd) {
-        $kp = Start-Process -FilePath $kd -ArgumentList ('-k net:port=50000,key=' + $key) -RedirectStandardOutput $kdout -PassThru -WindowStyle Hidden
-        Start-Sleep -Seconds 3  # let kd bind the port
-        $bound = Get-NetUDPEndpoint -LocalPort 50000 -ErrorAction SilentlyContinue
-        Write-Host "[verify] port 50000 held by kd pid=$($kp.Id): $([bool]$bound)"
-    } else { Write-Host "[verify] kd.exe not found; attach will hit no_debuggee path instead" }
-
-    $r = Call "attach_kernel" @{ connection = "net:port=50000,key=$key" } 90000
+    # Hold the KDNET port here, exclusively, so the attach fails on its bind (0x80004005) at once.
+    # An attach that bound the port would instead wait for a target that is never coming. This
+    # used to start kd.exe from a hard-coded WinDbg package path, which stopped existing when the
+    # package updated, and then quietly tested a different failure.
+    if (Get-NetUDPEndpoint -LocalPort $Port -ErrorAction SilentlyContinue) {
+        throw "UDP $Port is already in use on this host; choose a free one with -Port"
+    }
+    $udp = New-Object System.Net.Sockets.UdpClient
+    $udp.ExclusiveAddressUse = $true
+    $udp.Client.Bind((New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, $Port)))
+    Write-Host "[verify] UDP $Port held by this script"
+    try {
+        # The key is a placeholder: the attach fails before any packet would carry it.
+        $r = Call "attach_kernel" @{ connection = "net:port=$Port,key=<KDNET-KEY>" } 90000
+    }
+    finally { $udp.Close() }
     Report "attach_kernel (port held / failure path)" $r $null
-    $m = if ($r.error) { $r.error.message } else { "" }
+    $m = Get-Message $r
     if ($m -match 'panic') { Write-Host "FAIL: still panics ($m)" -ForegroundColor Red }
-    elseif ($m -match 'attach|Failed to attach|Not implemented|0x') { Write-Host "PASS: clean error, no panic" -ForegroundColor Green }
-    else { Write-Host "NOTE: unexpected: $m" -ForegroundColor Yellow }
+    elseif (-not (Test-Failed $r)) { Write-Host "FAIL: the attach did not fail with the port held" -ForegroundColor Red }
+    else { Write-Host "PASS: clean error, no panic" -ForegroundColor Green }
 
-    if ($kp -and -not $kp.HasExited) { Stop-Process -Id $kp.Id -Force -ErrorAction SilentlyContinue }
+    # A failed attach that claimed no target must not leave a worker behind.
+    $status = Get-Message (Call "session_status" @{})
+    if ($status -match 'engine pid (\d+)') { Write-Host "FAIL: a session survived the failed attach (engine pid $($Matches[1]))" -ForegroundColor Red }
+    else { Write-Host "PASS: no session left behind" -ForegroundColor Green }
 
     Write-Host "`n[verify] done" -ForegroundColor Green
 }

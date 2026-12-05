@@ -210,6 +210,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `session_id`. Each path is now resolved once, up front. The server is stopped with
   `taskkill /T /F` instead of `Process.Kill($true)`, which exists only on .NET Core and threw
   under Windows PowerShell 5.1.
+- **`examples/ctrl_c_teardown.ps1` and `examples/verify_fixes.ps1` reported FAIL against a server
+  that behaved correctly.** The Ctrl+C script looked for the worker's "supervisor is gone" log line.
+  Since 0.24.0 a worker's stderr is a pipe the supervisor forwards, and the Ctrl+C that ends the
+  supervisor ends the forwarder too, so that line cannot arrive. It now reads the worker's exit
+  code: 0 from the release path, against `STATUS_CONTROL_C_EXIT` for a worker the Ctrl+C killed.
+  `verify_fixes.ps1` expected wording the server no longer prints. It read a failed tool call's
+  `error.message`, where a failure now arrives as a result with `isError`, and it started `kd.exe`
+  from a WinDbg package path that an update had removed. It now holds the KDNET port itself and
+  also checks that the failed attach left no session behind.
+- **The live pool-walk oracle tries further anchors before failing on its minimum.**
+  `a_live_kernel_pool_walk_is_bounded_and_leaves_its_session_usable` compared only the pages near
+  one LFH anchor. A long-running guest's anchor can hold fewer than the eight allocated blocks the
+  test requires. The test then failed with no disagreement, and v0.24.0 failed identically against
+  the same guest. Every LFH chunk a candidate tag returns is now an anchor, and comparisons are
+  pooled across anchors until the minimum is met. Each page is asked about once, so no block counts
+  twice. Half the minimum must still come from pages stepped to away from an anchor, which one
+  anchor used to guarantee by construction. A single disagreement still fails the test.
 
 ## [0.24.0] - 2026-11-05
 
