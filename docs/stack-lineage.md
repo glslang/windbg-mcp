@@ -60,9 +60,10 @@ TID named by the caller. On a dump, `context` chooses the debugger's current
 thread or the typed stored-exception context. Kernel targets, bare PE image
 targets, TTD replays, x86/WoW64 and ARM64 are refused by name.
 
-A named live/dump thread is selected through dbgscope's typed OS-TID guard. A
-stored exception is selected through its distinct typed event guard because the
-event carries DbgEng process-relative engine ids, not host ids. Both restore the
+A named live/dump thread is resolved through dbgscope's typed `(engine id,
+system tid)` inventory and selected under its debugger-context guard. A stored
+exception supplies its DbgEng process-relative engine ids directly under the
+same guard; those ids are never treated as host ids. Both paths restore the
 original process, thread and scope; the call does not move execution or leave
 debugger selection changed.
 
