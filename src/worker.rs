@@ -18564,13 +18564,17 @@ fn driver_surface(e: &DebugEngine, driver: &str, deadline: Instant) -> Result<Ou
     // both would report nothing for the case the field exists for. The scan's own answer is read
     // back out of its section rather than recomputed: it already holds the only import table this
     // call read, and re-deriving a figure downstream measures the re-derivation.
-    let framework = surface::compose_framework(
+    let mut framework = surface::compose_framework(
         dispatch_framework,
         hazards
             .hazards
             .as_ref()
             .and_then(|scan| scan.framework.as_ref()),
-    );
+    )
+    .map(Into::into);
+    if let Some(framework) = &mut framework {
+        recover_driver_framework_callbacks(e, framework, &devices, &mut locate, deadline);
+    }
 
     let report = structured::DriverSurface {
         images: attributor.images(),
@@ -18591,6 +18595,254 @@ fn driver_surface(e: &DebugEngine, driver: &str, deadline: Instant) -> Result<Ou
     // Fenced once, at the top: the composite embeds `ioctl::render` and `hazards::render`,
     // and a fence inside a fence closes the outer one early.
     Ok(Output::typed(fenced(&surface::render(&report)), report))
+}
+
+/// Add the part of a KMDF answer that only a live worker can supply.
+///
+/// Recognition and layout decoding stay engine-free in [`crate::framework`]. This boundary finds
+/// the exact runtime image, supplies target reads, and turns callback addresses into the same
+/// module+RVA coordinates as the rest of `driver_surface`. A recognised framework is never removed
+/// because this enrichment cannot run: an unknown build is an explicit `unavailable` subsection.
+fn recover_driver_framework_callbacks(
+    e: &DebugEngine,
+    framework: &mut structured::DriverSurfaceFramework,
+    devices: &structured::DevicesSection,
+    locate: &mut impl FnMut(u64) -> structured::CodeLocation,
+    deadline: Instant,
+) {
+    if framework.recognition.framework != crate::framework::Framework::Kmdf.name() {
+        return;
+    }
+
+    let modules = match e.modules() {
+        Ok(modules) => modules,
+        Err(why) => {
+            framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                status: structured::SectionStatus::Error,
+                note: format!(
+                    "the loaded-module inventory could not be read, so the exact KMDF runtime \
+                     identity and its callback layout could not be established: {why}"
+                ),
+                devices: Vec::new(),
+                callback_count: 0,
+                cap_hit: false,
+                stopped: None,
+            });
+            return;
+        }
+    };
+    let named = framework
+        .recognition
+        .dispatch_image
+        .as_deref()
+        .and_then(|name| {
+            modules
+                .iter()
+                .find(|module| module.name.eq_ignore_ascii_case(name))
+        });
+    let candidates = modules
+        .iter()
+        .filter(|module| {
+            [module.name.as_str(), module.image_name.as_str()]
+                .into_iter()
+                .any(|name| {
+                    crate::framework::image_is(name) == Some(crate::framework::Framework::Kmdf)
+                })
+        })
+        .collect::<Vec<_>>();
+    let module = match named {
+        Some(module) => module,
+        None if candidates.len() == 1 => candidates[0],
+        None => {
+            framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                status: structured::SectionStatus::Unavailable,
+                note: match candidates.len() {
+                    0 => "the driver was recognised as KMDF, but no loaded `Wdf01000.sys` \
+                          module was available to establish a callback layout identity"
+                        .to_string(),
+                    count => format!(
+                        "the driver was recognised as KMDF, but {count} loaded modules matched \
+                         `Wdf01000.sys`; no ambiguous image was used as a callback layout identity"
+                    ),
+                },
+                devices: Vec::new(),
+                callback_count: 0,
+                cap_hit: false,
+                stopped: None,
+            });
+            return;
+        }
+    };
+    let machine = match e.processor_type() {
+        Ok(machine) => machine,
+        Err(why) => {
+            framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                status: structured::SectionStatus::Error,
+                note: format!(
+                    "the target architecture could not be read, so no architecture-specific KMDF \
+                     callback layout was selected: {why}"
+                ),
+                devices: Vec::new(),
+                callback_count: 0,
+                cap_hit: false,
+                stopped: None,
+            });
+            return;
+        }
+    };
+    let build = crate::framework::ImageBuild {
+        machine,
+        timestamp: module.timestamp,
+        size: module.size,
+        checksum: module.checksum,
+    };
+    let addresses = devices
+        .devices
+        .iter()
+        .filter_map(|device| {
+            device
+                .address
+                .strip_prefix("0x")
+                .and_then(|digits| u64::from_str_radix(digits, 16).ok())
+        })
+        .collect::<Vec<_>>();
+    let survey = match crate::framework::recover_kmdf_callbacks(
+        build,
+        &addresses,
+        |address, size| e.read_memory(address, size).ok(),
+        || {
+            attribution_stop(e, deadline).map(|why| match why {
+                structured::WalkHalt::Deadline => crate::walk::Halt::Deadline,
+                structured::WalkHalt::Interrupted => crate::walk::Halt::Interrupted,
+            })
+        },
+    ) {
+        Ok(survey) => survey,
+        Err(unsupported) => {
+            framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                status: structured::SectionStatus::Unavailable,
+                note: format!(
+                    "{unsupported}. Framework recognition is preserved, but callback state was \
+                     not read: this server never substitutes a nearby framework layout."
+                ),
+                devices: Vec::new(),
+                callback_count: 0,
+                cap_hit: false,
+                stopped: None,
+            });
+            return;
+        }
+    };
+
+    framework.runtime = Some(structured::FrameworkRuntime {
+        image: module.name.clone(),
+        version: survey.version.to_string(),
+        machine: build.machine,
+        checksum: build.checksum,
+        identity: Attributor::identity(e, module),
+    });
+    let stopped = survey.stopped.map(|why| match why {
+        crate::walk::Halt::Deadline => structured::WalkHalt::Deadline,
+        crate::walk::Halt::Interrupted => structured::WalkHalt::Interrupted,
+    });
+    let has_issues = survey
+        .devices
+        .iter()
+        .any(|device| !device.issues.is_empty());
+    let short = survey.cap_hit
+        || stopped.is_some()
+        || has_issues
+        || survey.devices.len() != addresses.len()
+        || devices.status != structured::SectionStatus::Ok
+        || addresses.len() != devices.devices.len();
+    let status = if stopped.is_some() && survey.devices.is_empty() && !addresses.is_empty() {
+        structured::SectionStatus::Error
+    } else if short {
+        structured::SectionStatus::Partial
+    } else {
+        structured::SectionStatus::Ok
+    };
+    let recovered = survey
+        .devices
+        .into_iter()
+        .map(|device| map_framework_device(device, locate))
+        .collect::<Vec<_>>();
+    let callback_count = recovered
+        .iter()
+        .map(|device| {
+            device.callbacks.len()
+                + device
+                    .file_objects
+                    .iter()
+                    .map(|file| file.callbacks.len())
+                    .sum::<usize>()
+                + device
+                    .queues
+                    .iter()
+                    .map(|queue| queue.callbacks.len())
+                    .sum::<usize>()
+        })
+        .sum();
+    framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+        status,
+        note: "these are non-null registered candidate methods read from this exact KMDF \
+               runtime's measured per-device file-object and queue state. They are not a complete \
+               request route: a class extension may own one, and a manual queue may be consumed \
+               from code that is not registered in these slots."
+            .to_string(),
+        devices: recovered,
+        callback_count,
+        cap_hit: survey.cap_hit,
+        stopped,
+    });
+}
+
+fn map_framework_device(
+    device: crate::framework::RawDeviceCallbacks,
+    locate: &mut impl FnMut(u64) -> structured::CodeLocation,
+) -> structured::FrameworkDeviceCallbacks {
+    structured::FrameworkDeviceCallbacks {
+        device: structured::addr(device.device),
+        framework_device: device.framework_device.map(structured::addr),
+        callbacks: map_framework_callbacks(device.callbacks, locate),
+        file_objects: device
+            .file_objects
+            .into_iter()
+            .map(|file| structured::FrameworkFileObjectCallbacks {
+                address: structured::addr(file.address),
+                callbacks: map_framework_callbacks(file.callbacks, locate),
+            })
+            .collect(),
+        queues: device
+            .queues
+            .into_iter()
+            .map(|queue| structured::FrameworkQueueCallbacks {
+                address: structured::addr(queue.address),
+                dispatch: match queue.dispatch {
+                    0 => "invalid".to_string(),
+                    1 => "sequential".to_string(),
+                    2 => "parallel".to_string(),
+                    3 => "manual".to_string(),
+                    value => format!("unknown_{value:#x}"),
+                },
+                callbacks: map_framework_callbacks(queue.callbacks, locate),
+            })
+            .collect(),
+        issues: device.issues,
+    }
+}
+
+fn map_framework_callbacks(
+    callbacks: Vec<crate::framework::RawCallback>,
+    locate: &mut impl FnMut(u64) -> structured::CodeLocation,
+) -> Vec<structured::FrameworkCallback> {
+    callbacks
+        .into_iter()
+        .map(|callback| structured::FrameworkCallback {
+            role: callback.role,
+            location: locate(callback.address),
+        })
+        .collect()
 }
 
 /// What a section that asked and was refused reports: the failure's **own** message, unchanged.

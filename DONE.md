@@ -177,6 +177,7 @@ reads — so the entry records the split as it was measured.
 - [Item 103](#103-windbg-mcp-h5b--expose-the-secure-kernel-reads-without-forcing-them-through-dbgeng--done-2026-10-02) — [windbg-mcp] H5b — expose the Secure Kernel reads, without forcing them through DbgEng — done (2026-10-02)
 - [Item 106](#106-windbg-mcp-a-tool-group-every-caller-pays-for-and-few-can-use--done-2026-10-09) — [windbg-mcp] A tool group every caller pays for and few can use — done (2026-10-09)
 - [Item 107](#107-windbg-mcp-a-misspelt-tool-argument-is-silently-ignored-and-the-call-answers-status-ok--done-2026-10-02) — [windbg-mcp] A misspelt tool argument is silently ignored, and the call answers `status: ok` — done (2026-10-02)
+- [Item 108](#108-windbg-mcp-a-kmdf-drivers-real-callbacks--done-2026-12-05) — [windbg-mcp] A KMDF driver's real callbacks — done (2026-12-05)
 - [Item 92](#92-windbg-mcp-an-a64-conditional-compare-chain-is-a-compare-chain-the-walk-does-not-read--done-2026-10-02) — [windbg-mcp] An A64 conditional-compare chain is a compare chain the walk does not read — done (2026-10-02)
 - [Item 109](#109-windbg-mcp-the-server-can-walk-a-call-graph-forward-and-find-calls-to-imports-and-cannot-answer-who-calls-this-address--done-2026-10-04) — [windbg-mcp] The server can walk a call graph forward and find calls to imports, and cannot answer "who calls this address" — done (2026-10-04)
 - [Item 110](#110-windbg-mcp-initialized-secure-kernel-stopstep--done-2026-10-12) — [windbg-mcp] Initialized Secure Kernel stop/step — done (2026-10-12)
@@ -9190,6 +9191,55 @@ asks of any schema change. Both goldens re-recorded; the shape golden's whole di
 
 Verified on the ARM64 bench: `cargo test` is **1,124 unit tests and 132 `mcp_smoke`**, 0 failed, and
 the dump tier green beside it.
+
+## 108. [windbg-mcp] A KMDF driver's real callbacks — **done** (2026-12-05)
+
+**Repo:** `windbg-mcp`. **Origin:** item 103's S5o gate, 2026-09-29. Step 1 landed on
+2026-10-02: `driver_surface`, `driver_hazards`, `ioctl_map`, and
+`reachable_from_dispatch` recognise a KMDF client from independent bind-import and dispatch-table
+tells. That fixed the wrong assumption that a KMDF client's `MajorFunction` entries are its own,
+but deliberately stopped short of claiming where the client's callbacks were. This close is step
+2—the measured per-device callback state—and step 3, distinct UMDF recognition.
+
+**What landed.** `driver_surface` alone extends its framework section with `runtime` and
+`callbacks`. The runtime carries module, version, machine, checksum and ordinary image identity.
+The callback answer carries an independent status, per-WDM-device validated `FxDevice`,
+file-object and I/O-queue records, queue dispatch mode, callback role, live address and module+RVA;
+per-device issues, caps and stops preserve a useful first device when another is malformed or
+unreadable. The other three tools retain the smaller recognition-only schema because they have no
+live driver object from which to supply these fields.
+
+**The layout is admitted by identity, never proximity.** The first decoder accepts only ARM64
+`Wdf01000.sys 1.35.26100.3323`: machine `0xaa64`, PE timestamp `0x13a4411b`, image size
+`0xd7000`, and checksum `0x000dd168`; the measured PDB identity is
+`BE2182AEE4BF10214FB829CC4DA0FBDF1`. Each selector field has a one-field mismatch test and every
+mismatch refuses before the target-read closure is called. The walk validates internal object
+types and sizes, WDM/FxDevice and package back-pointers, and both directions of every list link. A
+bad record is evidence attached to its device, not an empty callback set and not a reason to drop
+another device.
+
+**The answer is candidates, not a route table.** It reports non-null registered methods in the
+measured device, file-object and queue slots. A class extension may own one, and a manual queue may
+be consumed by code registered in none of them, so an absent role never says a request has no
+handler and no row claims which callback a particular request reaches. That is the boundary seven
+step-1 review findings had been converging on; implementing it did not license the stronger claim.
+
+**Live acceptance passed on 2026-12-05** against the ARM64 `Windows 11 Debuggee` Parallels VM over
+serial KD. `\\Driver\\vdrvroot` reported the exact runtime above, a parallel queue at
+`0xffffe30b7701e020`, and `io_device_control` at `vdrvroot+0xa2b0`, rather than the shared framework
+dispatcher. The WDM control `\\Driver\\mountmgr` carried no framework section and retained its own
+`IRP_MJ_DEVICE_CONTROL` at `mountmgr+0x19f10` with the existing IOCTL map. Opening
+`WUDFx02000.dll` as an image target and mapping `FxFrameworkEntryUm` reported `umdf` with tell
+`framework_image` and applied no KMDF layout. The COM-only maintainer capture and the retained
+identity/result contract are in [`docs/framework-drivers.md`](docs/framework-drivers.md).
+
+**What W8 evaluated and did not add.** PnP/power state, device stacks, outstanding IRPs, and
+Driver Verifier have stable typed inputs already covered by `driver_surface`, `device_object`, and
+`hang_triage`; their remaining facts are extension-owned, build-sensitive views through `!wdfkd`,
+`!devstack`, `!irp`/`!irpfind`, and `!verifier`/`!deadlock`. They remain reachable through
+`execute`. Wrapping that text would add no stable join and would advertise portability the evidence
+does not support; parsing a measured stable subset with provenance and incomplete rows remains W3
+v2's lock-adapter gate. Full WDF and Verifier command parity was explicitly outside the roadmap.
 
 ## 109. [windbg-mcp] The server can walk a call graph forward and find calls to imports, and cannot answer "who calls this address" — done (2026-10-04)
 

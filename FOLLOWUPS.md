@@ -32,11 +32,9 @@ across two files. **Which items those are is on their index lines
 below**, and is not enumerated here as well: `DONE.md` kept a second copy of both lists and had
 drifted three items behind this one by the time the index was written.
 
-Three of them carry something a marker cannot. Item 35 leaves a judgement call open. Item 100
+Two of them carry something a marker cannot. Item 35 leaves a judgement call open. Item 100
 answers its own question against itself — the walk it was filed about turns out to be right, and
-what the run found instead went into item 98, now in [`DONE.md`](./DONE.md). And item 108's
-first step landed on 2026-10-02, so its entry now carries what that step measured, what step 2
-should start from, and the three claims of its own that measurement did not support.
+what the run found instead went into item 98, now in [`DONE.md`](./DONE.md).
 
 Items are roughly ordered by how soon they're worth doing, within each cluster.
 
@@ -75,7 +73,6 @@ reopen it). An unmarked line is simply open.
 - [Item 97](#97-dbgscope-an-lfh-block-awaiting-a-delayed-free-is-reported-allocated) — [dbgscope] An LFH block awaiting a delayed free is reported allocated
 - [Item 100](#100-dbgscope-the-vs-chunk-chain-comes-apart-on-29671--the-targets-paging-not-the-build) — [dbgscope] The VS chunk chain comes apart on 29671 — the target's paging, not the build — **declined** (2026-09-24)
 - [Item 104](#104-windbg-mcp-a-fingerprint-field-that-was-refused-is-indistinguishable-from-one-that-does-not-apply) — [windbg-mcp] A fingerprint field that was *refused* is indistinguishable from one that does not apply
-- [Item 108](#108-windbg-mcp-a-kmdf-drivers-real-callbacks--step-1-landed-the-frameworks-per-device-config-is-what-is-left) — [windbg-mcp] A KMDF driver's real callbacks — step 1 landed, the framework's per-device config is what is left — **half landed**
 - [Item 113](#113-windbg-mcp-the-device-descriptor-sweeps-own-figures-do-not-add-up) — [windbg-mcp] The `\Device` descriptor sweep's own figures do not add up
 - [Item 114](#114-dbgscope-a-big-pool-entry-in-no-region-the-walk-discovers) — [dbgscope] A big-pool entry in no region the walk discovers
 - [Item 117](#117-windbg-mcp-the-kd-facade-pipe-has-only-the-default-acl-no-client-authentication-and-no-break-in) — [windbg-mcp] The KD facade pipe has only the default ACL, no client authentication and no break-in
@@ -1452,115 +1449,6 @@ Two consequences, and they point in opposite directions:
   for the batch's half of the decision. The measurement to take first is whether any of the three
   always-required queries can actually fail on an engine that answers `GetExecutionStatus` — none
   of this is reachable if they cannot, and nothing here has been able to make one do it.
-
-## 108. [windbg-mcp] A KMDF driver's real callbacks — step 1 landed, the framework's per-device config is what is left
-
-**Repo:** `windbg-mcp`. **Origin:** item 103's S5o gate, 2026-09-29, where it cost a gate's worth of
-detour and produced a wrong sentence in a checked-in document before review caught it. **Step 1
-landed 2026-10-02 and step 3 with it; this entry is narrowed to step 2**, which is the expensive half
-and was deliberately not started first.
-
-**What the tools assumed.** `driver_object`, `driver_surface` and the `MajorFunction[0x0e]` recipes
-in `skills/windbg-debugging/driver-ioctl.md` and `.claude/skills/live-kernel/SKILL.md` read a
-driver's dispatch out of `DRIVER_OBJECT->MajorFunction` and expected its entries to name routines
-**in that driver**; `ioctl_map` and `reachable_from_dispatch` are *handed* one of those entries as
-an address and inherit the expectation from whoever read the table. For a WDM driver the entries
-are the driver's. For a KMDF driver they are not — all 28 are the framework's — so
-`driver_object` reported a driver that dispatches nothing of its own, and `ioctl_map` started at one
-of those entries found no IOCTL switch because there is none there to find. None of that was *wrong*
-as a reading of the table; it was the tools answering a question the caller did not mean to ask,
-which is the same failure mode as item 107.
-
-### What step 1 shipped (2026-10-02)
-
-`src/framework.rs` recognises a framework from facts the tools already read, and `driver_surface`,
-`driver_hazards`, `ioctl_map` and `reachable_from_dispatch` each carry a `framework` field when one
-of them fires. **Two tells, because neither implies the other**: a `WdfVersionBind` import from
-`WdfLdr.sys` (a fact about the *image*, so it answers with no debuggee) and every `MajorFunction`
-entry read being in the framework's image (a fact about the *driver object*). `driver_surface`'s
-IOCTL section names the framework as the third reason a handler can sit outside the driver's image,
-beside the kernel's stub and a filter — the sentence that previously enumerated two and explained a
-KMDF table as one of them. Measured through the dev build against real images on 2026-10-02:
-`driver_hazards` on `Vid.sys` reports `kmdf` with tell `bind_import`; `ioctl_map` at
-`Wdf01000+0x51c90` reports `kmdf` with tell `framework_image` beside `case_count: 0`; and
-`Wdf01000.sys` and `mountmgr.sys` report no framework at all.
-
-**Absence is deliberately not a negative** anywhere: the field is added when a tell fires and nothing
-is added when none does, so an image whose import names could not be read is reported as a driver
-nothing said anything about rather than as a WDM driver.
-
-### What is left: step 2, the real callbacks
-
-The framework's per-device config holds them; the create/close/cleanup trio comes from the
-file-object config, and device control from an I/O queue's. This is structure-walking against
-`Wdf01000.sys`'s public types and is the part that wants a **measured layout per framework version**
-rather than a constant — `Wdf01000.sys` carries its own version line (1.35.26100.3323 on this bench)
-independent of the OS build, which is the trap to design around. Until it lands, the `framework`
-field tells a reader where *not* to look rather than where to look, and `docs/limitations.md` says so.
-
-**And do not scope step 2 against a list of callbacks, which is the one thing the step-1 PRs
-established at length.** `EvtIoDeviceControl` is not where a client's control codes necessarily are;
-neither is any other slot, nor any registered callback at all — a driver using a manual queue takes
-requests out of it in a worker or timer routine that was registered as nothing. So *"walk what the
-driver registered"* is not the scope either, and no enumeration this repo writes is the scope.
-`src/framework.rs`'s module docs hold what was measured about this build, as names to look for, and
-deliberately stop there; WDF's own documentation owns the taxonomy.
-
-**What that leaves is the shape of the answer, which is the conclusion worth carrying.** Step 2
-reports **candidate sites with what was read at each** rather than a single address, and it has to be
-able to say *"this driver's comparison was not located"* without that reading as "it has none".
-
-**Seven review findings across the two step-1 PRs went into that sentence**, every one of them
-correcting a claim of mine about which route is *the* route, what a route *must* do, or which list is
-complete — against a framework this repo does not own, in prose no code depends on, each correction
-becoming the next round's finding. The lesson is cheaper than the route table: a tool that cannot
-resolve a callback should not describe where the callback might be.
-
-**What step 1 measured that step 2 should start from**, stated as the reading rather than as an
-interpretation of it. Disassembled on this bench, `Wdf01000.sys 1.35.26100.3323`:
-`FxDevice::Dispatch(DEVICE_OBJECT*, IRP*)` takes the current `IO_STACK_LOCATION` from `[Irp+0xB8]`
-and reads its `MajorFunction` at `+0` and `MinorFunction` at `+1`. It then reaches
-`[[DeviceObject+0x40]-0x30]`, adds `0x170`, and walks the **linked list** whose head is there —
-`r9 = [r9]` per step. At each link it indexes by `3 * major` in qwords: `+0x10` of that triple is
-the handler, `+0x18` a count, `+0x20` a byte array the minor function is searched in. A link whose
-`+0x10` is null is skipped and the walk continues; otherwise the handler is called through
-`Wdf01000!_guard_dispatch_icall`. **So a per-major handler is a field reached through a list rather
-than a slot in a table**, and the walk that finds one is what step 2 has to write — whether those
-links are the "packages" KMDF's own naming calls them is an inference this reading does not settle.
-Separately, S5o traced an `IRP_MJ_CREATE` by hand as `FxDevice::Dispatch` → `FxPkgGeneral::OnCreate`
-→ the driver's file-object create callback, which is consistent with the above and is a second
-source rather than the same one.
-
-**Step 3 is answered and needs nothing.** UMDF is a different image again (`WUDFx02000.dll`, user
-mode) and is recognised nowhere; the `framework` note says so rather than implying coverage.
-
-### Three claims this entry made that measurement did not support
-
-Corrected here rather than quietly dropped, since this entry is what anyone picking step 2 up will
-read, and all three were written from the S5o gate rather than re-derived.
-
-- **"every in-box Hyper-V driver is KMDF"** — the old title, and false. Censused off disk on
-  2026-10-02: **132 of the 445** driver images in `System32\drivers` import `WdfVersionBind`, and of
-  25 Hyper-V-ish ones **13** do. `Vid`, `vmbus`, `vmbusr`, `vpci`, `vpcivsp`, `storvsp`, `vmstorfl`,
-  `vmgid`, `vmgencounter`, `vms3cap`, `hvcrash` are KMDF; `vmswitch`, `winhv`, `winhvr`, `hvsocket`,
-  `hvservice`, `vmbkmcl`, `vmbkmclr`, `vmbusproxy`, `VmsProxy`, `VmsProxyHNic`, `VMBusHID`,
-  `vmsvcext`, `videoprt` carry no bind import at all.
-- **"chosen per device by `FxDevice::_RequiresRemLock`"** — it is chosen per **major function**. The
-  fill loop at `FxDriver::Initialize+0x200` calls `_RequiresRemLock(cl, 0)` with `cl` being the major
-  index it is about to write, once per iteration.
-- **The fill is conditional, which the entry did not say.** `FxDriver::Initialize+0x1b8` is a
-  `test cl,2` on the driver config's flags with a `jne` over the whole loop —
-  `WdfDriverInitNoDispatchOverride` — so a KMDF client that sets it keeps a dispatch table of its
-  own. That is why step 1 reports two independent tells rather than inferring the table's contents
-  from the import.
-
-**Also worth knowing before step 2, and not about KMDF.** A library-only rule misclassifies the
-framework as its own client: `Wdf01000.sys` imports `WdfRegisterLibrary` and
-`WdfLdrDiagnosticsValueByNameAsULONG` from `WdfLdr.sys` and neither bind routine — and a name-only
-rule admits any image importing something *called* `WdfVersionBind` from anywhere, so the tell is
-**both**, which took a review round to get right. And `uf Wdf01000!FxDevice::Dispatch` fails `0x80040205` on this image because `x` matches
-that name twice — the routine and an inline caller inside `DispatchWithLock` — so anything driving
-the framework by symbol wants module+RVA.
 
 ## 113. [windbg-mcp] The `\Device` descriptor sweep's own figures do not add up
 

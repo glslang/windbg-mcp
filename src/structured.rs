@@ -147,7 +147,7 @@ pub fn addr(value: u64) -> String {
 }
 
 /// Shared PE matching metadata. This is not a cryptographic identity.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImageIdentity {
     pub timestamp: u32,
@@ -156,7 +156,7 @@ pub struct ImageIdentity {
     pub pdb: Option<CoordinatePdb>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatePdb {
     pub guid: String,
@@ -3946,7 +3946,7 @@ pub struct InstructionInfo {
 /// `docs/coordinates.md` gives: a bare virtual address is a fact about one boot of one machine,
 /// and everything a caller might do next with it — open the image in a disassembler, compare
 /// against a previous run, ask another tool — needs the module and the offset instead.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CodeLocation {
     /// The virtual address, as the debugger would print it.
     pub address: String,
@@ -4685,7 +4685,7 @@ pub struct ScannedRange {
 /// because review read it as client-facing, which it would be in most servers.)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DriverFramework {
-    /// Which framework, as `kmdf`.
+    /// Which framework, as `kmdf` or `umdf`.
     pub framework: String,
     /// What said so. **A list because the tells are independent**: one is a fact about the image
     /// and answers with no debuggee, the other is a fact about the driver object and answers only
@@ -4704,6 +4704,133 @@ pub struct DriverFramework {
     /// served `structuredContent` *instead of* the text — so a qualification only the renderer
     /// writes is one those clients never see.
     pub note: String,
+}
+
+/// Framework recognition plus the live per-device evidence only `driver_surface` can read.
+///
+/// A separate shape is a wire-surface boundary, not duplication: `driver_hazards`, `ioctl_map` and
+/// `reachable_from_dispatch` can recognise a framework without a live driver object, so advertising
+/// callback fields in their schemas would promise values those tools cannot produce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DriverSurfaceFramework {
+    #[serde(flatten)]
+    pub recognition: DriverFramework,
+    /// The exact framework runtime build used for callback recovery, where one was established.
+    ///
+    /// A framework name is not a layout identity. KMDF ships independently of the OS build, so
+    /// callback offsets are selected from this image identity and never from the kernel version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<FrameworkRuntime>,
+    /// Registered callback candidates recovered from measured framework state.
+    ///
+    /// An `unavailable` value preserves framework recognition while refusing an unmeasured layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callbacks: Option<FrameworkCallbackRecovery>,
+}
+
+impl From<DriverFramework> for DriverSurfaceFramework {
+    fn from(recognition: DriverFramework) -> Self {
+        Self {
+            recognition,
+            runtime: None,
+            callbacks: None,
+        }
+    }
+}
+
+/// The exact framework image a versioned decoder accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkRuntime {
+    /// The module name used to qualify symbols (`Wdf01000`).
+    pub image: String,
+    /// The framework file/product version measured for this exact image identity.
+    pub version: String,
+    /// PE `Machine`; callback layouts are admitted per architecture as well as per build.
+    pub machine: u32,
+    /// PE checksum from the live module table, part of the exact layout selector.
+    pub checksum: u32,
+    /// The PE identity used by the layout guard, plus PDB provenance where symbols supplied it.
+    pub identity: ImageIdentity,
+}
+
+/// Candidate client callbacks read from a framework driver's per-device state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkCallbackRecovery {
+    pub status: SectionStatus,
+    /// What was read, or why recovery was refused or incomplete.
+    pub note: String,
+    /// One row per WDM device object from the driver's chain.
+    pub devices: Vec<FrameworkDeviceCallbacks>,
+    /// Non-null registered methods across all device, file-object and queue records.
+    pub callback_count: usize,
+    /// A measured list bound was reached before a framework list ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cap_hit: bool,
+    /// The call stopped while framework state was being read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<WalkHalt>,
+}
+
+/// Framework state associated with one WDM `_DEVICE_OBJECT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkDeviceCallbacks {
+    /// The `_DEVICE_OBJECT` reported by the ordinary device-chain section.
+    pub device: String,
+    /// The internal `FxDevice` accepted by the measured layout, where it could be validated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub framework_device: Option<String>,
+    /// Device-level callbacks stored outside a file-object or queue record.
+    pub callbacks: Vec<FrameworkCallback>,
+    pub file_objects: Vec<FrameworkFileObjectCallbacks>,
+    pub queues: Vec<FrameworkQueueCallbacks>,
+    /// Target reads or invariants that failed for this device. Other devices still answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<String>,
+}
+
+/// One file-object configuration record and its registered methods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkFileObjectCallbacks {
+    pub address: String,
+    pub callbacks: Vec<FrameworkCallback>,
+}
+
+/// One KMDF I/O queue and the methods registered on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkQueueCallbacks {
+    /// The internal `FxIoQueue` address, which distinguishes queues on the same device.
+    pub address: String,
+    /// KMDF's dispatch mode (`sequential`, `parallel`, `manual`, or the measured numeric value).
+    pub dispatch: String,
+    pub callbacks: Vec<FrameworkCallback>,
+}
+
+/// One non-null method read from a measured framework callback slot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FrameworkCallback {
+    pub role: FrameworkCallbackRole,
+    /// The method's live address and module+RVA. The module is what the target says; a class
+    /// extension may own a queue callback registered for another client driver.
+    pub location: CodeLocation,
+}
+
+/// The callback slot a framework method was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameworkCallbackRole {
+    IoInCallerContext,
+    FileCreate,
+    CxFileCreate,
+    FileCleanup,
+    FileClose,
+    IoDefault,
+    IoStop,
+    IoResume,
+    IoRead,
+    IoWrite,
+    IoDeviceControl,
+    IoInternalDeviceControl,
+    IoCanceledOnQueue,
 }
 
 /// How a [`DriverFramework`] was recognised.
@@ -5827,7 +5954,7 @@ pub struct DriverSurface {
     /// read with the driver object, and the import is read by the hazard scan — which runs last and
     /// may not run at all. So either may be the only one present.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub framework: Option<DriverFramework>,
+    pub framework: Option<DriverSurfaceFramework>,
     pub dispatch: DispatchSection,
     pub devices: DevicesSection,
     pub ioctl: IoctlSection,

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Framework-driver callback recovery completes workflow gate W8.** `driver_surface` now carries
+  the exact KMDF runtime identity and registered per-device, file-object and I/O-queue callback
+  candidates, with role, queue dispatch mode, live address and module+RVA. The first decoder admits
+  only the measured ARM64 `Wdf01000.sys 1.35.26100.3323` PE identity; a machine, timestamp, size or
+  checksum mismatch refuses before callback memory is read, while malformed or interrupted device
+  walks preserve independent evidence. WDM dispatch and the three recognition-only tools keep their
+  existing schemas. `WUDFx02000.dll` is recognised as UMDF without applying a KMDF layout. The
+  serial-KD acceptance, maintainer capture helper and decision not to wrap build-sensitive PnP,
+  device-stack, outstanding-IRP and Verifier extension text are documented in
+  `docs/framework-drivers.md`. This closes `FOLLOWUPS.md` item 108.
 - **Hang and deadlock triage is one bounded structured survey (workflow gate W3).** New
   `hang_triage` returns independent process, thread, stack, cumulative-CPU and wait sections,
   preserving useful evidence when another source is partial or unavailable. Windows Wait Chain

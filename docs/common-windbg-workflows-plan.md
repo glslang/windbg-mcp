@@ -597,6 +597,19 @@ unchanged, KMDF callbacks resolve to the client image with their roles, an unkno
 framework version refuses, and a UMDF target is labelled without being read as
 KMDF. Close item 108 only with exact-build live or dump evidence.
 
+**Completed 2026-12-05:** `driver_surface` now recovers registered file-object and
+I/O-queue callback candidates for the exact measured ARM64
+`Wdf01000.sys 1.35.26100.3323` identity, preserving partial per-device evidence and
+refusing any one-field identity mismatch before a target read. Serial-KD acceptance
+resolved `vdrvroot`'s `io_device_control` callback to `vdrvroot+0xa2b0`; the WDM
+`mountmgr` control retained its own dispatch and IOCTL map; and an image-target UMDF
+probe labelled `WUDFx02000!FxFrameworkEntryUm` without applying the KMDF decoder.
+The PnP/power, device-stack, outstanding-IRP and Driver Verifier evaluation added no
+new composite: their stable object/stack inputs are already typed, while the remaining
+facts are extension-owned, build-sensitive views available through `execute`. The
+result contract, exact identity and live evidence are in
+[`framework-drivers.md`](framework-drivers.md). Item 108 is closed.
+
 ## 6. Result contracts shared across gates
 
 New workflows should reuse a small vocabulary rather than inventing a different
