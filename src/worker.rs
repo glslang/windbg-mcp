@@ -18613,6 +18613,13 @@ fn recover_driver_framework_callbacks(
     if framework.recognition.framework != crate::framework::Framework::Kmdf.name() {
         return;
     }
+    // The hazard section runs immediately before this enrichment on the same deadline. Do not
+    // start a fresh module enumeration or architecture query after that section spent the clock,
+    // nor after an interrupt asked this job to stop.
+    if let Some(stopped) = attribution_stop(e, deadline) {
+        framework.callbacks = Some(stopped_framework_callback_recovery(stopped));
+        return;
+    }
 
     let modules = match e.modules() {
         Ok(modules) => modules,
@@ -18795,6 +18802,23 @@ fn recover_driver_framework_callbacks(
         cap_hit: survey.cap_hit,
         stopped,
     });
+}
+
+fn stopped_framework_callback_recovery(
+    stopped: structured::WalkHalt,
+) -> structured::FrameworkCallbackRecovery {
+    structured::FrameworkCallbackRecovery {
+        status: structured::SectionStatus::Error,
+        note: format!(
+            "this survey {} before framework callback enrichment started, so no module, \
+             architecture, or callback state was read",
+            stopped.phrase()
+        ),
+        devices: Vec::new(),
+        callback_count: 0,
+        cap_hit: false,
+        stopped: Some(stopped),
+    }
 }
 
 fn map_framework_device(
@@ -22538,6 +22562,22 @@ mod tests {
                 "the gate before a section and the budget inside it are one predicate, or the \
                  band between them is a section started to be refused: {micros}us"
             );
+        }
+    }
+
+    #[test]
+    fn framework_callback_enrichment_stopped_before_start_carries_no_partial_answer() {
+        for stopped in [
+            crate::structured::WalkHalt::Deadline,
+            crate::structured::WalkHalt::Interrupted,
+        ] {
+            let report = super::stopped_framework_callback_recovery(stopped);
+            assert_eq!(report.status, crate::structured::SectionStatus::Error);
+            assert_eq!(report.stopped, Some(stopped));
+            assert!(report.devices.is_empty());
+            assert_eq!(report.callback_count, 0);
+            assert!(!report.cap_hit);
+            assert!(report.note.contains(stopped.phrase()), "{}", report.note);
         }
     }
 
