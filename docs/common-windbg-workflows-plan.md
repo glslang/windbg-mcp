@@ -1,11 +1,18 @@
 # Common WinDbg workflows: coverage plan
 
-Prepared 2026-11-29. This plan turns the current tool-surface gap analysis into
+Prepared 2026-11-29; closed 2026-12-05. This plan turns the current tool-surface gap analysis into
 ordered delivery gates. It is a roadmap, not a claim that every proposed public
 tool name or schema is final. Gate W0 settles those contracts before production
 code changes.
 
-Implementation status, 2026-12-03: **W5 v1 is complete.** dbgscope revision
+Final implementation status, 2026-12-05: **the plan is complete.** All delivery gates W0–W8
+have their required evidence. Core acceptance scenarios A–E pass on their stated targets; the
+opt-in managed and framework-driver scenarios F and G pass with their provider- and exact-build
+boundaries intact. The current combined surface, including the independently delivered
+stack-lineage tool, is 109 tools and 181,675 model-visible bytes with a 558,002-byte payload,
+below the enforced 184,000-byte and 570,000-byte ceilings. No delivery gate remains open.
+
+W5 v1 remains complete. dbgscope revision
 `2706ae33d9195ff1cd7fa3df5114677f3a3fca8e` provides typed memory/register writes and typed event
 filter inspection/mutation, including a successful mutation report when register or filter
 readback itself fails. This repository pins that exact revision. The five ordinary tools add
@@ -117,12 +124,13 @@ x86 expectations), so it is not represented as a wholly green suite. Kernel
 process discovery remains separate and is refused explicitly rather than inferred
 from the user-mode inventory.
 
-The server already covers target lifecycle, ordinary and asynchronous execution,
+Before this plan, the server already covered target lifecycle, ordinary and asynchronous execution,
 breakpoints, crash and exception triage, TTD, user heaps, kernel pool, driver
-IOCTL analysis, and an opt-in Secure Kernel surface. The remaining high-frequency
-gaps are less exotic: process/thread/frame context, expressions and types, source
+IOCTL analysis, and an opt-in Secure Kernel surface. W1–W8 closed the identified
+high-frequency gaps: process/thread/frame context, expressions and types, source
 and locals, hang triage, generic virtual-memory and handle inspection, verified
-writes, exception filters, dump capture, and managed-code triage.
+writes, exception filters, dump capture, managed-code triage, and exact-build
+framework-driver callback recovery.
 
 Almost all of these can be reached today through `execute`. That is not the same
 as being covered. A raw command returns debugger prose, inherits hidden debugger
@@ -279,7 +287,7 @@ decides whether that state needs a session-status flag.
 The gates are ordered by dependency. Each gate is independently releasable and
 must meet its own acceptance criteria before the next gate relies on it.
 
-### W0 — Contract, API and fixture inventory
+### W0 — Contract, API and fixture inventory — complete
 
 No production tool lands in this gate.
 
@@ -332,7 +340,7 @@ PowerShell process, the full user dump created from it, and the checked-in kerne
 dump. The live exception-event comparison also passed after selecting a different
 thread with `~Ns`, and item 59 moved to `DONE.md`.
 
-### W2 — Expressions, symbols, types, locals and source
+### W2 — Expressions, symbols, types, locals and source — complete 2026-12-01
 
 Build the ordinary symbolic-inspection workflow on W1's explicit context.
 
@@ -372,7 +380,7 @@ scope group: a zero symbol count is reported as unavailable because even a loade
 PDB may be public/stripped and omit its locals. A non-empty scope retains the
 per-variable available, optimized-away, unavailable and unreadable states.
 
-### W3 — Hang and deadlock triage
+### W3 — Hang and deadlock triage — v1 complete 2026-12-02
 
 Add one bounded composite rather than teaching a client to coordinate a dozen
 context mutations.
@@ -412,7 +420,7 @@ sections as `unavailable`, not `partial`, because no lock provider was run; the
 useful stack section answers independently. The CPU signal is explicitly cumulative
 100 ns accounting rather than a sampled hot-thread rate.
 
-### W4 — Virtual memory, search, handles and objects
+### W4 — Virtual memory, search, handles and objects — complete 2026-12-02
 
 Fill the gap between raw byte reads and allocator-specific tools.
 
@@ -445,7 +453,7 @@ separate present, absent and invalid evidence. The engine-free handle failure se
 separately proves that host-verified unreadable names do not collapse into the
 invalid-handle state.
 
-### W5 — Verified writes, breakpoint state and event filters
+### W5 — Verified writes, breakpoint state and event filters — complete 2026-12-02
 
 This is the mutation gate and is deliberately after the read-side context and
 inspection work.
@@ -490,7 +498,7 @@ measured namespace is admitted without treating other unknown processor types as
 The direct tools remain outside `debug_batch`; rollback semantics for typed writes are
 still the separate decision named above.
 
-### W6 — Dump capture and richer live-session startup
+### W6 — Dump capture and richer live-session startup — complete 2026-12-03
 
 Make capture and repeatable startup first-class without turning the tool into a
 general process launcher.
@@ -542,7 +550,7 @@ inspection and teardown semantics differ from the existing invasive attach and W
 that distinction to a boolean. The landed upstream dependency is dbgscope #212 at
 `3118109a28f94ff4d734f387f3fd0ef5dcc0a18a`.
 
-### W7 — Managed-code triage (opt-in)
+### W7 — Managed-code triage (opt-in) — complete 2026-12-04
 
 This gate begins with a spike, because exposing unstable parsed SOS prose as a
 stable schema would be worse than leaving `execute` as the honest interface.
@@ -576,7 +584,7 @@ and the shared .NET Framework fixture proves both dump and live x86 worker route
 the long-tail interface. Provider setup, evidence and limits are recorded in
 [`managed-code.md`](managed-code.md).
 
-### W8 — Framework-driver workflows
+### W8 — Framework-driver workflows — complete 2026-12-05
 
 Complete the highest-value driver-specific gap after the common native core.
 
@@ -859,3 +867,8 @@ The plan is complete when the core acceptance scenarios A–E pass on their stat
 targets and the resulting surface remains within its measured budget. Scenarios F
 and G close their own opt-in ecosystem gates when their provider- and build-specific
 evidence is available.
+
+**Closed 2026-12-05:** scenarios A–G have the evidence recorded in W1–W8, the measured surface is
+within its enforced budget, and the named follow-ups are closed. W3 v2 lock adapters, noninvasive
+attach, broader WDF/Driver Verifier parsing, and other work explicitly described as future or
+outside the roadmap do not reopen this plan; any such work starts from a new scoped follow-up.
