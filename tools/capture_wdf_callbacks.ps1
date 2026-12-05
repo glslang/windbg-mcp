@@ -56,8 +56,13 @@ function Send-Request {
             ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
         if ($remaining -le 0) { throw "Timed out waiting for $Method." }
 
-        $read = $script:Process.StandardOutput.ReadLineAsync()
+        $read = $script:PendingRead
+        if ($null -eq $read) {
+            $read = $script:Process.StandardOutput.ReadLineAsync()
+            $script:PendingRead = $read
+        }
         if (-not $read.Wait($remaining)) { throw "Timed out waiting for $Method." }
+        $script:PendingRead = $null
         $line = $read.Result
         if ($null -eq $line) { throw "windbg-mcp closed stdout during $Method." }
         if (-not $line.Trim()) { continue }
@@ -135,13 +140,21 @@ $script:Input.AutoFlush = $true
 $script:NextId = 1
 $script:Calls = @()
 $script:Session = $null
+$script:PendingRead = $null
+$captureFailure = $null
+$cleanupFailure = $null
 
 try {
-    [void] (Send-Request 'initialize' @{
+    $initialized = Send-Request 'initialize' @{
         protocolVersion = '2024-11-05'
         capabilities = @{}
         clientInfo = @{ name = 'wdf-callback-capture'; version = '1' }
-    } 30000)
+    } 30000
+    $initializeError = Get-Property $initialized 'error'
+    if ($null -ne $initializeError) {
+        throw "initialize failed: $(Get-Property $initializeError 'message')"
+    }
+    $serverInfo = Get-Property (Get-Property $initialized 'result') 'serverInfo'
     Send-Notification 'notifications/initialized'
 
     Write-Host '[wdf-capture] waiting for the serial kernel target'
@@ -254,6 +267,7 @@ try {
         schema = 'windbg-mcp.wdf-callback-capture.v1'
         transport = 'serial'
         server = [ordered]@{
+            reported = $serverInfo
             file_version = (Get-Item $resolvedExe).VersionInfo.FileVersion
             product_version = (Get-Item $resolvedExe).VersionInfo.ProductVersion
         }
@@ -262,17 +276,40 @@ try {
     }
     Write-Json 'manifest.json' $manifest
     Write-Host '[wdf-capture] capture complete'
+} catch {
+    $captureFailure = $_
 } finally {
     if ($script:Session) {
         try {
-            [void] (Invoke-Tool 'end_session' @{ session_id = $script:Session } 30000)
+            $ended = Invoke-Tool 'end_session' @{ session_id = $script:Session } 30000
+            $endContent = Get-Property $ended 'structuredContent'
+            $released = Get-Property $endContent 'released'
+            $recoveryRequired = Get-Property $endContent 'recovery_required'
+            if ($released -ne $true) {
+                $details = Get-Text $ended
+                if ($recoveryRequired -eq $true) {
+                    throw "end_session did not confirm release and recovery is required: $details"
+                }
+                throw "end_session did not confirm release: $details"
+            }
             Write-Host '[wdf-capture] kernel session ended'
         } catch {
-            Write-Warning 'The kernel session could not be ended cleanly.'
+            $cleanupFailure = $_
+            Write-Warning "The kernel session could not be ended cleanly: $($_.Exception.Message)"
         }
     }
     try { $script:Input.Close() } catch {}
     try {
         if (-not $script:Process.HasExited) { $script:Process.Kill() }
     } catch {}
+}
+
+if ($null -ne $cleanupFailure) {
+    if ($null -ne $captureFailure) {
+        throw "$($captureFailure.Exception.Message) Cleanup also failed: $($cleanupFailure.Exception.Message)"
+    }
+    throw $cleanupFailure
+}
+if ($null -ne $captureFailure) {
+    throw $captureFailure
 }

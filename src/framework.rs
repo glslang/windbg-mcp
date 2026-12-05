@@ -407,34 +407,33 @@ pub(crate) fn code_report(framework: Framework) -> crate::structured::DriverFram
 
 /// Whether a module **is** a framework's own image, by the name the inventory gave it.
 ///
-/// Compared case-insensitively against the base name, with any extension taken off, because the
-/// spellings in play are the inventory name and the corresponding `.sys` or `.dll` file name.
-///
-/// **The extension is stripped case-insensitively too**, which the first version of this did not:
-/// `strip_suffix` is exact, so `WDF01000.SYS` kept its suffix and failed the comparison that was
-/// already case-insensitive. Caught by the test below, which is there because the case a module name
-/// arrives in is the inventory's choice rather than ours.
+/// Compared case-insensitively against the inventory stem or that framework's own file extension.
+/// The extension is part of the identity: KMDF is `Wdf01000.sys`, and UMDF is
+/// `WUDFx02000.dll`. Accepting either extension for either stem would let a bogus inventory row
+/// take part in exact-runtime selection.
 pub(crate) fn image_is(module: &str) -> Option<Framework> {
-    let stem = module.rsplit('\\').next().unwrap_or(module);
-    // **Indexed through `get`, not `[]`.** A module name is the target's own string, so a cut four
-    // bytes from the end can land inside a multi-byte character -- which slicing panics on, and a
-    // panic here is a session. There is no such name in a real inventory and that is not the
-    // standard this applies to one.
-    let stem = match stem.len().checked_sub(4).filter(|cut| {
-        stem.get(*cut..).is_some_and(|tail| {
-            tail.eq_ignore_ascii_case(".sys") || tail.eq_ignore_ascii_case(".dll")
-        })
-    }) {
-        Some(cut) => stem.get(..cut).unwrap_or(stem),
-        None => stem,
-    };
-    if stem.eq_ignore_ascii_case(KMDF_IMAGE) {
+    let name = module.rsplit(['\\', '/']).next().unwrap_or(module);
+    if framework_filename_is(name, KMDF_IMAGE, ".sys") {
         Some(Framework::Kmdf)
-    } else if stem.eq_ignore_ascii_case(UMDF_IMAGE) {
+    } else if framework_filename_is(name, UMDF_IMAGE, ".dll") {
         Some(Framework::Umdf)
     } else {
         None
     }
+}
+
+fn framework_filename_is(name: &str, stem: &str, extension: &str) -> bool {
+    if name.eq_ignore_ascii_case(stem) {
+        return true;
+    }
+    // **Indexed through `get`, not `[]`.** A module name is the target's own string, so the stem
+    // boundary can land inside a multi-byte character. Such a name is not a framework image; it
+    // must not panic the worker while establishing that.
+    name.get(..stem.len())
+        .zip(name.get(stem.len()..))
+        .is_some_and(|(base, suffix)| {
+            base.eq_ignore_ascii_case(stem) && suffix.eq_ignore_ascii_case(extension)
+        })
 }
 
 /// The PE identity used to select a measured KMDF layout.
@@ -691,6 +690,11 @@ fn recover_device(
             )),
             Err(why) => out.issues.push(why),
         }
+    }
+    // A halt is the end of this survey, not merely of the list that happened to observe it. In
+    // particular, do not read the I/O package after the file-object walk consumed an interrupt.
+    if stopped.is_some() {
+        return out;
     }
 
     let pkg_io = word64(&fx, layout.fx_device_pkg_io).unwrap_or(0);
@@ -1157,7 +1161,16 @@ mod tests {
         ] {
             assert_eq!(image_is(spelling), Some(Framework::Umdf), "{spelling}");
         }
-        for other in ["WdfLdr", "Wdf01000x", "wdf", "mountmgr", "WUDFx02000x"] {
+        for other in [
+            "WdfLdr",
+            "Wdf01000x",
+            "Wdf01000.dll",
+            "wdf",
+            "mountmgr",
+            "WUDFx02000x",
+            "WUDFx02000.sys",
+            "éWdf01000.sys",
+        ] {
             assert_eq!(image_is(other), None, "{other}");
         }
     }
@@ -1354,6 +1367,39 @@ mod tests {
         assert_eq!(survey.devices.len(), 2);
         assert!(!survey.devices[0].queues[0].callbacks.is_empty());
         assert!(!survey.devices[1].issues.is_empty());
+    }
+
+    #[test]
+    fn a_halt_in_the_file_walk_stops_before_the_io_package_is_read() {
+        let fixture = KmdfFixture::measured();
+        let reads = std::cell::RefCell::new(Vec::new());
+        let polls = std::cell::Cell::new(0usize);
+        let survey = recover_kmdf_callbacks(
+            KMDF_1_35_ARM64,
+            &[fixture.device],
+            |address, size| {
+                reads.borrow_mut().push(address);
+                fixture.read(address, size)
+            },
+            || {
+                let poll = polls.get();
+                polls.set(poll + 1);
+                (poll == 1).then_some(crate::walk::Halt::Interrupted)
+            },
+        )
+        .unwrap();
+
+        assert_eq!(survey.stopped, Some(crate::walk::Halt::Interrupted));
+        assert_eq!(survey.devices.len(), 1);
+        assert!(survey.devices[0].file_objects.is_empty());
+        assert!(survey.devices[0].queues.is_empty());
+        assert!(survey.devices[0].callbacks.is_empty());
+        assert!(reads.borrow().contains(&0x500000));
+        assert!(
+            !reads.borrow().contains(&0x400000),
+            "the I/O package was read after the file walk stopped: {:?}",
+            reads.borrow()
+        );
     }
 
     #[test]

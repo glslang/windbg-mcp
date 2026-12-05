@@ -19287,7 +19287,23 @@ fn driver_surface(e: &DebugEngine, driver: &str, deadline: Instant) -> Result<Ou
     )
     .map(Into::into);
     if let Some(framework) = &mut framework {
-        recover_driver_framework_callbacks(e, framework, &devices, &mut locate, deadline);
+        let retained_stop = retained_framework_stop(
+            attribution_halted.get(),
+            unstarted.as_ref().map(|section| section.why),
+            hazards.hazards.as_ref().and_then(|hazards| hazards.stopped),
+        );
+        recover_driver_framework_callbacks(
+            e,
+            framework,
+            &dispatch,
+            &devices,
+            &mut locate,
+            FrameworkCallbackStops {
+                retained: retained_stop,
+                attribution: &attribution_halted,
+            },
+            deadline,
+        );
     }
 
     let report = structured::DriverSurface {
@@ -19311,6 +19327,11 @@ fn driver_surface(e: &DebugEngine, driver: &str, deadline: Instant) -> Result<Ou
     Ok(Output::typed(fenced(&surface::render(&report)), report))
 }
 
+struct FrameworkCallbackStops<'a> {
+    retained: Option<structured::WalkHalt>,
+    attribution: &'a std::cell::Cell<Option<structured::WalkHalt>>,
+}
+
 /// Add the part of a KMDF answer that only a live worker can supply.
 ///
 /// Recognition and layout decoding stay engine-free in [`crate::framework`]. This boundary finds
@@ -19320,8 +19341,10 @@ fn driver_surface(e: &DebugEngine, driver: &str, deadline: Instant) -> Result<Ou
 fn recover_driver_framework_callbacks(
     e: &DebugEngine,
     framework: &mut structured::DriverSurfaceFramework,
+    dispatch: &structured::DispatchSection,
     devices: &structured::DevicesSection,
     locate: &mut impl FnMut(u64) -> structured::CodeLocation,
+    stops: FrameworkCallbackStops<'_>,
     deadline: Instant,
 ) {
     if framework.recognition.framework != crate::framework::Framework::Kmdf.name() {
@@ -19330,7 +19353,7 @@ fn recover_driver_framework_callbacks(
     // The hazard section runs immediately before this enrichment on the same deadline. Do not
     // start a fresh module enumeration or architecture query after that section spent the clock,
     // nor after an interrupt asked this job to stop.
-    if let Some(stopped) = attribution_stop(e, deadline) {
+    if let Some(stopped) = stops.retained.or_else(|| attribution_stop(e, deadline)) {
         framework.callbacks = Some(stopped_framework_callback_recovery(stopped));
         return;
     }
@@ -19352,15 +19375,18 @@ fn recover_driver_framework_callbacks(
             return;
         }
     };
-    let named = framework
-        .recognition
-        .dispatch_image
-        .as_deref()
-        .and_then(|name| {
-            modules
-                .iter()
-                .find(|module| module.name.eq_ignore_ascii_case(name))
-        });
+    let dispatch_image = framework.recognition.dispatch_image.as_deref();
+    let dispatch_address = dispatch_image.and_then(|name| {
+        dispatch.handlers.iter().find_map(|handler| {
+            handler
+                .location
+                .module
+                .as_deref()
+                .is_some_and(|module| module.eq_ignore_ascii_case(name))
+                .then(|| reported_address(&handler.location.address))
+                .flatten()
+        })
+    });
     let candidates = modules
         .iter()
         .filter(|module| {
@@ -19371,10 +19397,44 @@ fn recover_driver_framework_callbacks(
                 })
         })
         .collect::<Vec<_>>();
-    let module = match named {
-        Some(module) => module,
-        None if candidates.len() == 1 => candidates[0],
-        None => {
+    let module = match (dispatch_image, dispatch_address) {
+        (Some(_), Some(address)) => match unique_module_containing(&candidates, address) {
+            Ok(module) => module,
+            Err(count) => {
+                framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                    status: structured::SectionStatus::Unavailable,
+                    note: format!(
+                        "the KMDF dispatch address {} was contained by {count} of the {} loaded \
+                         framework-image candidates; no ambiguous image was used as a callback \
+                         layout identity",
+                        structured::addr(address),
+                        candidates.len()
+                    ),
+                    devices: Vec::new(),
+                    callback_count: 0,
+                    cap_hit: false,
+                    stopped: None,
+                });
+                return;
+            }
+        },
+        (Some(name), None) => {
+            framework.callbacks = Some(structured::FrameworkCallbackRecovery {
+                status: structured::SectionStatus::Unavailable,
+                note: format!(
+                    "the dispatch-table tell named `{name}`, but none of its rows carried a \
+                     parseable address; no name-only module match was used as a callback layout \
+                     identity"
+                ),
+                devices: Vec::new(),
+                callback_count: 0,
+                cap_hit: false,
+                stopped: None,
+            });
+            return;
+        }
+        (None, _) if candidates.len() == 1 => candidates[0],
+        (None, _) => {
             framework.callbacks = Some(structured::FrameworkCallbackRecovery {
                 status: structured::SectionStatus::Unavailable,
                 note: match candidates.len() {
@@ -19462,7 +19522,7 @@ fn recover_driver_framework_callbacks(
         checksum: build.checksum,
         identity: Attributor::identity(e, module),
     });
-    let stopped = survey.stopped.map(|why| match why {
+    let decoded_stopped = survey.stopped.map(|why| match why {
         crate::walk::Halt::Deadline => structured::WalkHalt::Deadline,
         crate::walk::Halt::Interrupted => structured::WalkHalt::Interrupted,
     });
@@ -19470,19 +19530,7 @@ fn recover_driver_framework_callbacks(
         .devices
         .iter()
         .any(|device| !device.issues.is_empty());
-    let short = survey.cap_hit
-        || stopped.is_some()
-        || has_issues
-        || survey.devices.len() != addresses.len()
-        || devices.status != structured::SectionStatus::Ok
-        || addresses.len() != devices.devices.len();
-    let status = if stopped.is_some() && survey.devices.is_empty() && !addresses.is_empty() {
-        structured::SectionStatus::Error
-    } else if short {
-        structured::SectionStatus::Partial
-    } else {
-        structured::SectionStatus::Ok
-    };
+    let recovered_device_count = survey.devices.len();
     let recovered = survey
         .devices
         .into_iter()
@@ -19504,6 +19552,23 @@ fn recover_driver_framework_callbacks(
                     .sum::<usize>()
         })
         .sum();
+    // Mapping each raw method to module+RVA is part of this subsection's work. It has its own halt
+    // polls, after the decoder's last one, so preserve those addresses as partial evidence and
+    // carry the first reason that stopped either phase.
+    let stopped = decoded_stopped.or_else(|| stops.attribution.get());
+    let short = survey.cap_hit
+        || stopped.is_some()
+        || has_issues
+        || recovered_device_count != addresses.len()
+        || devices.status != structured::SectionStatus::Ok
+        || addresses.len() != devices.devices.len();
+    let status = framework_callback_status(
+        decoded_stopped,
+        stopped,
+        recovered_device_count,
+        addresses.len(),
+        short,
+    );
     framework.callbacks = Some(structured::FrameworkCallbackRecovery {
         status,
         note: "these are non-null registered candidate methods read from this exact KMDF \
@@ -19516,6 +19581,52 @@ fn recover_driver_framework_callbacks(
         cap_hit: survey.cap_hit,
         stopped,
     });
+}
+
+fn reported_address(address: &str) -> Option<u64> {
+    u64::from_str_radix(address.strip_prefix("0x")?, 16).ok()
+}
+
+fn unique_module_containing<'a>(
+    candidates: &[&'a dbgscope::dbgeng::Module],
+    address: u64,
+) -> Result<&'a dbgscope::dbgeng::Module, usize> {
+    let mut found = None;
+    let mut count = 0;
+    for module in candidates {
+        if address >= module.base && address < module.end() {
+            found = Some(*module);
+            count += 1;
+        }
+    }
+    match (found, count) {
+        (Some(module), 1) => Ok(module),
+        _ => Err(count),
+    }
+}
+
+fn retained_framework_stop(
+    attribution: Option<structured::WalkHalt>,
+    unstarted: Option<structured::WalkHalt>,
+    hazards: Option<structured::WalkHalt>,
+) -> Option<structured::WalkHalt> {
+    attribution.or(unstarted).or(hazards)
+}
+
+fn framework_callback_status(
+    decoded_stopped: Option<structured::WalkHalt>,
+    stopped: Option<structured::WalkHalt>,
+    recovered_devices: usize,
+    requested_devices: usize,
+    short: bool,
+) -> structured::SectionStatus {
+    if decoded_stopped.is_some() && recovered_devices == 0 && requested_devices != 0 {
+        structured::SectionStatus::Error
+    } else if short || stopped.is_some() {
+        structured::SectionStatus::Partial
+    } else {
+        structured::SectionStatus::Ok
+    }
 }
 
 fn stopped_framework_callback_recovery(
@@ -23294,6 +23405,65 @@ mod tests {
             assert!(!report.cap_hit);
             assert!(report.note.contains(stopped.phrase()), "{}", report.note);
         }
+    }
+
+    #[test]
+    fn framework_callback_enrichment_keeps_a_stop_consumed_by_an_earlier_section() {
+        use crate::structured::WalkHalt::{Deadline, Interrupted};
+
+        assert_eq!(
+            super::retained_framework_stop(None, Some(Interrupted), None),
+            Some(Interrupted)
+        );
+        assert_eq!(
+            super::retained_framework_stop(None, None, Some(Deadline)),
+            Some(Deadline)
+        );
+        assert_eq!(
+            super::retained_framework_stop(Some(Interrupted), Some(Deadline), Some(Deadline)),
+            Some(Interrupted),
+            "the first attribution halt is retained when later sections report their own stop"
+        );
+    }
+
+    #[test]
+    fn framework_runtime_selection_uses_the_dispatch_address_not_the_first_name() {
+        let modules = [module("Wdf01000", 0x1000), module("Wdf01000", 0x4000)];
+        let candidates = modules.iter().collect::<Vec<_>>();
+        assert_eq!(
+            super::unique_module_containing(&candidates, 0x4100)
+                .unwrap()
+                .base,
+            0x4000
+        );
+
+        let overlapping = [module("Wdf01000", 0x4000), module("Wdf01000", 0x4000)];
+        let candidates = overlapping.iter().collect::<Vec<_>>();
+        assert_eq!(
+            super::unique_module_containing(&candidates, 0x4100).unwrap_err(),
+            2,
+            "overlapping rows remain ambiguous rather than being selected by iteration order"
+        );
+    }
+
+    #[test]
+    fn a_stop_during_callback_attribution_makes_recovered_rows_partial() {
+        use crate::structured::{SectionStatus, WalkHalt};
+
+        assert_eq!(
+            super::framework_callback_status(None, Some(WalkHalt::Deadline), 1, 1, true,),
+            SectionStatus::Partial
+        );
+        assert_eq!(
+            super::framework_callback_status(
+                Some(WalkHalt::Deadline),
+                Some(WalkHalt::Deadline),
+                0,
+                1,
+                true,
+            ),
+            SectionStatus::Error
+        );
     }
 
     /// **A refused section carries the failure's own message, not a second account of it.**

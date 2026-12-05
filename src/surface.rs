@@ -689,6 +689,12 @@ pub(crate) fn dispatch_framework(
         // question, which is how they come to disagree.
         let module = handler.location.module.as_deref()?;
         let framework = crate::framework::image_is(module)?;
+        // A kernel driver object's dispatch table can establish KMDF, not UMDF. Keep UMDF image
+        // recognition for answers rooted in user-mode code, but do not let a damaged table whose
+        // entries alternate between the two framework images depend on iteration order.
+        if framework != crate::framework::Framework::Kmdf {
+            return None;
+        }
         answer.get_or_insert_with(|| (framework, module.to_string()));
     }
     answer
@@ -1003,6 +1009,9 @@ pub(crate) fn render(report: &crate::structured::DriverSurface) -> String {
             section_marker(callbacks.status)
         );
         let _ = writeln!(out, "  [!] {}", callbacks.note);
+        if let Some(stopped) = callbacks.stopped {
+            let _ = writeln!(out, "  [!] Callback recovery {}.", stopped.phrase());
+        }
         for device in &callbacks.devices {
             let _ = writeln!(
                 out,
@@ -1571,6 +1580,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_kernel_dispatch_table_mixing_kmdf_and_umdf_says_nothing_in_either_order() {
+        for table in [[0x1000, 0x2000].repeat(14), [0x2000, 0x1000].repeat(14)] {
+            let section = dispatch_section(&with_table(&table), |address| {
+                let module = if address == 0x1000 {
+                    "Wdf01000"
+                } else {
+                    "WUDFx02000"
+                };
+                located_in(module)(address)
+            });
+            assert_eq!(dispatch_framework(&section), None);
+        }
+    }
+
     /// **One entry of its own is enough to not be it**, which is the strictness the loose rule would
     /// lose: a WDM filter forwarding a single major function into a framework image is a filter, and
     /// reporting it as a framework driver would put the framework's note on a driver whose other 27
@@ -1691,6 +1715,33 @@ mod tests {
         );
         // And a WDM driver's rendering gains nothing at all.
         assert!(!render(&plain()).contains("Framework"));
+    }
+
+    #[test]
+    fn a_rendered_callback_recovery_carries_its_stop_reason() {
+        use crate::structured as s;
+        let mut report = surveyed(Vec::new(), s::SectionStatus::Ok, Some(true));
+        let mut framework: s::DriverSurfaceFramework = compose_framework(
+            Some((crate::framework::Framework::Kmdf, "Wdf01000".to_string())),
+            None,
+        )
+        .expect("the dispatch tell fired")
+        .into();
+        framework.callbacks = Some(s::FrameworkCallbackRecovery {
+            status: s::SectionStatus::Partial,
+            note: "registered candidates recovered before attribution stopped".to_string(),
+            devices: Vec::new(),
+            callback_count: 0,
+            cap_hit: false,
+            stopped: Some(s::WalkHalt::Interrupted),
+        });
+        report.framework = Some(framework);
+
+        let text = render(&report);
+        assert!(
+            text.contains("Callback recovery was interrupted."),
+            "{text}"
+        );
     }
 
     /// Either tell alone, and both together. The case this is for is the hazard scan not running:
