@@ -358,9 +358,9 @@ so point it at a deployment path readable by that identity rather than at the in
 profile. The selected DLL still has to match the worker architecture and target runtime. A provider
 that cannot initialize appears as an `unavailable` managed section with the load/version evidence;
 it is not an empty heap. Native providers are loaded only from that explicit path, the account's
-`.dotnet\sos` directory, the server's bundled `winext\sos` directory, or the local Windows
-Framework directory—not from a path recorded in a dump. Use the separate `windbg-managed-code`
-skill for the workflow.
+`.dotnet\sos\sos.dll`, the server's `winext\sos\sos.dll` or
+`winext\winext\sos\sos.dll`, or the matching local Windows Framework directory—not from a path
+recorded in a dump. Use the separate `windbg-managed-code` skill for the workflow.
 
 ### 32-bit .NET targets need a 32-bit server
 

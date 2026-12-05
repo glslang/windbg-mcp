@@ -172,7 +172,10 @@ fn parse_threads(output: &str) -> (usize, Vec<ManagedThread>) {
                 || fields[1].parse::<u32>().is_err()
                 || parse_hex(fields[2]).is_none()
                 || parse_hex(fields[3]).is_none()
-                || !matches!(fields[5], "Preemptive" | "Cooperative")
+                || !matches!(
+                    fields[5],
+                    "Preemptive" | "Cooperative" | "Enabled" | "Disabled"
+                )
             {
                 return None;
             }
@@ -989,18 +992,40 @@ mod tests {
     #[test]
     fn an_exception_message_is_not_a_provider_missing_memory_diagnostic() {
         let output = "Exception object: 1234\nException type: Example.Exception\nMessage: Unable to read configuration\nHResult: 80004005\n";
-        let run = run("!sos.pe", output);
-        let exception = parse_exception(output, 8);
-
-        assert!(exception.is_some());
-        assert_eq!(
-            status(
-                &run,
-                exception.is_some(),
-                exception.is_none() && missing_capture(&run),
-            ),
-            ManagedSectionStatus::Ok
+        let report = triage(
+            &context(ManagedRuntimeFlavor::CoreClr, "10"),
+            TriageRuns {
+                runtime: run("!sos.eeversion", "10.0.0\n"),
+                threads: run("!sos.threads", "ThreadCount: 0\n"),
+                managed_stack: run("!sos.clrstack", ""),
+                mixed_stack: run("!sos.dumpstack", ""),
+                exception: run("!sos.pe", output),
+                modules: run("!sos.dumpdomain", ""),
+            },
+            TriageLimits {
+                threads: 8,
+                frames: 8,
+                modules: 8,
+            },
         );
+
+        assert!(report.exception.exception.is_some());
+        assert_eq!(report.exception.status, ManagedSectionStatus::Ok);
+    }
+
+    #[test]
+    fn legacy_enabled_and_disabled_gc_thread_modes_parse() {
+        let output = include_str!(
+            "../tests/fixtures/managed/captures/netfx4.8.9032-x86-full/10-threads.txt"
+        )
+        .replacen("Preemptive", "Enabled", 1)
+        .replacen("Preemptive", "Disabled", 1);
+
+        let (total, threads) = parse_threads(&output);
+        assert_eq!(total, 2);
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].gc_mode, "enabled");
+        assert_eq!(threads[1].gc_mode, "disabled");
     }
 
     #[test]

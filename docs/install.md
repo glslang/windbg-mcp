@@ -107,7 +107,7 @@ and each needs files that engine does not ship:
 | Crash-dump `!analyze` | `winext\` for the extension, `triage\` for its module attribution |
 | `driver_object` / `device_object` / `irp_stack` | `winxp\kdexts.dll` |
 | `module!name` symbols anywhere | `msdia140.dll` + `symsrv.dll`, plus a symbol path |
-| Structured current-.NET triage/heap/object workflows | a target-compatible `sos.dll`; set `WINDBG_MCP_SOS_PATH` when it is not beside the runtime or in the discovered `.dotnet\sos`/bundled locations |
+| Structured current-.NET triage/heap/object workflows | a target-compatible `sos.dll`; set `WINDBG_MCP_SOS_PATH` unless it is in the current account's `.dotnet\sos` directory or the server's `winext\sos` / `winext\winext\sos` directories |
 | SOS on a 32-bit .NET target | an `x86\` subdirectory holding a 32-bit engine **and** `x86\windbg-mcp.exe` — an extension loads into the debugger's own process, so only a 32-bit host can load a 32-bit `sos.dll` |
 
 The fix is a one-time file copy: `DebugCreate` binds to whichever `dbgeng.dll` the loader finds
@@ -150,8 +150,9 @@ important for a listener installed as a service: LocalSystem has a different pro
 inherit an interactive user's tool directory. The DLL must match the worker architecture and
 support the target runtime; a path only selects a provider, it cannot make an incompatible SOS or
 DAC work. Workers load native SOS code only from the configured path, the current account's
-`.dotnet\sos` install, the server's bundled `winext\sos` directory, or the local Windows
-.NET Framework directory; a path recorded in a dump is never a provider source. Every managed
-result reports the worker architecture, source command, and runtime/provider versions when they
-are available, so the selection is inspectable. The workflow and provider contract are in
-[managed-code debugging](managed-code.md).
+`.dotnet\sos\sos.dll`, the server's `winext\sos\sos.dll` or
+`winext\winext\sos\sos.dll`, or the matching local Windows .NET Framework directory; a path
+recorded in a dump is never a provider source. Every managed result reports the worker
+architecture, source command, and runtime/provider versions when they are available, so the
+selection is inspectable. The workflow and provider contract are in [managed-code
+debugging](managed-code.md).
