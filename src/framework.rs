@@ -724,18 +724,28 @@ fn recover_file_objects(
 ) {
     use crate::structured::FrameworkCallbackRole as Role;
     let head = pkg.saturating_add(u64::from(layout.pkg_general_file_head));
-    let mut next = match pointer(read, head) {
-        Ok(next) => next,
+    let head_link = match exact(read, head, 0x10) {
+        Ok(link) => link,
         Err(why) => {
             device.issues.push(why);
             return;
         }
     };
+    let mut next = word64(&head_link, 0).unwrap_or(0);
+    let head_backward = word64(&head_link, 8).unwrap_or(0);
     let mut seen = std::collections::HashSet::new();
     let mut previous = head;
+    let mut examined = 0;
     while next != head {
         if let Some(why) = halt() {
             *stopped = Some(why);
+            return;
+        }
+        if examined == MAX_FILE_OBJECT_CONFIGS {
+            *cap_hit = true;
+            device.issues.push(format!(
+                "the file-object configuration list continues past {MAX_FILE_OBJECT_CONFIGS} records"
+            ));
             return;
         }
         if next == 0 || !seen.insert(next) {
@@ -744,13 +754,7 @@ fn recover_file_objects(
             ));
             return;
         }
-        if device.file_objects.len() == MAX_FILE_OBJECT_CONFIGS {
-            *cap_hit = true;
-            device.issues.push(format!(
-                "the file-object configuration list continues past {MAX_FILE_OBJECT_CONFIGS} records"
-            ));
-            return;
-        }
+        examined += 1;
         let record = match exact(read, next, layout.file_info_size) {
             Ok(record) => record,
             Err(why) => {
@@ -781,6 +785,12 @@ fn recover_file_objects(
         previous = next;
         next = word64(&record, 0).unwrap_or(0);
     }
+    if head_backward != previous {
+        device.issues.push(format!(
+            "the file-object list head at {head:#018x} links backward to \
+             {head_backward:#018x}, not the final record {previous:#018x}"
+        ));
+    }
 }
 
 fn recover_queues(
@@ -794,18 +804,28 @@ fn recover_queues(
 ) {
     use crate::structured::FrameworkCallbackRole as Role;
     let head = pkg.saturating_add(u64::from(layout.pkg_io_queue_head));
-    let mut next = match pointer(read, head) {
-        Ok(next) => next,
+    let head_link = match exact(read, head, 0x10) {
+        Ok(link) => link,
         Err(why) => {
             device.issues.push(why);
             return;
         }
     };
+    let mut next = word64(&head_link, 0).unwrap_or(0);
+    let head_backward = word64(&head_link, 8).unwrap_or(0);
     let mut seen = std::collections::HashSet::new();
     let mut previous = head;
+    let mut examined = 0;
     while next != head {
         if let Some(why) = halt() {
             *stopped = Some(why);
+            return;
+        }
+        if examined == MAX_IO_QUEUES {
+            *cap_hit = true;
+            device.issues.push(format!(
+                "the I/O queue list continues past {MAX_IO_QUEUES} records"
+            ));
             return;
         }
         if next == 0 || !seen.insert(next) {
@@ -814,13 +834,7 @@ fn recover_queues(
                 .push(format!("the I/O queue list is malformed at {next:#018x}"));
             return;
         }
-        if device.queues.len() == MAX_IO_QUEUES {
-            *cap_hit = true;
-            device.issues.push(format!(
-                "the I/O queue list continues past {MAX_IO_QUEUES} records"
-            ));
-            return;
-        }
+        examined += 1;
         let link = match exact(read, next, 0x18) {
             Ok(link) => link,
             Err(why) => {
@@ -880,6 +894,12 @@ fn recover_queues(
         });
         previous = next;
         next = following;
+    }
+    if head_backward != previous {
+        device.issues.push(format!(
+            "the I/O queue list head at {head:#018x} links backward to \
+             {head_backward:#018x}, not the final link {previous:#018x}"
+        ));
     }
 }
 
@@ -1186,6 +1206,7 @@ mod tests {
             let mut general = vec![0; 0xd0];
             put16(&mut general, 0x8, FX_PKG_GENERAL_TYPE);
             put64(&mut general, 0x80, file);
+            put64(&mut general, 0x88, file);
             memory.insert(pkg_general, general);
 
             let mut file_info = vec![0; 0xa0];
@@ -1199,6 +1220,7 @@ mod tests {
             let mut io = vec![0; 0x190];
             put16(&mut io, 0x8, FX_PKG_IO_TYPE);
             put64(&mut io, 0x80, queue + 0x388);
+            put64(&mut io, 0x88, queue + 0x388);
             put64(&mut io, 0x188, 0x820000);
             memory.insert(pkg_io, io);
 
@@ -1332,5 +1354,91 @@ mod tests {
         assert_eq!(survey.devices.len(), 2);
         assert!(!survey.devices[0].queues[0].callbacks.is_empty());
         assert!(!survey.devices[1].issues.is_empty());
+    }
+
+    #[test]
+    fn list_heads_must_link_backward_to_the_last_node_even_when_forward_ends() {
+        let mut fixture = KmdfFixture::measured();
+        let file_head = 0x500000 + 0x80;
+        let queue_head = 0x400000 + 0x80;
+
+        // An apparently empty file list whose Blink still names a record is not empty.
+        put64(fixture.memory.get_mut(&0x500000).unwrap(), 0x80, file_head);
+        // The queue's forward walk reaches its head, but the head does not point back to the node.
+        put64(fixture.memory.get_mut(&0x400000).unwrap(), 0x88, queue_head);
+
+        let survey = recover_kmdf_callbacks(
+            KMDF_1_35_ARM64,
+            &[fixture.device],
+            |address, size| fixture.read(address, size),
+            || None,
+        )
+        .unwrap();
+        let issues = &survey.devices[0].issues;
+        assert!(
+            issues
+                .iter()
+                .any(|why| why.contains("file-object list head")),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|why| why.contains("I/O queue list head")),
+            "{issues:?}"
+        );
+    }
+
+    #[test]
+    fn rejected_queue_nodes_still_consume_the_traversal_cap() {
+        let mut fixture = KmdfFixture::measured();
+        let head = 0x400000 + 0x80;
+        let base = 0x700000u64;
+        let stride = 0x1000u64;
+        for index in 0..=MAX_IO_QUEUES {
+            let queue = base + index as u64 * stride;
+            let previous = if index == 0 {
+                head
+            } else {
+                base + (index as u64 - 1) * stride + 0x388
+            };
+            let following = if index == MAX_IO_QUEUES {
+                head
+            } else {
+                base + (index as u64 + 1) * stride + 0x388
+            };
+            let mut bytes = vec![0; 0x3b0];
+            // The link is well formed, but the zero object header is not an FxIoQueue.
+            put64(&mut bytes, 0x388, following);
+            put64(&mut bytes, 0x390, previous);
+            fixture.memory.insert(queue, bytes);
+        }
+        let final_link = base + MAX_IO_QUEUES as u64 * stride + 0x388;
+        let io = fixture.memory.get_mut(&0x400000).unwrap();
+        put64(io, 0x80, base + 0x388);
+        put64(io, 0x88, final_link);
+
+        let reads = std::cell::Cell::new(0usize);
+        let survey = recover_kmdf_callbacks(
+            KMDF_1_35_ARM64,
+            &[fixture.device],
+            |address, size| {
+                reads.set(reads.get() + 1);
+                fixture.read(address, size)
+            },
+            || None,
+        )
+        .unwrap();
+        assert!(survey.cap_hit);
+        assert!(survey.devices[0].queues.is_empty());
+        assert!(
+            survey.devices[0]
+                .issues
+                .iter()
+                .any(|why| why.contains("continues past 256 records"))
+        );
+        assert!(
+            reads.get() <= MAX_IO_QUEUES * 2 + 16,
+            "the cap allowed {} target reads",
+            reads.get()
+        );
     }
 }
