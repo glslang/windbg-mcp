@@ -35,16 +35,16 @@ Use `dotnet-sos install --architecture X86` when the target is routed to an x86 
 host. A provider has to match the worker process architecture.
 
 The path must name a DLL whose architecture matches the worker and whose DAC/provider supports the
-target runtime. The worker also checks the current user's `.dotnet\sos\sos.dll` and the usual
-bundled `winext\sos\sos.dll` locations. A service runs under a different profile, so configure
-`WINDBG_MCP_SOS_PATH` in the service environment or place the provider in its deployment rather
-than assuming an interactive user's install is visible.
+target runtime. The worker also checks the current user's `.dotnet\sos\sos.dll` and the server's
+`winext\sos\sos.dll` and `winext\winext\sos\sos.dll`. A service runs under a different profile,
+so configure `WINDBG_MCP_SOS_PATH` in the service environment or place the provider in its
+deployment rather than assuming an interactive user's install is visible.
 
 For .NET Framework, the worker selects `SOS.dll` from the local Windows
 `Microsoft.NET\Framework` or `Framework64` runtime directory that matches the worker and CLR
-generation. These locations, the configured/current-user locations above, and the bundled
-directory are the complete automatic allowlist. The worker does not use `.loadby` or load native
-code from a runtime directory merely because that directory was recorded in an untrusted dump.
+generation. These locations, the configured/current-user location above, and both bundled
+locations are the complete allowlist. The worker does not use `.loadby` or load native code from
+a runtime directory merely because that directory was recorded in an untrusted dump.
 
 A 32-bit .NET Framework target needs the repository's 32-bit worker and a 32-bit engine in the
 `x86\` deployment directory. The opener reports a `limitation` when that route is unavailable;

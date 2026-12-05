@@ -10031,6 +10031,7 @@ impl ManagedClock {
         {
             Ok(limited) => {
                 let run = limited.run;
+                let output = managed_output_for_parsing(run.output, limited.output_truncated);
                 let mut cut_short = run.cut_short.map(|interruption| match interruption {
                     Interruption::Deadline { after_ms } => format!(
                         "SOS was interrupted after its {after_ms} ms caller-derived deadline; parsed evidence is partial"
@@ -10050,7 +10051,7 @@ impl ManagedClock {
                 }
                 managed::Run {
                     command: command.to_string(),
-                    output: run.output,
+                    output,
                     cut_short,
                     error: run
                         .target_gone
@@ -10069,6 +10070,16 @@ impl ManagedClock {
             },
         }
     }
+}
+
+fn managed_output_for_parsing(mut output: String, truncated: bool) -> String {
+    if truncated && !output.ends_with('\n') && !output.ends_with('\r') {
+        match output.rfind(['\n', '\r']) {
+            Some(last_line_end) => output.truncate(last_line_end + 1),
+            None => output.clear(),
+        }
+    }
+    output
 }
 
 fn managed_runtime_identity(
@@ -20770,6 +20781,22 @@ mod tests {
                 .not_started
                 .unwrap()
                 .contains("interrupted on request")
+        );
+    }
+
+    #[test]
+    fn capped_managed_output_drops_only_an_incomplete_final_line() {
+        assert_eq!(
+            super::managed_output_for_parsing("header\ncomplete\npartial".into(), true),
+            "header\ncomplete\n"
+        );
+        assert_eq!(
+            super::managed_output_for_parsing("header\ncomplete\n".into(), true),
+            "header\ncomplete\n"
+        );
+        assert_eq!(
+            super::managed_output_for_parsing("header\ncomplete\npartial".into(), false),
+            "header\ncomplete\npartial"
         );
     }
 
