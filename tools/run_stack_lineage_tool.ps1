@@ -16,8 +16,22 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Relative paths are resolved against PowerShell's location, not [IO.Path]::GetFullPath's: that uses
+# the process working directory, which Set-Location does not move (it is often the home directory).
+# Resolved once, here, so the file Test-Path checks below is the file that is launched or opened.
+function Resolve-UserPath([string] $Path) {
+    $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
 if (-not $Server) {
     $Server = Join-Path $PSScriptRoot '..\target\debug\windbg-mcp.exe'
+}
+$Server = Resolve-UserPath $Server
+if ($Fixture) {
+    $Fixture = Resolve-UserPath $Fixture
+}
+if ($Dump) {
+    $Dump = Resolve-UserPath $Dump
 }
 if (-not (Test-Path -LiteralPath $Server -PathType Leaf)) {
     throw "windbg-mcp was not found at $Server; run cargo build first or pass -Server"
@@ -43,7 +57,7 @@ if (-not $Dump -and $Context -ne 'current') {
 }
 
 $start = [Diagnostics.ProcessStartInfo]::new()
-$start.FileName = [IO.Path]::GetFullPath($Server)
+$start.FileName = $Server
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.RedirectStandardInput = $true
@@ -98,10 +112,10 @@ try {
     if ($Dump) {
         $opened = Invoke-McpRequest 'tools/call' @{
             name = 'open_dump'
-            arguments = @{ path = [IO.Path]::GetFullPath($Dump) }
+            arguments = @{ path = $Dump }
         }
     } else {
-        $commandLine = '"{0}" {1}' -f ([IO.Path]::GetFullPath($Fixture)), $Case
+        $commandLine = '"{0}" {1}' -f $Fixture, $Case
         $opened = Invoke-McpRequest 'tools/call' @{
             name = 'launch'
             arguments = @{ command_line = $commandLine }
@@ -189,7 +203,9 @@ try {
 finally {
     $process.StandardInput.Close()
     if (-not $process.WaitForExit(5000)) {
-        $process.Kill($true)
+        # Process.Kill(bool) is .NET Core only, so it throws under Windows PowerShell 5.1, which is
+        # the shell the smoke tier runs this in. taskkill /T kills the same tree, by this PID only.
+        & taskkill.exe /T /F /PID $process.Id | Out-Null
     }
     $process.Dispose()
 }
