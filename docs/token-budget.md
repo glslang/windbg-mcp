@@ -344,7 +344,7 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-05** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+ga06f2af2`; they move with any edit to a description. The `managed` and `securekernel`
+   `0.24.0+g42cdf718`; they move with any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
