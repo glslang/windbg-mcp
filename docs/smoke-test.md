@@ -9,6 +9,7 @@ crate compiles against stays identical — so the unit tests keep passing and cl
 
 ```pwsh
 cargo test --test mcp_smoke              # protocol tier (default)
+cargo test --test mcp_smoke recorded_moonwalk_captures_freeze_detector_and_platform_outcomes -- --exact
 $env:WINDBG_MCP_SMOKE_DUMP = "1"; cargo test --test mcp_smoke   # + the debugger tier
 $env:WINDBG_MCP_STACK_LINEAGE_FIXTURE = "1"; cargo test --test mcp_smoke stack_lineage_detects_the_active_synthetic_fixture_without_false_positive_controls -- --exact --nocapture
 $env:WINDBG_MCP_SMOKE_TTD  = "1"; cargo test --test mcp_smoke   # + the TTD tier (elevated)
@@ -44,6 +45,7 @@ clock says *some* tier had work to do; which one is a `RAN:`/`SKIPPED` line, not
 | Tier | Gate | Needs | Catches |
 | --- | --- | --- | --- |
 | **Protocol** | always | no debugger, no target, and no network off this machine — it does bind a loopback port for the listener | transport, revision negotiation, tool-surface drift, and the listener's lease up to the point a session is opened |
+| **Recorded genuine Moonwalk** | always | the two checked-in path-scrubbed JSON captures; no debugger or target | freezes the independently established active stack, every public signal, state neutrality, CET-off continuation, and the CET-on OS prevention event |
 | **Debugger** | `WINDBG_MCP_SMOKE_DUMP=1` | `dbgeng.dll`, the checked-in sample dumps, and live user-mode fixtures — stock commands plus native C programs the harness compiles with the host MSVC toolchains; an architecture-specific fixture stands down when its compiler is absent | `dbgscope` / DbgEng regressions, typed context and symbolic inspection, generic virtual memory/search/handle inspection, live hang/deadlock evidence, a lease expiry releasing a real engine worker, execution synchronously and asynchronously, teardown behavior, and — over a seeded randomised sequence — that a session is always in one of its three states and never half-answering |
 | **Stack-lineage adversarial fixture** | `WINDBG_MCP_STACK_LINEAGE_FIXTURE=1` | `dbgeng.dll`, x64 Visual C++ Build Tools including `ml64.exe`, and a host that enables user-mode hardware shadow stacks for a CET-compatible image | the active planted ordinary/shadow return mismatch is anomalous while normal, tail, SEH, thread-pool and fiber controls are not; every call restores the original debugger selection |
 | **Bounded command** | `--ignored` | `dbgeng.dll`, the sample dump, ~1 minute | the watchdog wiring, which now spans two processes |
@@ -57,6 +59,61 @@ clock says *some* tier had work to do; which one is a `RAN:`/`SKIPPED` line, not
 | **32-bit managed target** | a 32-bit `dbgeng.dll` in an `x86` directory beside the binary under test | that engine, `x86\windbg-mcp.exe` beside it, and the `csc.exe` every stock Windows ships — it compiles and dumps its own fixture | that a 32-bit dump **and** a 32-bit live process are each opened by a worker of *their* architecture, so 32-bit SOS loads — which this server's own engine cannot do at all |
 | **Current .NET managed workflow** | `WINDBG_MCP_MANAGED_DOTNET=<x64 dotnet.exe>` | an x64 current-.NET SDK/runtime and a compatible SOS, optionally selected by `WINDBG_MCP_SOS_PATH` | the W7 full-dump runtime/exception/managed+mixed-stack/module and heap→object→root path, plus a deliberately small dump whose missing heap pages must be `unavailable` |
 | **Live (other)** | manual | a test driver on a kernel target | see [Manual checklist](#manual-checklist) |
+
+### Genuine SilentMoonwalk capture
+
+This is an operator-driven qualification, not a CI program that ships or builds
+a reusable spoofer. Start from SilentMoonwalk commit
+`c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`, leave its source and default
+`CALL_STACK_TYPE 0` unchanged, and build Release x64 twice: once without
+`/cetcompat`, once with it. The measured build used Visual Studio 2026 toolset
+`v145`; its project-only retarget also named `ucrt.lib` for the Release x64
+link. Copy the resulting executables to a disposable guest and build this
+server with `cargo build`.
+
+Run each command separately from the repository root:
+
+```powershell
+.\tools\run_mcp_script.ps1 `
+  -Script .\tools\mcp_scripts\moonwalk_capture.txt `
+  -Vars @{
+    exe = 'C:\capture\cet-off\SilentMoonwalk.exe'
+    source_commit = 'c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6'
+  } `
+  -Out .\capture-cet-off.json -TimeoutSeconds 900 -ContinueOnError
+
+.\tools\run_mcp_script.ps1 `
+  -Script .\tools\mcp_scripts\moonwalk_capture.txt `
+  -Vars @{
+    exe = 'C:\capture\cet-on\SilentMoonwalk.exe'
+    source_commit = 'c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6'
+  } `
+  -Out .\capture-cet-on.json -TimeoutSeconds 900 -ContinueOnError
+```
+
+Dismiss the first MessageBox in each run. CET-off must hit the same
+`USER32!MessageBoxA` breakpoint again; CET-on must stop before a second call
+with subcode `0x39 FAST_FAIL_CONTROL_INVALID_RETURN_ADDRESS` and the debugger's
+`Shadow stack violation` description. The script records the active stop before
+resuming: module identities, registers, upstream `SPOOFER` state, original
+return slot, 0x1000 bytes from RSP, `backtrace`, `stack_lineage`, a second
+`backtrace`, and then the continuation event. The runner hashes every
+file-valued input before launch and ends every opened session in `finally`.
+
+The 2026-12-05 records used server `0.24.0+g3d236d24`, DbgEng
+`10.0.29661.1004`, host OS `10.0.26300`, and target build layers
+`26100.9974`. Their exact image hashes are:
+
+- CET off: `b971b878fb48a72acf2d67a2c828ec35b620914fe7347446d18ef29246109843`;
+- CET on: `048c11cffcca88f412643b574f475b4b849f773b375188f35047d2dfeed5ba42`.
+
+The checked-in records are
+[`stack-lineage-moonwalk-cet-off-20261205.json`](samples/stack-lineage-moonwalk-cet-off-20261205.json)
+and
+[`stack-lineage-moonwalk-cet-on-20261205.json`](samples/stack-lineage-moonwalk-cet-on-20261205.json).
+Only machine-specific path prefixes were replaced; their
+`capture_redactions.raw_capture_sha256` fields identify the raw files, and the
+addresses, debugger text, hashes, and structured results are unchanged.
 
 The protocol tier rides `cargo test`, so CI already runs it. The debugger tier is opt-in
 *locally* but runs on every push and PR in CI, as the **Smoke test (debugger tier)** job — it is

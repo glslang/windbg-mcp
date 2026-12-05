@@ -90,7 +90,6 @@ reopen it). An unmarked line is simply open.
 - [Item 137](#137-windbg-mcp--dbgscope-stack-lineage-temporal-evidence-and-ttd-replay-profile) — [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
-- [Item 140](#140-windbg-mcp-demonstrate-stack-lineage-against-a-genuine-moonwalk-derived-stack) — [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2425,51 +2424,6 @@ them.
 kernel context APIs, the live-kernel smoke tier, and a separate design next to
 [`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
 
-## 140. [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack
-
-**Repo:** `windbg-mcp`. **Origin:** review of the M6 adversarial claim, 2026-11-07.
-
-M6's current assembly arm overwrites one ordinary return with another real call
-return and correctly proves the shadow-sequence comparator. It does not build
-SilentMoonwalk's multi-frame RBP/RSP desynchronisation, hide the real caller
-behind system-module frames, or exercise the gadget/unwind relationships a
-Moonwalk detector is expected to judge. Calling that arm a Moonwalk test would
-confuse a tested primitive with the technique.
-
-**What would close it:** M6.1 in
-[`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md), against a **capture**
-of a real family member rather than an adaptation written here. Revised
-2026-11-07 on two grounds, both now §9 non-claims:
-
-- *Not an authored adaptation.* An in-repo adaptation of SilentMoonwalk
-  `c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6` — the earlier criterion — is a
-  working multi-frame unwind-desynchronisation primitive whose reusable part is
-  the pivot and the unwind-compatible frame selection, which a one-target
-  restriction does not contain. It is also weak evidence: a hand-built chain
-  tests the implementation against its author's model of the technique. Ground
-  truth is a captured stopped snapshot of the published PoC run on an isolated
-  guest by the operator, carrying `backtrace`, `stack_lineage`, the module
-  identities and the stack region.
-- *The CET-off arm is not a criterion.* V1 specifies that an unwind-coherent
-  chain observed without a shadow sequence reports clean, so that arm cannot
-  fail and establishes nothing about the detector. What closes the item is
-  per-signal assertions on a real capture — what each of the five observations
-  reported — plus the CET-on contradiction and execution arms, which
-  `synthetic_case` partly reaches already and which are live-only.
-
-Still required unchanged: fixture/capture state proving the spoof was active
-independently of `stack_lineage`, and measured detector results not rewritten to
-make the test pass.
-
-**Why it stays separate from item 137:** this is one active stopped snapshot and
-can close without TTD or history. Item 137 asks the different question of what
-several positions say about a coherent or already-restored chain.
-
-**Where it picks up:** `tools/stack_lineage_fixture.c`, the assembly and build
-scripts beside it, the env-gated stack-lineage test in `tests/mcp_smoke.rs`, and
-the M6.1 gate above. The fixture must remain a test-only one-target construction,
-not a general-purpose spoof-call library.
-
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2479,7 +2433,7 @@ filed against is most of why the items left in it are worded the way they are.
 Items 137-139 come from stack-lineage M7's explicit deferral of temporal/TTD,
 non-x64 and kernel evidence profiles (2026-11-07).
 
-Item 140 comes from checking M6's claim against the mechanism it named: the
+Item 140 — now in [`DONE.md`](./DONE.md) — came from checking M6's claim against the mechanism it named: the
 existing one-return contradiction is valuable, but it is not a multi-frame
 Moonwalk construction (2026-11-07).
 

@@ -1,0 +1,1789 @@
+{
+    "schema":  "windbg-mcp.script-capture.v1",
+    "script":  "\u003crepo\u003e\\tools\\mcp_scripts\\moonwalk_capture.txt",
+    "script_sha256":  "c8c339f0a320c9acbd1df017f43053105bcf5ecced05659fc7c7151cc8d4506d",
+    "vars":  {
+                 "exe":  "\u003cmoonwalk-cet-off\u003e",
+                 "source_commit":  "c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6"
+             },
+    "input_files":  {
+                        "exe":  {
+                                    "path":  "\u003cmoonwalk-cet-off\u003e",
+                                    "length":  16384,
+                                    "last_write_utc":  "2026-12-05T14:28:52.3553934Z",
+                                    "sha256":  "b971b878fb48a72acf2d67a2c828ec35b620914fe7347446d18ef29246109843"
+                                }
+                    },
+    "server_path":  "\u003crepo\u003e\\target\\debug\\windbg-mcp.exe",
+    "server_info":  {
+                        "name":  "windbg-mcp",
+                        "version":  "0.24.0+g3d236d24"
+                    },
+    "protocol_version":  "2025-11-25",
+    "host_os":  "Microsoft Windows NT 10.0.26300.0",
+    "started_utc":  "2026-12-05T14:32:11.4306641Z",
+    "finished_utc":  "2026-12-05T14:32:16.9948443Z",
+    "outcome":  "completed",
+    "steps":  [
+                  {
+                      "line":  9,
+                      "source":  "launch          \"{{exe}}\"",
+                      "tool":  "launch",
+                      "arguments":  {
+                                        "command_line":  "\"\u003cmoonwalk-cet-off\u003e\""
+                                    },
+                      "elapsed_ms":  197,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "r\nrax=0000000000000000 rbx=000000c4c2fdf480 rcx=00007ff8bddd6884\nrdx=0000000000000000 rsi=00007ff8bde10878 rdi=000000c4c30c1000\nrip=00007ff8bdd95245 rsp=000000c4c2fdeee0 rbp=0000000000000000\n r8=000000c4c2fdeed8  r9=0000000000000000 r10=0000000000000000\nr11=0000000000000246 r12=0000000000000000 r13=0000024d59ec0000\nr14=00007ff8bddee1f8 r15=0000000000000040\niopl=0         nv up ei pl zr na pe nc\ncs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00000246\nntdll!LdrpDoDebuggerBreak+0x35:\n00007ff8`bdd95245 cc              int     3\n\n10 module(s) loaded, `SilentMoonwalk` at 0x00007ff695c10000.\n  `modules` lists a page of that table and `modules { \"filter\": \"\u003cname\u003e\" }` answers for one.\n\nsession_id: sess-18ee62122975ba30-1\nPass this as `session_id` on later calls to route them to this session and to fail loudly rather than act on a different target.",
+                      "structured":  {
+                                         "kind":  "launch",
+                                         "report":  "r\nrax=0000000000000000 rbx=000000c4c2fdf480 rcx=00007ff8bddd6884\nrdx=0000000000000000 rsi=00007ff8bde10878 rdi=000000c4c30c1000\nrip=00007ff8bdd95245 rsp=000000c4c2fdeee0 rbp=0000000000000000\n r8=000000c4c2fdeed8  r9=0000000000000000 r10=0000000000000000\nr11=0000000000000246 r12=0000000000000000 r13=0000024d59ec0000\nr14=00007ff8bddee1f8 r15=0000000000000040\niopl=0         nv up ei pl zr na pe nc\ncs=0033  ss=002b  ds=002b  es=002b  fs=0053  gs=002b             efl=00000246\nntdll!LdrpDoDebuggerBreak+0x35:\n00007ff8`bdd95245 cc              int     3\n\n10 module(s) loaded, `SilentMoonwalk` at 0x00007ff695c10000.\n  `modules` lists a page of that table and `modules { \"filter\": \"\u003cname\u003e\" }` answers for one.",
+                                         "session_id":  "sess-18ee62122975ba30-1",
+                                         "status":  "ok",
+                                         "summary":  {
+                                                         "kernel_mode":  false,
+                                                         "modules_loaded":  10,
+                                                         "primary_module":  {
+                                                                                "checksum":  0,
+                                                                                "end":  "0x00007ff695c18000",
+                                                                                "image_name":  "SilentMoonwalk.exe",
+                                                                                "name":  "SilentMoonwalk",
+                                                                                "size":  32768,
+                                                                                "start":  "0x00007ff695c10000",
+                                                                                "symbols":  "deferred",
+                                                                                "timestamp":  1796480932,
+                                                                                "user_mode":  true
+                                                                            }
+                                                     },
+                                         "target":  "\"\u003cmoonwalk-cet-off\u003e\""
+                                     }
+                  },
+                  {
+                      "line":  10,
+                      "source":  "set_breakpoint  user32!MessageBoxA",
+                      "tool":  "set_breakpoint",
+                      "arguments":  {
+                                        "expression":  "user32!MessageBoxA",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  19,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "\nBreakpoint 0 set at 0x00007ff8bc704fd0.\n\nThe session now holds 1 breakpoint(s) (this call\u0027s marked *):\n* 0   0x00007ff8bc704fd0 enabled    user32!MessageBoxA\n",
+                      "structured":  {
+                                         "breakpoint":  {
+                                                            "address":  "0x00007ff8bc704fd0",
+                                                            "deferred":  false,
+                                                            "enabled":  true,
+                                                            "expression":  "user32!MessageBoxA",
+                                                            "id":  0,
+                                                            "kind":  "code",
+                                                            "one_shot":  false,
+                                                            "pass_count":  1,
+                                                            "passes_remaining":  1
+                                                        },
+                                         "breakpoints":  [
+                                                             {
+                                                                 "address":  "0x00007ff8bc704fd0",
+                                                                 "deferred":  false,
+                                                                 "enabled":  true,
+                                                                 "expression":  "user32!MessageBoxA",
+                                                                 "id":  0,
+                                                                 "kind":  "code",
+                                                                 "one_shot":  false,
+                                                                 "pass_count":  1,
+                                                                 "passes_remaining":  1
+                                                             }
+                                                         ],
+                                         "cut_short":  false,
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  11,
+                      "source":  "go",
+                      "tool":  "go",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  13,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "g\nModLoad: 00007ff8`bd9d0000 00007ff8`bda01000   \u003csystem-root\u003e\\System32\\IMM32.DLL\nModLoad: 00007ff8`bd0d0000 00007ff8`bd179000   \u003csystem-root\u003e\\System32\\msvcrt.DLL\nModLoad: 00007ff8`bbc00000 00007ff8`bc3b0000   \u003csystem-root\u003e\\System32\\Shell32.DLL\nBreakpoint 0 hit\n",
+                      "structured":  {
+                                         "command":  "g",
+                                         "interrupted":  false,
+                                         "output":  "g\nModLoad: 00007ff8`bd9d0000 00007ff8`bda01000   \u003csystem-root\u003e\\System32\\IMM32.DLL\nModLoad: 00007ff8`bd0d0000 00007ff8`bd179000   \u003csystem-root\u003e\\System32\\msvcrt.DLL\nModLoad: 00007ff8`bbc00000 00007ff8`bc3b0000   \u003csystem-root\u003e\\System32\\Shell32.DLL\nBreakpoint 0 hit\n",
+                                         "status":  "ok",
+                                         "stopped_at":  "0x00007ff8bc704fd0",
+                                         "target_gone":  false,
+                                         "thread":  12196,
+                                         "timed_out":  false
+                                     }
+                  },
+                  {
+                      "line":  12,
+                      "source":  "current_location",
+                      "tool":  "current_location",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "Current location: Mapped 0x00007ff8bc704fd0",
+                      "structured":  {
+                                         "address":  "0x00007ff8bc704fd0",
+                                         "coordinate":  {
+                                                            "identity":  {
+                                                                             "pdb":  {
+                                                                                         "age":  1,
+                                                                                         "guid":  "8AA9427308F6A365E0A10363D99DF815"
+                                                                                     },
+                                                                             "size":  1957888,
+                                                                             "timestamp":  469461893
+                                                                         },
+                                                            "image_name":  "USER32.dll",
+                                                            "module":  "USER32",
+                                                            "rva":  "0xa4fd0"
+                                                        },
+                                         "location_state":  "mapped",
+                                         "processor":  null,
+                                         "status":  "ok",
+                                         "thread":  12196
+                                     }
+                  },
+                  {
+                      "line":  13,
+                      "source":  "execute         version",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "version",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "version\nWindows 8 Version 9200 MP (4 procs) Free x64\nProduct: WinNt, suite: SingleUserTS\nEdition build lab: 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: DesktopEditions -\u003e 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: OnecoreUAP -\u003e 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: ShellCommon -\u003e 26100.9974.amd64fre.ge_release_svc_prod1.261108-1239\nBuild layer: OSClient   -\u003e 26100.9974.amd64fre.ge_release_svc_prod1.261108-1239\nDebug session time: Sat Dec  5 14:32:11.747 2026 (UTC + 0:00)\nSystem Uptime: 24 days 13:53:48.588\nProcess Uptime: 0 days 0:00:00.092\n  Kernel time: 0 days 0:00:00.000\n  User time: 0 days 0:00:00.000\nLive user mode: \u003cLocal\u003e\n\nMicrosoft (R) Windows Debugger Version 10.0.29661.1004 AMD64\nCopyright (c) Microsoft Corporation. All rights reserved.\n\ncommand line: \u0027\"\u003crepo\u003e\\target\\debug\\windbg-mcp.exe\" --engine-worker --requests-handle=420 --messages-handle=432\u0027  Debugger Process 0xF34 \ndbgeng:  image 10.0.29661.1004, \n        [path: \u003crepo\u003e\\target\\debug\\dbgeng.dll]\ndbghelp: image 10.0.29661.1004, \n        [path: \u003crepo\u003e\\target\\debug\\dbghelp.dll]\n        DIA version: 0\nExtension DLL search Path:\n    \u003crepo\u003e\\target\\debug\\WINXP;\u003crepo\u003e\\target\\debug\\winext;\u003crepo\u003e\\target\\debug\\winext\\arcade;\u003crepo\u003e\\target\\debug\\pri;\u003crepo\u003e\\target\\debug;\u003cuser-profile\u003e\\AppData\\Local\\Dbg\\EngineExtensions;\u003crepo\u003e\\target\\debug;\u003cprogram-files\u003e\\Eclipse Adoptium\\jdk-25.0.4.101-hotspot\\bin;\u003csystem-root\u003e\\system32;\u003csystem-root\u003e;\u003csystem-root\u003e\\System32\\Wbem;\u003csystem-root\u003e\\System32\\WindowsPowerShell\\v1.0\\;\u003csystem-root\u003e\\System32\\OpenSSH\\;\u003cprogram-files\u003e\\nodejs\\;\u003cprogram-files\u003e\\Git\\cmd;\u003cprogram-files\u003e\\GitHub CLI\\;\u003cuser-profile\u003e\\AppData\\Local\\Programs\\Python\\Python313\\Scripts\\;\u003cuser-profile\u003e\\AppData\\Local\\Programs\\Python\\Python313\\;\u003cuser-profile\u003e\\AppData\\Local\\Programs\\Python\\Launcher\\;\u003cuser-profile\u003e\\.cargo\\bin;\u003cuser-profile\u003e\\AppData\\Local\\Microsoft\\WindowsApps;\u003cuser-profile\u003e\\AppData\\Roaming\\npm;\u003cuser-profile\u003e\\AppData\\Local\\Microsoft\\WinGet\\Packages\\astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe;;\u003cuser-profile\u003e\\AppData\\Local\\Programs\\Ollama;\u003cuser-profile\u003e\\AppData\\Local\\Microsoft\\WinGet\\Links;\nExtension DLL chain:\n    dbghelp: image 10.0.29661.1004, API 10.0.6, \n        [path: \u003crepo\u003e\\target\\debug\\dbghelp.dll]\n    uext: image 10.0.29661.1004, API 1.0.0, \n        [path: \u003crepo\u003e\\target\\debug\\winext\\uext.dll]\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  14,
+                      "source":  "execute         vertarget",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "vertarget",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "vertarget\nWindows 8 Version 9200 MP (4 procs) Free x64\nProduct: WinNt, suite: SingleUserTS\nEdition build lab: 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: DesktopEditions -\u003e 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: OnecoreUAP -\u003e 26100.1.amd64fre.ge_release.240331-1435\nBuild layer: ShellCommon -\u003e 26100.9974.amd64fre.ge_release_svc_prod1.261108-1239\nBuild layer: OSClient   -\u003e 26100.9974.amd64fre.ge_release_svc_prod1.261108-1239\nDebug session time: Sat Dec  5 14:32:11.753 2026 (UTC + 0:00)\nSystem Uptime: 24 days 13:53:48.594\nProcess Uptime: 0 days 0:00:00.098\n  Kernel time: 0 days 0:00:00.000\n  User time: 0 days 0:00:00.000\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  15,
+                      "source":  "modules         SilentMoonwalk",
+                      "tool":  "modules",
+                      "arguments":  {
+                                        "filter":  "SilentMoonwalk",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\nstart               end                 module          symbols\n0x00007ff695c10000  0x00007ff695c18000  SilentMoonwalk  deferred\n```\n\n1 of 13 loaded module(s) match `*SilentMoonwalk*`.",
+                      "structured":  {
+                                         "filter":  "*SilentMoonwalk*",
+                                         "loaded":  13,
+                                         "matched":  1,
+                                         "modules":  [
+                                                         {
+                                                             "checksum":  0,
+                                                             "end":  "0x00007ff695c18000",
+                                                             "image_name":  "SilentMoonwalk.exe",
+                                                             "name":  "SilentMoonwalk",
+                                                             "size":  32768,
+                                                             "start":  "0x00007ff695c10000",
+                                                             "symbols":  "deferred",
+                                                             "timestamp":  1796480932,
+                                                             "user_mode":  true
+                                                         }
+                                                     ],
+                                         "status":  "ok",
+                                         "unloaded":  [
+
+                                                      ],
+                                         "unloaded_matched":  0
+                                     }
+                  },
+                  {
+                      "line":  16,
+                      "source":  "modules         KERNELBASE",
+                      "tool":  "modules",
+                      "arguments":  {
+                                        "filter":  "KERNELBASE",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\nstart               end                 module      symbols\n0x00007ff8bb1c0000  0x00007ff8bb5c9000  KERNELBASE  deferred\n```\n\n1 of 13 loaded module(s) match `*KERNELBASE*`.",
+                      "structured":  {
+                                         "filter":  "*KERNELBASE*",
+                                         "loaded":  13,
+                                         "matched":  1,
+                                         "modules":  [
+                                                         {
+                                                             "checksum":  4338197,
+                                                             "end":  "0x00007ff8bb5c9000",
+                                                             "image_name":  "\u003csystem-root\u003e\\System32\\KERNELBASE.dll",
+                                                             "name":  "KERNELBASE",
+                                                             "size":  4231168,
+                                                             "start":  "0x00007ff8bb1c0000",
+                                                             "symbols":  "deferred",
+                                                             "timestamp":  2751424852,
+                                                             "user_mode":  true
+                                                         }
+                                                     ],
+                                         "status":  "ok",
+                                         "unloaded":  [
+
+                                                      ],
+                                         "unloaded_matched":  0
+                                     }
+                  },
+                  {
+                      "line":  17,
+                      "source":  "modules         ntdll",
+                      "tool":  "modules",
+                      "arguments":  {
+                                        "filter":  "ntdll",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  5,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\nstart               end                 module  symbols\n0x00007ff8bdc70000  0x00007ff8bdedc000  ntdll   pdb\n```\n\n1 of 13 loaded module(s) match `*ntdll*`.",
+                      "structured":  {
+                                         "filter":  "*ntdll*",
+                                         "loaded":  13,
+                                         "matched":  1,
+                                         "modules":  [
+                                                         {
+                                                             "checksum":  2601644,
+                                                             "end":  "0x00007ff8bdedc000",
+                                                             "image_name":  "ntdll.dll",
+                                                             "loaded_image_name":  "\u003csystem-root\u003e\\SYSTEM32\\ntdll.dll",
+                                                             "name":  "ntdll",
+                                                             "pdb":  {
+                                                                         "age":  1,
+                                                                         "guid":  "44294CBD55E8CD67B3D56B689F03152D",
+                                                                         "key":  "44294CBD55E8CD67B3D56B689F03152D1"
+                                                                     },
+                                                             "size":  2539520,
+                                                             "start":  "0x00007ff8bdc70000",
+                                                             "symbols":  "pdb",
+                                                             "timestamp":  2729984534,
+                                                             "user_mode":  true
+                                                         }
+                                                     ],
+                                         "status":  "ok",
+                                         "unloaded":  [
+
+                                                      ],
+                                         "unloaded_matched":  0
+                                     }
+                  },
+                  {
+                      "line":  18,
+                      "source":  "modules         user32",
+                      "tool":  "modules",
+                      "arguments":  {
+                                        "filter":  "user32",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\nstart               end                 module  symbols\n0x00007ff8bc660000  0x00007ff8bc83e000  USER32  pdb\n```\n\n1 of 13 loaded module(s) match `*user32*`.",
+                      "structured":  {
+                                         "filter":  "*user32*",
+                                         "loaded":  13,
+                                         "matched":  1,
+                                         "modules":  [
+                                                         {
+                                                             "checksum":  2031841,
+                                                             "end":  "0x00007ff8bc83e000",
+                                                             "image_name":  "\u003csystem-root\u003e\\System32\\USER32.dll",
+                                                             "loaded_image_name":  "\u003csystem-root\u003e\\System32\\USER32.dll",
+                                                             "name":  "USER32",
+                                                             "pdb":  {
+                                                                         "age":  1,
+                                                                         "guid":  "8AA9427308F6A365E0A10363D99DF815",
+                                                                         "key":  "8AA9427308F6A365E0A10363D99DF8151"
+                                                                     },
+                                                             "size":  1957888,
+                                                             "start":  "0x00007ff8bc660000",
+                                                             "symbols":  "pdb",
+                                                             "timestamp":  469461893,
+                                                             "user_mode":  true
+                                                         }
+                                                     ],
+                                         "status":  "ok",
+                                         "unloaded":  [
+
+                                                      ],
+                                         "unloaded_matched":  0
+                                     }
+                  },
+                  {
+                      "line":  19,
+                      "source":  "registers",
+                      "tool":  "registers",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "rax=00007ff8bc704fd0 rcx=0000000000000000 rdx=00007ff695c14268\nrbx=000000c4c2fdf810 rsp=000000c4c2fdf618 rbp=000000c4c2fdf818\nrsi=0000000000000000 rdi=0000000000000000 r8=00007ff695c14290\nr9=0000000000000000 r10=00007ff8bb1f34b4 r11=0000000000000246\nr12=0000000000000000 r13=0000000000000000 r14=0000000000000000\nr15=0000000000000000 rip=00007ff8bc704fd0 efl=0000000000000246\ncs=0000000000000033 ds=000000000000002b es=000000000000002b\nfs=0000000000000053 gs=000000000000002b ss=000000000000002b\ndr0=0000000000000000 dr1=0000000000000000 dr2=0000000000000000\ndr3=0000000000000000 dr6=0000000000000000 dr7=0000000000000000\nfpcw=000000000000027f fpsw=0000000000000000 fptw=0000000000000000\nmxcsr=0000000000001f80 exfrom=0000000000000000 exto=0000000000000000\nbrfrom=0000000000000000 brto=0000000000000000 ssp=0000000000000000\ncetumsr=0000000000000000\n",
+                      "structured":  {
+                                         "all_registers":  false,
+                                         "instruction_pointer":  "0x00007ff8bc704fd0",
+                                         "registers":  [
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rax",
+                                                               "value":  "0x00007ff8bc704fd0"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rcx",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rdx",
+                                                               "value":  "0x00007ff695c14268"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rbx",
+                                                               "value":  "0x000000c4c2fdf810"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rsp",
+                                                               "value":  "0x000000c4c2fdf618"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rbp",
+                                                               "value":  "0x000000c4c2fdf818"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rsi",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rdi",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r8",
+                                                               "value":  "0x00007ff695c14290"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r9",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r10",
+                                                               "value":  "0x00007ff8bb1f34b4"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r11",
+                                                               "value":  "0x0000000000000246"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r12",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r13",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r14",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r15",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rip",
+                                                               "value":  "0x00007ff8bc704fd0"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "efl",
+                                                               "value":  "0x0000000000000246"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "cs",
+                                                               "value":  "0x0000000000000033"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ds",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "es",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fs",
+                                                               "value":  "0x0000000000000053"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "gs",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ss",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr0",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr1",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr2",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr3",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr6",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr7",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fpcw",
+                                                               "value":  "0x000000000000027f"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fpsw",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fptw",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "mxcsr",
+                                                               "value":  "0x0000000000001f80"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "exfrom",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "exto",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "brfrom",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "brto",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ssp",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "cetumsr",
+                                                               "value":  "0x0000000000000000"
+                                                           }
+                                                       ],
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  21,
+                      "source":  "execute         dt SilentMoonwalk!SPOOFER @@masm(SilentMoonwalk!sConfig)",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "dt SilentMoonwalk!SPOOFER @@masm(SilentMoonwalk!sConfig)",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  861,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "dt SilentMoonwalk!SPOOFER @@masm(SilentMoonwalk!sConfig)\n*** WARNING: Unable to verify checksum for SilentMoonwalk.exe\n   +0x000 KernelBaseAddress : 0x00007ff8`bb1c0000 Void\n   +0x008 KernelBaseAddressEnd : 0x00007ff8`bb528cc4 Void\n   +0x010 RtlUserThreadStartAddress : (null) \n   +0x018 BaseThreadInitThunkAddress : 0x00007ff8`bb9fdd90 Void\n   +0x020 FirstFrameFunctionPointer : 0x00007ff8`bb274800 Void\n   +0x028 SecondFrameFunctionPointer : 0x00007ff8`bb1c12b0 Void\n   +0x030 JmpRbxGadget     : 0x00007ff8`bb1f34b4 Void\n   +0x038 AddRspXGadget    : 0x00007ff8`bb1c7d5e Void\n   +0x040 FirstFrameSize   : 0xd8\n   +0x048 FirstFrameRandomOffset : 0x82\n   +0x050 SecondFrameSize  : 0x148\n   +0x058 SecondFrameRandomOffset : 0x25\n   +0x060 JmpRbxGadgetFrameSize : 0x58\n   +0x068 AddRspXGadgetFrameSize : 0x38\n   +0x070 RtlUserThreadStartFrameSize : 0\n   +0x078 BaseThreadInitThunkFrameSize : 0x28\n   +0x080 StackOffsetWhereRbpIsPushed : 0x140\n   +0x088 JmpRbxGadgetRef  : 0x000000c4`c2fdf830 Void\n   +0x090 SpoofFunctionPointer : 0x00007ff8`bc704fd0 Void\n   +0x098 ReturnAddress    : 0x000000c4`c2fdf908 Void\n   +0x0a0 Nargs            : 4\n   +0x0a8 Arg01            : (null) \n   +0x0b0 Arg02            : 0x00007ff6`95c14268 Void\n   +0x0b8 Arg03            : 0x00007ff6`95c14290 Void\n   +0x0c0 Arg04            : (null) \n   +0x0c8 Arg05            : (null) \n   +0x0d0 Arg06            : (null) \n   +0x0d8 Arg07            : (null) \n   +0x0e0 Arg08            : (null) \n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  22,
+                      "source":  "execute         dq SilentMoonwalk!returnAddress L1",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "dq SilentMoonwalk!returnAddress L1",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  7,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "dq SilentMoonwalk!returnAddress L1\n00007ff6`95c150f8  000000c4`c2fdf908\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  23,
+                      "source":  "execute         dq poi(SilentMoonwalk!returnAddress) L1",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "dq poi(SilentMoonwalk!returnAddress) L1",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "dq poi(SilentMoonwalk!returnAddress) L1\n000000c4`c2fdf908  00007ff8`bb9fdda7\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  25,
+                      "source":  "execute         dq @rsp L200",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  "dq @rsp L200",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "dq @rsp L200\n000000c4`c2fdf618  00007ff8`bb1c7d5e 00000000`00000000\n000000c4`c2fdf628  00000000`00000000 00000000`00000000\n000000c4`c2fdf638  00000000`00000000 00000000`00000000\n000000c4`c2fdf648  00000000`00000000 00000000`00000000\n000000c4`c2fdf658  00007ff8`bb1f34b4 00000000`00000000\n000000c4`c2fdf668  00000000`00000000 00000000`00000000\n000000c4`c2fdf678  00000000`00000000 00000000`00000000\n000000c4`c2fdf688  00000000`00000000 000000c4`c2fdf7a8\n000000c4`c2fdf698  00000000`00000000 000000c4`c2fdf7a8\n000000c4`c2fdf6a8  00007ff6`95c11cc6 000000c4`c2fdf710\n000000c4`c2fdf6b8  00007ff8`bb1c12d5 00000000`00000000\n000000c4`c2fdf6c8  00007ff6`00000000 00000000`00000001\n000000c4`c2fdf6d8  00007ff8`bb52e226 00000002`00000000\n000000c4`c2fdf6e8  00000000`00000000 00007ff8`bb52e220\n000000c4`c2fdf6f8  00000140`00000001 00007ff8`bb531dd4\n000000c4`c2fdf708  00007ff8`bb53e8a8 00000000`00000000\n000000c4`c2fdf718  00000000`00000000 00000000`00000000\n000000c4`c2fdf728  00000000`00000000 00000000`00000000\n000000c4`c2fdf738  00000000`00000000 00000000`00000000\n000000c4`c2fdf748  00000000`00000000 00000000`00000000\n000000c4`c2fdf758  00000000`00000000 00000000`00000000\n000000c4`c2fdf768  00000000`00000000 00000000`00000000\n000000c4`c2fdf778  00000000`00000000 00000000`00000000\n000000c4`c2fdf788  00000000`00000000 00000000`00000000\n000000c4`c2fdf798  00000000`00000000 00000000`00000000\n000000c4`c2fdf7a8  00000000`00000000 00000000`00000000\n000000c4`c2fdf7b8  00007ff6`95c111fd 00007ff6`95c144d8\n000000c4`c2fdf7c8  00000000`00000038 000000c4`c2fdf2e8\n000000c4`c2fdf7d8  00000000`00000000 00000001`0000006a\n000000c4`c2fdf7e8  00000001`38c48348 00000002`00000038\n000000c4`c2fdf7f8  00007ff8`bb1c7d5e 000000c4`c2fdf830\n000000c4`c2fdf808  00007ff8`bb274882 00007ff6`95c133f8\n000000c4`c2fdf818  00007ff6`95c1311e 00000000`00000000\n000000c4`c2fdf828  00000000`00000000 00007ff8`bb1f34b4\n000000c4`c2fdf838  000000c4`c2fdf86c 00000000`00000038\n000000c4`c2fdf848  000000c4`c2fdf8c4 000000c4`00000001\n000000c4`c2fdf858  00000000`00000000 0000195d`00000000\n000000c4`c2fdf868  00000038`0000006a 0001305c`000000ff\n000000c4`c2fdf878  00000000`00000000 00000000`00000002\n000000c4`c2fdf888  00000000`00000000 00007ff8`bb1c0000\n000000c4`c2fdf898  00007ff8`bb578000 00007ff8`bb9d0000\n000000c4`c2fdf8a8  00007ff8`bdc70000 00007ff8`bba70c74\n000000c4`c2fdf8b8  00000140`00000001 00000001`00000001\n000000c4`c2fdf8c8  00007ff8`bb9fdd90 00007ff8`bdd39c30\n000000c4`c2fdf8d8  00007ff8`bb1c12b0 00000000`00000000\n000000c4`c2fdf8e8  00007ff8`bd0d0000 00007ff8`bc660000\n000000c4`c2fdf8f8  00007ff8`bbc00000 00000000`00000000\n000000c4`c2fdf908  00007ff8`bb9fdda7 00000000`00000000\n000000c4`c2fdf918  00000000`00000000 00000000`00000000\n000000c4`c2fdf928  00000000`00000000 00000000`00000000\n000000c4`c2fdf938  00007ff8`bdd39c5c 00000000`00000000\n000000c4`c2fdf948  00000000`00000000 000004f0`fffffb30\n000000c4`c2fdf958  000004d0`fffffb30 00000000`00000021\n000000c4`c2fdf968  00000000`00000000 00000000`00000000\n000000c4`c2fdf978  00000000`00000000 00000000`00000000\n000000c4`c2fdf988  00000000`00000000 00000000`00000000\n000000c4`c2fdf998  00000000`00000000 00000000`00000000\n000000c4`c2fdf9a8  00000000`00000000 00000000`00000000\n000000c4`c2fdf9b8  00000000`00000000 00000000`00000000\n000000c4`c2fdf9c8  00000000`00000000 00000000`00000000\n000000c4`c2fdf9d8  00000000`00000000 00000000`00000000\n000000c4`c2fdf9e8  00000000`00000000 00000000`00000000\n000000c4`c2fdf9f8  00000000`00000000 00000000`00000000\n000000c4`c2fdfa08  00000000`00000000 00000000`00000000\n000000c4`c2fdfa18  00000000`00000000 00000000`00000000\n000000c4`c2fdfa28  00000000`00000000 00000000`00000000\n000000c4`c2fdfa38  00000000`00000000 00000000`00000000\n000000c4`c2fdfa48  00000000`00000000 00000000`00000000\n000000c4`c2fdfa58  00000000`00000000 00000000`00000000\n000000c4`c2fdfa68  00000000`00000000 00000000`00000000\n000000c4`c2fdfa78  00000000`00000000 00000000`00000000\n000000c4`c2fdfa88  00000000`00000000 00000000`00000000\n000000c4`c2fdfa98  00000000`00000000 00000000`00000000\n000000c4`c2fdfaa8  00000000`00000000 00000000`00000000\n000000c4`c2fdfab8  00000000`00000000 00000000`00000000\n000000c4`c2fdfac8  00000000`00000000 00000000`00000000\n000000c4`c2fdfad8  00000000`00000000 00000000`00000000\n000000c4`c2fdfae8  00000000`00000000 00000000`00000000\n000000c4`c2fdfaf8  00000000`00000000 00000000`00000000\n000000c4`c2fdfb08  00000000`00000000 00000000`00000000\n000000c4`c2fdfb18  00000000`00000000 00000000`00000000\n000000c4`c2fdfb28  00000000`00000000 00000000`00000000\n000000c4`c2fdfb38  00000000`00000000 00000000`00000000\n000000c4`c2fdfb48  00000000`00000000 00000000`00000000\n000000c4`c2fdfb58  00000000`00000000 00000000`00000000\n000000c4`c2fdfb68  00000000`00000000 00000000`00000000\n000000c4`c2fdfb78  00000000`00000000 00000000`00000000\n000000c4`c2fdfb88  00000000`00000000 00000000`00000000\n000000c4`c2fdfb98  00000000`00000000 00000000`00000000\n000000c4`c2fdfba8  00000000`00000000 00000000`00000000\n000000c4`c2fdfbb8  00000000`00000000 00000000`00000000\n000000c4`c2fdfbc8  00000000`00000000 00000000`00000000\n000000c4`c2fdfbd8  00000000`00000000 00000000`00000000\n000000c4`c2fdfbe8  00000000`00000000 00000000`00000000\n000000c4`c2fdfbf8  00000000`00000000 00000000`00000000\n000000c4`c2fdfc08  00000000`00000000 00000000`00000000\n000000c4`c2fdfc18  00000000`00000000 00000000`00000000\n000000c4`c2fdfc28  00000000`00000000 00000000`00000000\n000000c4`c2fdfc38  00000000`00000000 00000000`00000000\n000000c4`c2fdfc48  00000000`00000000 00000000`00000000\n000000c4`c2fdfc58  00000000`00000000 00000000`00000000\n000000c4`c2fdfc68  00000000`00000000 00000000`00000000\n000000c4`c2fdfc78  00000000`00000000 00000000`00000000\n000000c4`c2fdfc88  00000000`00000000 00000000`00000000\n000000c4`c2fdfc98  00000000`00000000 00000000`00000000\n000000c4`c2fdfca8  00000000`00000000 00000000`00000000\n000000c4`c2fdfcb8  00000000`00000000 00000000`00000000\n000000c4`c2fdfcc8  00000000`00000000 00000000`00000000\n000000c4`c2fdfcd8  00000000`00000000 00000000`00000000\n000000c4`c2fdfce8  00000000`00000000 00000000`00000000\n000000c4`c2fdfcf8  00000000`00000000 00000000`00000000\n000000c4`c2fdfd08  00000000`00000000 00000000`00000000\n000000c4`c2fdfd18  00000000`00000000 00000000`00000000\n000000c4`c2fdfd28  00000000`00000000 00000000`00000000\n000000c4`c2fdfd38  00000000`00000000 00000000`00000000\n000000c4`c2fdfd48  00000000`00000000 00000000`00000000\n000000c4`c2fdfd58  00000000`00000000 00000000`00000000\n000000c4`c2fdfd68  00000000`00000000 00000000`00000000\n000000c4`c2fdfd78  00000000`00000000 00000000`00000000\n000000c4`c2fdfd88  00000000`00000000 00000000`00000000\n000000c4`c2fdfd98  00000000`00000000 00000000`00000000\n000000c4`c2fdfda8  00000000`00000000 00000000`00000000\n000000c4`c2fdfdb8  00000000`00000000 00000000`00000000\n000000c4`c2fdfdc8  00000000`00000000 00000000`00000000\n000000c4`c2fdfdd8  00000000`00000000 00000000`00000000\n000000c4`c2fdfde8  00000000`00000000 00000000`00000000\n000000c4`c2fdfdf8  00000000`00000000 00000000`00000000\n000000c4`c2fdfe08  00000000`00000000 00000000`00000000\n000000c4`c2fdfe18  00000000`00000000 00000000`00000000\n000000c4`c2fdfe28  00000000`00000000 00000000`00000000\n000000c4`c2fdfe38  00000000`00000000 00000000`00000000\n000000c4`c2fdfe48  00000000`00000000 00000000`00000000\n000000c4`c2fdfe58  00000000`00000000 00000000`00000000\n000000c4`c2fdfe68  00000000`00000000 00000000`00000000\n000000c4`c2fdfe78  00000000`00000000 00000000`00000000\n000000c4`c2fdfe88  00000000`00000000 00000000`00000000\n000000c4`c2fdfe98  00000000`00000000 00000000`00000000\n000000c4`c2fdfea8  00000000`00000000 00000000`00000000\n000000c4`c2fdfeb8  00000000`00000000 00000000`00000000\n000000c4`c2fdfec8  00000000`00000000 00000000`00000000\n000000c4`c2fdfed8  00000000`00000000 00000000`00000000\n000000c4`c2fdfee8  00000000`00000000 00000000`00000000\n000000c4`c2fdfef8  00000000`00000000 00000000`00000000\n000000c4`c2fdff08  00000000`00000000 00000000`00000000\n000000c4`c2fdff18  00000000`00000000 00000000`00000000\n000000c4`c2fdff28  00000000`00000000 00000000`00000000\n000000c4`c2fdff38  00000000`00000000 00000000`00000000\n000000c4`c2fdff48  00000000`00000000 00000000`00000000\n000000c4`c2fdff58  00000000`00000000 00000000`00000000\n000000c4`c2fdff68  00000000`00000000 00000000`00000000\n000000c4`c2fdff78  00000000`00000000 00000000`00000000\n000000c4`c2fdff88  00000000`00000000 00000000`00000000\n000000c4`c2fdff98  00000000`00000000 00000000`00000000\n000000c4`c2fdffa8  00000000`00000000 00000000`00000000\n000000c4`c2fdffb8  00000000`00000000 00000000`00000000\n000000c4`c2fdffc8  00000000`00000000 00000000`00000000\n000000c4`c2fdffd8  00000000`00000000 00000000`00000000\n000000c4`c2fdffe8  00000000`00000000 00000000`00000000\n000000c4`c2fdfff8  00000000`00000000 ????????`????????\n000000c4`c2fe0008  ????????`???????? ????????`????????\n000000c4`c2fe0018  ????????`???????? ????????`????????\n000000c4`c2fe0028  ????????`???????? ????????`????????\n000000c4`c2fe0038  ????????`???????? ????????`????????\n000000c4`c2fe0048  ????????`???????? ????????`????????\n000000c4`c2fe0058  ????????`???????? ????????`????????\n000000c4`c2fe0068  ????????`???????? ????????`????????\n000000c4`c2fe0078  ????????`???????? ????????`????????\n000000c4`c2fe0088  ????????`???????? ????????`????????\n000000c4`c2fe0098  ????????`???????? ????????`????????\n000000c4`c2fe00a8  ????????`???????? ????????`????????\n000000c4`c2fe00b8  ????????`???????? ????????`????????\n000000c4`c2fe00c8  ????????`???????? ????????`????????\n000000c4`c2fe00d8  ????????`???????? ????????`????????\n000000c4`c2fe00e8  ????????`???????? ????????`????????\n000000c4`c2fe00f8  ????????`???????? ????????`????????\n000000c4`c2fe0108  ????????`???????? ????????`????????\n000000c4`c2fe0118  ????????`???????? ????????`????????\n000000c4`c2fe0128  ????????`???????? ????????`????????\n000000c4`c2fe0138  ????????`???????? ????????`????????\n000000c4`c2fe0148  ????????`???????? ????????`????????\n000000c4`c2fe0158  ????????`???????? ????????`????????\n000000c4`c2fe0168  ????????`???????? ????????`????????\n000000c4`c2fe0178  ????????`???????? ????????`????????\n000000c4`c2fe0188  ????????`???????? ????????`????????\n000000c4`c2fe0198  ????????`???????? ????????`????????\n000000c4`c2fe01a8  ????????`???????? ????????`????????\n000000c4`c2fe01b8  ????????`???????? ????????`????????\n000000c4`c2fe01c8  ????????`???????? ????????`????????\n000000c4`c2fe01d8  ????????`???????? ????????`????????\n000000c4`c2fe01e8  ????????`???????? ????????`????????\n000000c4`c2fe01f8  ????????`???????? ????????`????????\n000000c4`c2fe0208  ????????`???????? ????????`????????\n000000c4`c2fe0218  ????????`???????? ????????`????????\n000000c4`c2fe0228  ????????`???????? ????????`????????\n000000c4`c2fe0238  ????????`???????? ????????`????????\n000000c4`c2fe0248  ????????`???????? ????????`????????\n000000c4`c2fe0258  ????????`???????? ????????`????????\n000000c4`c2fe0268  ????????`???????? ????????`????????\n000000c4`c2fe0278  ????????`???????? ????????`????????\n000000c4`c2fe0288  ????????`???????? ????????`????????\n000000c4`c2fe0298  ????????`???????? ????????`????????\n000000c4`c2fe02a8  ????????`???????? ????????`????????\n000000c4`c2fe02b8  ????????`???????? ????????`????????\n000000c4`c2fe02c8  ????????`???????? ????????`????????\n000000c4`c2fe02d8  ????????`???????? ????????`????????\n000000c4`c2fe02e8  ????????`???????? ????????`????????\n000000c4`c2fe02f8  ????????`???????? ????????`????????\n000000c4`c2fe0308  ????????`???????? ????????`????????\n000000c4`c2fe0318  ????????`???????? ????????`????????\n000000c4`c2fe0328  ????????`???????? ????????`????????\n000000c4`c2fe0338  ????????`???????? ????????`????????\n000000c4`c2fe0348  ????????`???????? ????????`????????\n000000c4`c2fe0358  ????????`???????? ????????`????????\n000000c4`c2fe0368  ????????`???????? ????????`????????\n000000c4`c2fe0378  ????????`???????? ????????`????????\n000000c4`c2fe0388  ????????`???????? ????????`????????\n000000c4`c2fe0398  ????????`???????? ????????`????????\n000000c4`c2fe03a8  ????????`???????? ????????`????????\n000000c4`c2fe03b8  ????????`???????? ????????`????????\n000000c4`c2fe03c8  ????????`???????? ????????`????????\n000000c4`c2fe03d8  ????????`???????? ????????`????????\n000000c4`c2fe03e8  ????????`???????? ????????`????????\n000000c4`c2fe03f8  ????????`???????? ????????`????????\n000000c4`c2fe0408  ????????`???????? ????????`????????\n000000c4`c2fe0418  ????????`???????? ????????`????????\n000000c4`c2fe0428  ????????`???????? ????????`????????\n000000c4`c2fe0438  ????????`???????? ????????`????????\n000000c4`c2fe0448  ????????`???????? ????????`????????\n000000c4`c2fe0458  ????????`???????? ????????`????????\n000000c4`c2fe0468  ????????`???????? ????????`????????\n000000c4`c2fe0478  ????????`???????? ????????`????????\n000000c4`c2fe0488  ????????`???????? ????????`????????\n000000c4`c2fe0498  ????????`???????? ????????`????????\n000000c4`c2fe04a8  ????????`???????? ????????`????????\n000000c4`c2fe04b8  ????????`???????? ????????`????????\n000000c4`c2fe04c8  ????????`???????? ????????`????????\n000000c4`c2fe04d8  ????????`???????? ????????`????????\n000000c4`c2fe04e8  ????????`???????? ????????`????????\n000000c4`c2fe04f8  ????????`???????? ????????`????????\n000000c4`c2fe0508  ????????`???????? ????????`????????\n000000c4`c2fe0518  ????????`???????? ????????`????????\n000000c4`c2fe0528  ????????`???????? ????????`????????\n000000c4`c2fe0538  ????????`???????? ????????`????????\n000000c4`c2fe0548  ????????`???????? ????????`????????\n000000c4`c2fe0558  ????????`???????? ????????`????????\n000000c4`c2fe0568  ????????`???????? ????????`????????\n000000c4`c2fe0578  ????????`???????? ????????`????????\n000000c4`c2fe0588  ????????`???????? ????????`????????\n000000c4`c2fe0598  ????????`???????? ????????`????????\n000000c4`c2fe05a8  ????????`???????? ????????`????????\n000000c4`c2fe05b8  ????????`???????? ????????`????????\n000000c4`c2fe05c8  ????????`???????? ????????`????????\n000000c4`c2fe05d8  ????????`???????? ????????`????????\n000000c4`c2fe05e8  ????????`???????? ????????`????????\n000000c4`c2fe05f8  ????????`???????? ????????`????????\n000000c4`c2fe0608  ????????`???????? ????????`????????\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  26,
+                      "source":  "backtrace       frames=128",
+                      "tool":  "backtrace",
+                      "arguments":  {
+                                        "frames":  128,
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  9,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\n00 USER32!MessageBoxA  [USER32+0xa4fd0]\n01 KERNELBASE!PathCchCombine+0xe  [KERNELBASE+0x7d5e]\n02 KERNELBASE!URL::FeedPath+0x124  [KERNELBASE+0x334b4]\n03 KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cchar\u003e \u003e+0x25  [KERNELBASE+0x12d5]\n04 KERNELBASE!Wow64RedirectKeyPathInternal+0x82  [KERNELBASE+0xb4882]\n05 KERNEL32!BaseThreadInitThunk+0x17  [KERNEL32+0x2dda7]\n06 ntdll!RtlUserThreadStart+0x2c  [ntdll+0xc9c5c]\n```\n\n7 frames from the current context. Each frame is `module+RVA` as well as its symbol — the offset is computed from the load base, so it is the half that survives a driver with no PDB and stays comparable across reboots.\n",
+                      "structured":  {
+                                         "frames":  [
+                                                        {
+                                                            "address":  "0x00007ff8bc704fd0",
+                                                            "displacement":  "0x0",
+                                                            "index":  0,
+                                                            "module":  "USER32",
+                                                            "rva":  "0xa4fd0",
+                                                            "symbol":  "USER32!MessageBoxA"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c7d5e",
+                                                            "displacement":  "0xe",
+                                                            "index":  1,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x7d5e",
+                                                            "symbol":  "KERNELBASE!PathCchCombine"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1f34b4",
+                                                            "displacement":  "0x124",
+                                                            "index":  2,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x334b4",
+                                                            "symbol":  "KERNELBASE!URL::FeedPath"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c12d5",
+                                                            "displacement":  "0x25",
+                                                            "index":  3,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x12d5",
+                                                            "symbol":  "KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cchar\u003e \u003e"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb274882",
+                                                            "displacement":  "0x82",
+                                                            "index":  4,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0xb4882",
+                                                            "symbol":  "KERNELBASE!Wow64RedirectKeyPathInternal"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb9fdda7",
+                                                            "displacement":  "0x17",
+                                                            "index":  5,
+                                                            "module":  "KERNEL32",
+                                                            "rva":  "0x2dda7",
+                                                            "symbol":  "KERNEL32!BaseThreadInitThunk"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bdd39c5c",
+                                                            "displacement":  "0x2c",
+                                                            "index":  6,
+                                                            "module":  "ntdll",
+                                                            "rva":  "0xc9c5c",
+                                                            "symbol":  "ntdll!RtlUserThreadStart"
+                                                        }
+                                                    ],
+                                         "frames_truncated":  false,
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  27,
+                      "source":  "stack_lineage   frames=128",
+                      "tool":  "stack_lineage",
+                      "arguments":  {
+                                        "frames":  128,
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  21,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "Stack lineage: Inconclusive. 7 frame(s), shadow NotApplicable, unwind Pass, call sites Unavailable, origin Unavailable.\nInspect each required signal that is not Pass and its reason. Recapture missing \npages or state, raise the frame bound when truncated, or use a supported stopped \nlive x64 context before drawing a clean conclusion.\nThis is snapshot consistency evidence, not proof of provenance.",
+                      "structured":  {
+                                         "architecture":  "x64",
+                                         "assessment":  "inconclusive",
+                                         "call_sites":  {
+                                                            "evidence":  {
+                                                                             "coverage":  {
+                                                                                              "compared":  0,
+                                                                                              "eligible":  6,
+                                                                                              "matched":  0,
+                                                                                              "mismatched":  0,
+                                                                                              "read_gaps":  0,
+                                                                                              "truncated":  false,
+                                                                                              "unresolved":  6,
+                                                                                              "walked":  7
+                                                                                          }
+                                                                         },
+                                                            "reason":  "one or more eligible call sites are unresolved",
+                                                            "status":  "unavailable"
+                                                        },
+                                         "cet_policy":  {
+                                                            "evidence":  {
+                                                                             "audit_enabled":  false,
+                                                                             "raw_flags":  256,
+                                                                             "strict_mode":  false,
+                                                                             "user_shadow_stack_enabled":  false
+                                                                         },
+                                                            "reason":  "user-mode hardware shadow stacks are disabled for the process",
+                                                            "status":  "not_applicable"
+                                                        },
+                                         "context_source":  "current",
+                                         "frames":  [
+                                                        {
+                                                            "call_site":  {
+                                                                              "instruction_address":  "0x00007ff8bb1c7d59",
+                                                                              "kind":  "direct",
+                                                                              "reason":  "direct target differs from the visible callee, but a tail or thunk transfer has not been excluded",
+                                                                              "status":  "unavailable",
+                                                                              "target":  "0x00007ff8bb1c8910"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bc704fd0",
+                                                                          "displacement":  "0x0",
+                                                                          "index":  0,
+                                                                          "module":  "USER32",
+                                                                          "rva":  "0xa4fd0",
+                                                                          "symbol":  "USER32!MessageBoxA"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf610",
+                                                            "return_address":  "0x00007ff8bb1c7d5e",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf618",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bc70501b",
+                                                                           "function_start":  "0x00007ff8bc704fd0",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1c7d5e",
+                                                                          "displacement":  "0xe",
+                                                                          "index":  1,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x7d5e",
+                                                                          "symbol":  "KERNELBASE!PathCchCombine"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf650",
+                                                            "return_address":  "0x00007ff8bb1f34b4",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf620",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1c7d64",
+                                                                           "function_start":  "0x00007ff8bb1c7d50",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1f34b4",
+                                                                          "displacement":  "0x124",
+                                                                          "index":  2,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x334b4",
+                                                                          "symbol":  "KERNELBASE!URL::FeedPath"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf6b0",
+                                                            "return_address":  "0x00007ff8bb1c12d5",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf660",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1f366d",
+                                                                           "function_start":  "0x00007ff8bb1f33d3",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1c12d5",
+                                                                          "displacement":  "0x25",
+                                                                          "index":  3,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x12d5",
+                                                                          "symbol":  "KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cchar\u003e \u003e"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf800",
+                                                            "return_address":  "0x00007ff8bb274882",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf6c0",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1c1489",
+                                                                           "function_start":  "0x00007ff8bb1c12b0",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "instruction_address":  "0x00007ff8bb9fdda2",
+                                                                              "kind":  "direct",
+                                                                              "reason":  "direct target differs from the visible callee, but a tail or thunk transfer has not been excluded",
+                                                                              "status":  "unavailable",
+                                                                              "target":  "0x00007ff8bba57010"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb274882",
+                                                                          "displacement":  "0x82",
+                                                                          "index":  4,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0xb4882",
+                                                                          "symbol":  "KERNELBASE!Wow64RedirectKeyPathInternal"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf900",
+                                                            "return_address":  "0x00007ff8bb9fdda7",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf810",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb275395",
+                                                                           "function_start":  "0x00007ff8bb274800",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "instruction_address":  "0x00007ff8bdd39c57",
+                                                                              "kind":  "direct",
+                                                                              "reason":  "direct target differs from the visible callee, but a tail or thunk transfer has not been excluded",
+                                                                              "status":  "unavailable",
+                                                                              "target":  "0x00007ff8bdde7020"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb9fdda7",
+                                                                          "displacement":  "0x17",
+                                                                          "index":  5,
+                                                                          "module":  "KERNEL32",
+                                                                          "rva":  "0x2dda7",
+                                                                          "symbol":  "KERNEL32!BaseThreadInitThunk"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf930",
+                                                            "return_address":  "0x00007ff8bdd39c5c",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf910",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb9fdddd",
+                                                                           "function_start":  "0x00007ff8bb9fdd90",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "the terminal frame has no return address",
+                                                                              "status":  "not_applicable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bdd39c5c",
+                                                                          "displacement":  "0x2c",
+                                                                          "index":  6,
+                                                                          "module":  "ntdll",
+                                                                          "rva":  "0xc9c5c",
+                                                                          "symbol":  "ntdll!RtlUserThreadStart"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf980",
+                                                            "shadow":  {
+                                                                           "reason":  "the terminal frame has no eligible return address",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf940",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bdd39c8c",
+                                                                           "function_start":  "0x00007ff8bdd39c30",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        }
+                                                    ],
+                                         "frames_truncated":  false,
+                                         "limitations":  [
+                                                             "This describes one stopped snapshot; matching evidence is not historical provenance.",
+                                                             "The debugger\u0027s already-selected current thread was inspected.",
+                                                             "A thread-start frame match is weak corroboration; its absence is not anomalous.",
+                                                             "Indirect calls and frames without typed unwind coverage remain unresolved."
+                                                         ],
+                                         "origin":  {
+                                                        "evidence":  {
+                                                                         "displacement":  "0x0",
+                                                                         "function_end":  "0x00007ff695c13139",
+                                                                         "function_start":  "0x00007ff695c12ae0",
+                                                                         "matching_frame_indices":  [
+
+                                                                                                    ],
+                                                                         "start_address":  "0x00007ff695c12ae0",
+                                                                         "symbol":  "SilentMoonwalk!main"
+                                                                     },
+                                                        "reason":  "the current stack does not contain the thread start function; it may already have returned or tail-transferred",
+                                                        "status":  "unavailable"
+                                                    },
+                                         "shadow":  {
+                                                        "evidence":  {
+                                                                         "alignment":  "unambiguous",
+                                                                         "coverage":  {
+                                                                                          "compared":  0,
+                                                                                          "eligible":  0,
+                                                                                          "matched":  0,
+                                                                                          "mismatched":  0,
+                                                                                          "read_gaps":  0,
+                                                                                          "truncated":  false,
+                                                                                          "unresolved":  0,
+                                                                                          "walked":  0
+                                                                                      },
+                                                                         "matches":  [
+
+                                                                                     ],
+                                                                         "ordinary_only":  [
+
+                                                                                           ],
+                                                                         "read_gaps":  [
+
+                                                                                       ],
+                                                                         "shadow_only":  [
+
+                                                                                         ]
+                                                                     },
+                                                        "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                        "status":  "not_applicable"
+                                                    },
+                                         "status":  "ok",
+                                         "thread":  {
+                                                        "system_id":  12196
+                                                    },
+                                         "unwind":  {
+                                                        "evidence":  {
+                                                                         "coverage":  {
+                                                                                          "compared":  7,
+                                                                                          "eligible":  7,
+                                                                                          "matched":  7,
+                                                                                          "mismatched":  0,
+                                                                                          "read_gaps":  0,
+                                                                                          "truncated":  false,
+                                                                                          "unresolved":  0,
+                                                                                          "walked":  7
+                                                                                      }
+                                                                     },
+                                                        "reason":  "every eligible instruction has a covering unwind region",
+                                                        "status":  "pass"
+                                                    }
+                                     }
+                  },
+                  {
+                      "line":  28,
+                      "source":  "backtrace       frames=128",
+                      "tool":  "backtrace",
+                      "arguments":  {
+                                        "frames":  128,
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  5,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\n00 USER32!MessageBoxA  [USER32+0xa4fd0]\n01 KERNELBASE!PathCchCombine+0xe  [KERNELBASE+0x7d5e]\n02 KERNELBASE!URL::FeedPath+0x124  [KERNELBASE+0x334b4]\n03 KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cchar\u003e \u003e+0x25  [KERNELBASE+0x12d5]\n04 KERNELBASE!Wow64RedirectKeyPathInternal+0x82  [KERNELBASE+0xb4882]\n05 KERNEL32!BaseThreadInitThunk+0x17  [KERNEL32+0x2dda7]\n06 ntdll!RtlUserThreadStart+0x2c  [ntdll+0xc9c5c]\n```\n\n7 frames from the current context. Each frame is `module+RVA` as well as its symbol — the offset is computed from the load base, so it is the half that survives a driver with no PDB and stays comparable across reboots.\n",
+                      "structured":  {
+                                         "frames":  [
+                                                        {
+                                                            "address":  "0x00007ff8bc704fd0",
+                                                            "displacement":  "0x0",
+                                                            "index":  0,
+                                                            "module":  "USER32",
+                                                            "rva":  "0xa4fd0",
+                                                            "symbol":  "USER32!MessageBoxA"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c7d5e",
+                                                            "displacement":  "0xe",
+                                                            "index":  1,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x7d5e",
+                                                            "symbol":  "KERNELBASE!PathCchCombine"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1f34b4",
+                                                            "displacement":  "0x124",
+                                                            "index":  2,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x334b4",
+                                                            "symbol":  "KERNELBASE!URL::FeedPath"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c12d5",
+                                                            "displacement":  "0x25",
+                                                            "index":  3,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x12d5",
+                                                            "symbol":  "KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c1\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c2\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cchar\u003e \u003e"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb274882",
+                                                            "displacement":  "0x82",
+                                                            "index":  4,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0xb4882",
+                                                            "symbol":  "KERNELBASE!Wow64RedirectKeyPathInternal"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb9fdda7",
+                                                            "displacement":  "0x17",
+                                                            "index":  5,
+                                                            "module":  "KERNEL32",
+                                                            "rva":  "0x2dda7",
+                                                            "symbol":  "KERNEL32!BaseThreadInitThunk"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bdd39c5c",
+                                                            "displacement":  "0x2c",
+                                                            "index":  6,
+                                                            "module":  "ntdll",
+                                                            "rva":  "0xc9c5c",
+                                                            "symbol":  "ntdll!RtlUserThreadStart"
+                                                        }
+                                                    ],
+                                         "frames_truncated":  false,
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  29,
+                      "source":  "go",
+                      "tool":  "go",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4235,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "g\nModLoad: 00007ff8`a69a0000 00007ff8`a6a9f000   \u003csystem-root\u003e\\SYSTEM32\\TextShaping.dll\nModLoad: 00007ff8`bca10000 00007ff8`bcdb5000   \u003csystem-root\u003e\\System32\\combase.dll\nModLoad: 00007ff8`bc850000 00007ff8`bc968000   \u003csystem-root\u003e\\System32\\RPCRT4.dll\nModLoad: 00007ff8`b7e80000 00007ff8`b7f2a000   \u003csystem-root\u003e\\system32\\uxtheme.dll\nModLoad: 00007ff8`bc450000 00007ff8`bc5ac000   \u003csystem-root\u003e\\System32\\MSCTF.dll\nModLoad: 00007ff8`b9a70000 00007ff8`b9a8b000   \u003csystem-root\u003e\\SYSTEM32\\kernel.appcore.dll\nModLoad: 00007ff8`bb870000 00007ff8`bb91c000   \u003csystem-root\u003e\\System32\\bcryptPrimitives.dll\nModLoad: 00007ff8`bd7d0000 00007ff8`bd878000   \u003csystem-root\u003e\\System32\\sechost.dll\nModLoad: 00007ff8`bcff0000 00007ff8`bd0ca000   \u003csystem-root\u003e\\System32\\OLEAUT32.dll\nModLoad: 00007ff8`a8e90000 00007ff8`a8fd6000   \u003csystem-root\u003e\\SYSTEM32\\textinputframework.dll\nModLoad: 00007ff8`b77e0000 00007ff8`b790d000   \u003csystem-root\u003e\\SYSTEM32\\CoreMessaging.dll\nModLoad: 00007ff8`b42c0000 00007ff8`b45ad000   \u003csystem-root\u003e\\SYSTEM32\\CoreUIComponents.dll\nModLoad: 00007ff8`b4940000 00007ff8`b4aaa000   \u003csystem-root\u003e\\SYSTEM32\\wintypes.dll\nModLoad: 00007ff8`bbb30000 00007ff8`bbbec000   \u003csystem-root\u003e\\System32\\advapi32.dll\nModLoad: 00007ff8`ba270000 00007ff8`ba27c000   \u003csystem-root\u003e\\SYSTEM32\\CRYPTBASE.DLL\nModLoad: 00007ff8`bcdc0000 00007ff8`bcf59000   \u003csystem-root\u003e\\System32\\ole32.dll\nBreakpoint 0 hit\n",
+                      "structured":  {
+                                         "command":  "g",
+                                         "interrupted":  false,
+                                         "output":  "g\nModLoad: 00007ff8`a69a0000 00007ff8`a6a9f000   \u003csystem-root\u003e\\SYSTEM32\\TextShaping.dll\nModLoad: 00007ff8`bca10000 00007ff8`bcdb5000   \u003csystem-root\u003e\\System32\\combase.dll\nModLoad: 00007ff8`bc850000 00007ff8`bc968000   \u003csystem-root\u003e\\System32\\RPCRT4.dll\nModLoad: 00007ff8`b7e80000 00007ff8`b7f2a000   \u003csystem-root\u003e\\system32\\uxtheme.dll\nModLoad: 00007ff8`bc450000 00007ff8`bc5ac000   \u003csystem-root\u003e\\System32\\MSCTF.dll\nModLoad: 00007ff8`b9a70000 00007ff8`b9a8b000   \u003csystem-root\u003e\\SYSTEM32\\kernel.appcore.dll\nModLoad: 00007ff8`bb870000 00007ff8`bb91c000   \u003csystem-root\u003e\\System32\\bcryptPrimitives.dll\nModLoad: 00007ff8`bd7d0000 00007ff8`bd878000   \u003csystem-root\u003e\\System32\\sechost.dll\nModLoad: 00007ff8`bcff0000 00007ff8`bd0ca000   \u003csystem-root\u003e\\System32\\OLEAUT32.dll\nModLoad: 00007ff8`a8e90000 00007ff8`a8fd6000   \u003csystem-root\u003e\\SYSTEM32\\textinputframework.dll\nModLoad: 00007ff8`b77e0000 00007ff8`b790d000   \u003csystem-root\u003e\\SYSTEM32\\CoreMessaging.dll\nModLoad: 00007ff8`b42c0000 00007ff8`b45ad000   \u003csystem-root\u003e\\SYSTEM32\\CoreUIComponents.dll\nModLoad: 00007ff8`b4940000 00007ff8`b4aaa000   \u003csystem-root\u003e\\SYSTEM32\\wintypes.dll\nModLoad: 00007ff8`bbb30000 00007ff8`bbbec000   \u003csystem-root\u003e\\System32\\advapi32.dll\nModLoad: 00007ff8`ba270000 00007ff8`ba27c000   \u003csystem-root\u003e\\SYSTEM32\\CRYPTBASE.DLL\nModLoad: 00007ff8`bcdc0000 00007ff8`bcf59000   \u003csystem-root\u003e\\System32\\ole32.dll\nBreakpoint 0 hit\n",
+                                         "status":  "ok",
+                                         "stopped_at":  "0x00007ff8bc704fd0",
+                                         "target_gone":  false,
+                                         "thread":  12196,
+                                         "timed_out":  false
+                                     }
+                  },
+                  {
+                      "line":  30,
+                      "source":  "current_location",
+                      "tool":  "current_location",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  3,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "Current location: Mapped 0x00007ff8bc704fd0",
+                      "structured":  {
+                                         "address":  "0x00007ff8bc704fd0",
+                                         "coordinate":  {
+                                                            "identity":  {
+                                                                             "pdb":  {
+                                                                                         "age":  1,
+                                                                                         "guid":  "8AA9427308F6A365E0A10363D99DF815"
+                                                                                     },
+                                                                             "size":  1957888,
+                                                                             "timestamp":  469461893
+                                                                         },
+                                                            "image_name":  "USER32.dll",
+                                                            "module":  "USER32",
+                                                            "rva":  "0xa4fd0"
+                                                        },
+                                         "location_state":  "mapped",
+                                         "processor":  null,
+                                         "status":  "ok",
+                                         "thread":  12196
+                                     }
+                  },
+                  {
+                      "line":  31,
+                      "source":  "execute         .lastevent",
+                      "tool":  "execute",
+                      "arguments":  {
+                                        "command":  ".lastevent",
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  ".lastevent\nLast event: 2c60.2fa4: Hit breakpoint 0\n  debugger time: Sat Dec  5 14:32:16.936 2026 (UTC + 0:00)\n",
+                      "structured":  null
+                  },
+                  {
+                      "line":  32,
+                      "source":  "registers",
+                      "tool":  "registers",
+                      "arguments":  {
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "rax=00007ff8bc704fd0 rcx=0000000000000000 rdx=00007ff695c14268\nrbx=000000c4c2fdf810 rsp=000000c4c2fdf5d8 rbp=000000c4c2fdf818\nrsi=0000000000000000 rdi=0000000000000000 r8=00007ff695c14290\nr9=0000000000000000 r10=00007ff8bb1f575f r11=0000000000000246\nr12=0000000000000000 r13=0000000000000000 r14=0000000000000000\nr15=0000000000000000 rip=00007ff8bc704fd0 efl=0000000000000246\ncs=0000000000000033 ds=000000000000002b es=000000000000002b\nfs=0000000000000053 gs=000000000000002b ss=000000000000002b\ndr0=0000000000000000 dr1=0000000000000000 dr2=0000000000000000\ndr3=0000000000000000 dr6=0000000000000000 dr7=0000000000000000\nfpcw=000000000000027f fpsw=0000000000000000 fptw=0000000000000000\nmxcsr=0000000000001fa0 exfrom=0000000000000000 exto=0000000000000000\nbrfrom=0000000000000000 brto=0000000000000000 ssp=0000000000000000\ncetumsr=0000000000000000\n",
+                      "structured":  {
+                                         "all_registers":  false,
+                                         "instruction_pointer":  "0x00007ff8bc704fd0",
+                                         "registers":  [
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rax",
+                                                               "value":  "0x00007ff8bc704fd0"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rcx",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rdx",
+                                                               "value":  "0x00007ff695c14268"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rbx",
+                                                               "value":  "0x000000c4c2fdf810"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rsp",
+                                                               "value":  "0x000000c4c2fdf5d8"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rbp",
+                                                               "value":  "0x000000c4c2fdf818"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rsi",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rdi",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r8",
+                                                               "value":  "0x00007ff695c14290"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r9",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r10",
+                                                               "value":  "0x00007ff8bb1f575f"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r11",
+                                                               "value":  "0x0000000000000246"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r12",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r13",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r14",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "r15",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "rip",
+                                                               "value":  "0x00007ff8bc704fd0"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "efl",
+                                                               "value":  "0x0000000000000246"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "cs",
+                                                               "value":  "0x0000000000000033"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ds",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "es",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fs",
+                                                               "value":  "0x0000000000000053"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "gs",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ss",
+                                                               "value":  "0x000000000000002b"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr0",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr1",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr2",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr3",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr6",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "dr7",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fpcw",
+                                                               "value":  "0x000000000000027f"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fpsw",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "fptw",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "mxcsr",
+                                                               "value":  "0x0000000000001fa0"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "exfrom",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "exto",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "brfrom",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "brto",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "ssp",
+                                                               "value":  "0x0000000000000000"
+                                                           },
+                                                           {
+                                                               "kind":  "int",
+                                                               "name":  "cetumsr",
+                                                               "value":  "0x0000000000000000"
+                                                           }
+                                                       ],
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  33,
+                      "source":  "backtrace       frames=128",
+                      "tool":  "backtrace",
+                      "arguments":  {
+                                        "frames":  128,
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "```\n00 USER32!MessageBoxA  [USER32+0xa4fd0]\n01 KERNELBASE!GetModuleHandleW+0x5c  [KERNELBASE+0x9f1c]\n02 KERNELBASE!URL::FeedHttpServer+0x1ef  [KERNELBASE+0x3575f]\n03 KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e \u003e+0x8a  [KERNELBASE+0x151a]\n04 KERNELBASE!QueryProcessMachine+0x69  [KERNELBASE+0xe3615]\n05 KERNEL32!BaseThreadInitThunk+0x17  [KERNEL32+0x2dda7]\n06 ntdll!RtlUserThreadStart+0x2c  [ntdll+0xc9c5c]\n```\n\n7 frames from the current context. Each frame is `module+RVA` as well as its symbol — the offset is computed from the load base, so it is the half that survives a driver with no PDB and stays comparable across reboots.\n",
+                      "structured":  {
+                                         "frames":  [
+                                                        {
+                                                            "address":  "0x00007ff8bc704fd0",
+                                                            "displacement":  "0x0",
+                                                            "index":  0,
+                                                            "module":  "USER32",
+                                                            "rva":  "0xa4fd0",
+                                                            "symbol":  "USER32!MessageBoxA"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c9f1c",
+                                                            "displacement":  "0x5c",
+                                                            "index":  1,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x9f1c",
+                                                            "symbol":  "KERNELBASE!GetModuleHandleW"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1f575f",
+                                                            "displacement":  "0x1ef",
+                                                            "index":  2,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x3575f",
+                                                            "symbol":  "KERNELBASE!URL::FeedHttpServer"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb1c151a",
+                                                            "displacement":  "0x8a",
+                                                            "index":  3,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0x151a",
+                                                            "symbol":  "KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e \u003e"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb2a3615",
+                                                            "displacement":  "0x69",
+                                                            "index":  4,
+                                                            "module":  "KERNELBASE",
+                                                            "rva":  "0xe3615",
+                                                            "symbol":  "KERNELBASE!QueryProcessMachine"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bb9fdda7",
+                                                            "displacement":  "0x17",
+                                                            "index":  5,
+                                                            "module":  "KERNEL32",
+                                                            "rva":  "0x2dda7",
+                                                            "symbol":  "KERNEL32!BaseThreadInitThunk"
+                                                        },
+                                                        {
+                                                            "address":  "0x00007ff8bdd39c5c",
+                                                            "displacement":  "0x2c",
+                                                            "index":  6,
+                                                            "module":  "ntdll",
+                                                            "rva":  "0xc9c5c",
+                                                            "symbol":  "ntdll!RtlUserThreadStart"
+                                                        }
+                                                    ],
+                                         "frames_truncated":  false,
+                                         "status":  "ok"
+                                     }
+                  },
+                  {
+                      "line":  34,
+                      "source":  "stack_lineage   frames=128",
+                      "tool":  "stack_lineage",
+                      "arguments":  {
+                                        "frames":  128,
+                                        "session_id":  "sess-18ee62122975ba30-1"
+                                    },
+                      "elapsed_ms":  4,
+                      "interrupted_by_runner":  false,
+                      "is_error":  false,
+                      "rpc_error":  null,
+                      "text":  "Stack lineage: Inconclusive. 7 frame(s), shadow NotApplicable, unwind Pass, call sites Unavailable, origin Unavailable.\nInspect each required signal that is not Pass and its reason. Recapture missing \npages or state, raise the frame bound when truncated, or use a supported stopped \nlive x64 context before drawing a clean conclusion.\nThis is snapshot consistency evidence, not proof of provenance.",
+                      "structured":  {
+                                         "architecture":  "x64",
+                                         "assessment":  "inconclusive",
+                                         "call_sites":  {
+                                                            "evidence":  {
+                                                                             "coverage":  {
+                                                                                              "compared":  0,
+                                                                                              "eligible":  6,
+                                                                                              "matched":  0,
+                                                                                              "mismatched":  0,
+                                                                                              "read_gaps":  0,
+                                                                                              "truncated":  false,
+                                                                                              "unresolved":  6,
+                                                                                              "walked":  7
+                                                                                          }
+                                                                         },
+                                                            "reason":  "one or more eligible call sites are unresolved",
+                                                            "status":  "unavailable"
+                                                        },
+                                         "cet_policy":  {
+                                                            "evidence":  {
+                                                                             "audit_enabled":  false,
+                                                                             "raw_flags":  256,
+                                                                             "strict_mode":  false,
+                                                                             "user_shadow_stack_enabled":  false
+                                                                         },
+                                                            "reason":  "user-mode hardware shadow stacks are disabled for the process",
+                                                            "status":  "not_applicable"
+                                                        },
+                                         "context_source":  "current",
+                                         "frames":  [
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bc704fd0",
+                                                                          "displacement":  "0x0",
+                                                                          "index":  0,
+                                                                          "module":  "USER32",
+                                                                          "rva":  "0xa4fd0",
+                                                                          "symbol":  "USER32!MessageBoxA"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf5d0",
+                                                            "return_address":  "0x00007ff8bb1c9f1c",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf5d8",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bc70501b",
+                                                                           "function_start":  "0x00007ff8bc704fd0",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1c9f1c",
+                                                                          "displacement":  "0x5c",
+                                                                          "index":  1,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x9f1c",
+                                                                          "symbol":  "KERNELBASE!GetModuleHandleW"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf610",
+                                                            "return_address":  "0x00007ff8bb1f575f",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf5e0",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1c9f21",
+                                                                           "function_start":  "0x00007ff8bb1c9ecc",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1f575f",
+                                                                          "displacement":  "0x1ef",
+                                                                          "index":  2,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x3575f",
+                                                                          "symbol":  "KERNELBASE!URL::FeedHttpServer"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf670",
+                                                            "return_address":  "0x00007ff8bb1c151a",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf620",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1f5927",
+                                                                           "function_start":  "0x00007ff8bb1f56fa",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "no call instruction uniquely ends at the return address",
+                                                                              "status":  "unavailable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb1c151a",
+                                                                          "displacement":  "0x8a",
+                                                                          "index":  3,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0x151a",
+                                                                          "symbol":  "KERNELBASE!_tlgWriteTemplate\u003clong __cdecl(_tlgProvider_t const * __ptr64,void const * __ptr64,_GUID const * __ptr64,_GUID const * __ptr64,unsigned int,_EVENT_DATA_DESCRIPTOR * __ptr64),\u0026_tlgWriteTransfer_EventWriteTransfer,_GUID const * __ptr64,_GUID const * __ptr64\u003e::Write\u003c_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c8\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e,_tlgWrapperByVal\u003c4\u003e,_tlgWrapSz\u003cchar\u003e,_tlgWrapSz\u003cunsigned short\u003e \u003e"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf800",
+                                                            "return_address":  "0x00007ff8bb2a3615",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf680",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb1c173f",
+                                                                           "function_start":  "0x00007ff8bb1c1490",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "instruction_address":  "0x00007ff8bb9fdda2",
+                                                                              "kind":  "direct",
+                                                                              "reason":  "direct target differs from the visible callee, but a tail or thunk transfer has not been excluded",
+                                                                              "status":  "unavailable",
+                                                                              "target":  "0x00007ff8bba57010"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb2a3615",
+                                                                          "displacement":  "0x69",
+                                                                          "index":  4,
+                                                                          "module":  "KERNELBASE",
+                                                                          "rva":  "0xe3615",
+                                                                          "symbol":  "KERNELBASE!QueryProcessMachine"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf900",
+                                                            "return_address":  "0x00007ff8bb9fdda7",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf810",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb2a36bb",
+                                                                           "function_start":  "0x00007ff8bb2a35ac",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "instruction_address":  "0x00007ff8bdd39c57",
+                                                                              "kind":  "direct",
+                                                                              "reason":  "direct target differs from the visible callee, but a tail or thunk transfer has not been excluded",
+                                                                              "status":  "unavailable",
+                                                                              "target":  "0x00007ff8bdde7020"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bb9fdda7",
+                                                                          "displacement":  "0x17",
+                                                                          "index":  5,
+                                                                          "module":  "KERNEL32",
+                                                                          "rva":  "0x2dda7",
+                                                                          "symbol":  "KERNEL32!BaseThreadInitThunk"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf930",
+                                                            "return_address":  "0x00007ff8bdd39c5c",
+                                                            "shadow":  {
+                                                                           "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf910",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bb9fdddd",
+                                                                           "function_start":  "0x00007ff8bb9fdd90",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        },
+                                                        {
+                                                            "call_site":  {
+                                                                              "kind":  "unresolved",
+                                                                              "reason":  "the terminal frame has no return address",
+                                                                              "status":  "not_applicable"
+                                                                          },
+                                                            "frame":  {
+                                                                          "address":  "0x00007ff8bdd39c5c",
+                                                                          "displacement":  "0x2c",
+                                                                          "index":  6,
+                                                                          "module":  "ntdll",
+                                                                          "rva":  "0xc9c5c",
+                                                                          "symbol":  "ntdll!RtlUserThreadStart"
+                                                                      },
+                                                            "frame_address":  "0x000000c4c2fdf980",
+                                                            "shadow":  {
+                                                                           "reason":  "the terminal frame has no eligible return address",
+                                                                           "status":  "not_applicable"
+                                                                       },
+                                                            "stack_address":  "0x000000c4c2fdf940",
+                                                            "unwind":  {
+                                                                           "function_end":  "0x00007ff8bdd39c8c",
+                                                                           "function_start":  "0x00007ff8bdd39c30",
+                                                                           "reason":  "instruction is covered by a typed unwind region",
+                                                                           "status":  "pass"
+                                                                       }
+                                                        }
+                                                    ],
+                                         "frames_truncated":  false,
+                                         "limitations":  [
+                                                             "This describes one stopped snapshot; matching evidence is not historical provenance.",
+                                                             "The debugger\u0027s already-selected current thread was inspected.",
+                                                             "A thread-start frame match is weak corroboration; its absence is not anomalous.",
+                                                             "Indirect calls and frames without typed unwind coverage remain unresolved."
+                                                         ],
+                                         "origin":  {
+                                                        "evidence":  {
+                                                                         "displacement":  "0x0",
+                                                                         "function_end":  "0x00007ff695c13139",
+                                                                         "function_start":  "0x00007ff695c12ae0",
+                                                                         "matching_frame_indices":  [
+
+                                                                                                    ],
+                                                                         "start_address":  "0x00007ff695c12ae0",
+                                                                         "symbol":  "SilentMoonwalk!main"
+                                                                     },
+                                                        "reason":  "the current stack does not contain the thread start function; it may already have returned or tail-transferred",
+                                                        "status":  "unavailable"
+                                                    },
+                                         "shadow":  {
+                                                        "evidence":  {
+                                                                         "alignment":  "unambiguous",
+                                                                         "coverage":  {
+                                                                                          "compared":  0,
+                                                                                          "eligible":  0,
+                                                                                          "matched":  0,
+                                                                                          "mismatched":  0,
+                                                                                          "read_gaps":  0,
+                                                                                          "truncated":  false,
+                                                                                          "unresolved":  0,
+                                                                                          "walked":  0
+                                                                                      },
+                                                                         "matches":  [
+
+                                                                                     ],
+                                                                         "ordinary_only":  [
+
+                                                                                           ],
+                                                                         "read_gaps":  [
+
+                                                                                       ],
+                                                                         "shadow_only":  [
+
+                                                                                         ]
+                                                                     },
+                                                        "reason":  "CET user-mode shadow stacks are disabled for the process",
+                                                        "status":  "not_applicable"
+                                                    },
+                                         "status":  "ok",
+                                         "thread":  {
+                                                        "system_id":  12196
+                                                    },
+                                         "unwind":  {
+                                                        "evidence":  {
+                                                                         "coverage":  {
+                                                                                          "compared":  7,
+                                                                                          "eligible":  7,
+                                                                                          "matched":  7,
+                                                                                          "mismatched":  0,
+                                                                                          "read_gaps":  0,
+                                                                                          "truncated":  false,
+                                                                                          "unresolved":  0,
+                                                                                          "walked":  7
+                                                                                      }
+                                                                     },
+                                                        "reason":  "every eligible instruction has a covering unwind region",
+                                                        "status":  "pass"
+                                                    }
+                                     }
+                  }
+              ],
+    "capture_redactions":  {
+                               "raw_capture_sha256":  "ef94d028c8598ae2271d857c1e4f176c1fda5e7c70a602eabff0742370017a66",
+                               "note":  "Only machine-specific path prefixes were replaced; addresses, hashes, debugger output, and tool results are unchanged."
+                           }
+}

@@ -203,6 +203,7 @@ reads — so the entry records the split as it was measured.
 - [Item 39](#39-windbg-mcp-the-eval-measures-single-questions-not-an-investigation--done-2026-10-17) — [windbg-mcp] The eval measures single questions, not an investigation — done (2026-10-17)
 - [Item 133](#133-windbg-mcp-the-live-vtl1-driver-and-its-providers-live-outside-this-repository--done-2026-11-01) — [windbg-mcp] The live VTL1 driver and its providers live outside this repository — done (2026-11-01)
 - [Item 125](#125-windbg-mcp--dbgscope-an-interrupted-replay-is-left-where-ttd-puts-it-not-where-it-had-got-to--done-2026-11-06-dbgscope202) — [windbg-mcp + dbgscope] A replay broken in is put back where its run started — done (2026-11-06, dbgscope#202)
+- [Item 140](#140-windbg-mcp-demonstrate-stack-lineage-against-a-genuine-moonwalk-derived-stack--done-2026-12-05) — [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack — done (2026-12-05)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -11963,3 +11964,55 @@ test), and nothing measures how often it fires. A command that travels inside `E
 `!tt`, is not a run and is not put back; that is what `goto_position` sends, and an interrupted one
 has not been measured. `goto_position` could now be a typed seek backed by `ttd_position` rather
 than `!tt` text, but nothing has asked for that.
+
+## 140. [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack — **done** (2026-12-05)
+
+**What was missing.** M6's assembly arm changes one ordinary return and proves
+the shadow-sequence comparator. It does not build SilentMoonwalk's multi-frame
+RBP/RSP desynchronisation, hide its real caller behind system-module frames, or
+exercise the gadget/unwind relationships the named technique uses. Calling that
+arm a Moonwalk test confused a tested primitive with the family member.
+
+**What closed it.** An operator captured the published BSD-3-Clause
+SilentMoonwalk PoC at commit
+`c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`, using its unchanged source and
+default `CALL_STACK_TYPE 0`. Project metadata alone was retargeted to Visual
+Studio 2026 toolset `v145`; the same Release x64 construction was built without
+and with `/cetcompat`. The model-free MCP runner recorded executable hashes,
+module identities, registers, upstream `SPOOFER` state, the saved original
+return, 0x1000 bytes of ordinary stack, paired `backtrace`/`stack_lineage`
+answers, and the event after continuing through `USER32!MessageBoxA`. The two
+path-scrubbed captures are the recorded
+[`CET-off`](docs/samples/stack-lineage-moonwalk-cet-off-20261205.json) and
+[`CET-on`](docs/samples/stack-lineage-moonwalk-cet-on-20261205.json) runs; their
+raw-file hashes remain in `capture_redactions`.
+
+The ground truth does not come from the detector. Upstream's live configuration
+names both unwind-selected frames and both gadgets; those returns are present in
+the raw stack. The ordinary walk contains seven fully unwindable frames, reaches
+`BaseThreadInitThunk` and `RtlUserThreadStart`, and omits the real
+`SilentMoonwalk` caller. Both public calls left byte-for-byte identical
+structured backtraces before and after collection.
+
+**What it measured.** CET-off returned `inconclusive`: unwind passed 7/7,
+shadow was `not_applicable`, all six call sites were unresolved, and origin was
+unavailable. Continuing returned through that chain and reached `MessageBoxA`
+on a newly selected second construction. CET-on returned `anomalous`: all six
+eligible ordinary returns were compared, two matched and four contradicted the
+hardware sequence, while its one shadow-only entry exposed the hidden real
+caller. Continuing then stopped with `0xc0000409`, subcode `0x39`
+`FAST_FAIL_CONTROL_INVALID_RETURN_ADDRESS`, reported as a shadow-stack
+violation. That last result is Windows prevention, not detector credit.
+
+The ordinary protocol tier now parses both captures and asserts their
+provenance, independent ground truth, per-signal results, state neutrality, and
+continuation outcomes. The existing env-gated six-arm primitive/control matrix
+remains the implementation regression and stayed green.
+
+**What it does not establish.** This is evidence that the server detects an
+ordinary/shadow contradiction in an active genuine Moonwalk construction when
+CET state is available. It is not a spoof classifier: a ROP chain or another
+control-flow attack can produce the same contradiction. CET-off SilentMoonwalk
+is a measured V1 blind spot, not a successful detection. Item 137 remains open
+for the separate temporal/provenance question after restoration or across TTD
+positions.
