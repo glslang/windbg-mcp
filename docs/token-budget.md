@@ -343,8 +343,8 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-04** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+g3cf5991b`; they move with any edit to a description. The `managed` and `securekernel`
+   on **2026-12-05** by the executable reporting `initialize.serverInfo.version` as
+   `0.24.0+ga06f2af2`; they move with any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
@@ -501,7 +501,7 @@ None of these is a bug. They are recorded because they were invisible, and
    parsed-provider output closure so runtime/provider provenance and independent section status do
    not leak into unrelated tools. The ceilings deliberately move to **184,000 B** and **556,000
    B**, leaving 4,098 B (2.3%) and 10,962 B (2.0%). These W7 measurements came from the
-   `0.24.0+g3cf5991b` executable named above.
+   pre-lineage `0.24.0+g3cf5991b` executable.
 
    W8 adds no tool and no model-visible text. Its exact-build KMDF `runtime` and `callbacks`
    result extend only `driver_surface`'s output schema, **11,952 -> 14,490 B**. The complete wire
