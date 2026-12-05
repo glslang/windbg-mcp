@@ -503,6 +503,15 @@ None of these is a bug. They are recorded because they were invisible, and
    B**, leaving 4,098 B (2.3%) and 10,962 B (2.0%). These W7 measurements came from the
    `0.24.0+g3cf5991b` executable named above.
 
+   W8 adds no tool and no model-visible text. Its exact-build KMDF `runtime` and `callbacks`
+   result extend only `driver_surface`'s output schema, **11,952 -> 14,490 B**. The complete wire
+   payload moves **545,038 -> 547,576 B**, while the model-visible surface remains **108 tools and
+   179,902 B**. The existing 184,000 B and 556,000 B ceilings remain fixed, leaving 4,098 B (2.3%)
+   and 8,424 B (1.5%). The native Windows golden records the full output-schema total as 352,278 B
+   and the sum of serialized tool definitions as 547,457 B; the payload figure includes the
+   `tools/list` result's surrounding fields. No recognition-only framework tool inherits the
+   larger closure.
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
    is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with
