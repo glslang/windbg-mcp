@@ -6,7 +6,8 @@ Runs a list of windbg-mcp tool calls from a script file, with no model in the lo
 Starts its own windbg-mcp supervisor over stdio, performs the MCP handshake, and runs each line of
 the script as one tools/call. Every result (structuredContent, text, isError, elapsed time) is
 written to one capture file, headed by the serverInfo that answered, so a capture says which build
-produced it.
+produced it. A variable whose value names a file is hashed before the server starts and recorded
+under input_files; non-file variables remain under vars.
 
 Script format, one call per line ('#' starts a comment line; blank lines are skipped):
 
@@ -103,6 +104,27 @@ foreach ($v in $Vars) {
         $variables[$Matches[1]] = $Matches[2]
     } else {
         throw "-Vars '$v' is neither a hashtable nor name=value"
+    }
+}
+
+# Preserve the identity of file-valued inputs before a launched process can change or disappear.
+# Non-file variables remain in 'vars' but do not get an entry here.
+$inputFiles = [ordered]@{}
+foreach ($key in @($variables.Keys | Sort-Object)) {
+    try {
+        $candidate = Resolve-UserPath $variables[$key]
+    } catch {
+        continue
+    }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        continue
+    }
+    $item = Get-Item -LiteralPath $candidate
+    $inputFiles[$key] = [ordered]@{
+        path = $item.FullName
+        length = [int64] $item.Length
+        last_write_utc = $item.LastWriteTimeUtc.ToString('o')
+        sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $item.FullName).Hash.ToLowerInvariant()
     }
 }
 
@@ -225,6 +247,7 @@ $capture = [ordered]@{
     script = $Script
     script_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $Script).Hash.ToLowerInvariant()
     vars = $variables
+    input_files = $inputFiles
     server_path = $Server
     server_info = $null
     protocol_version = $null

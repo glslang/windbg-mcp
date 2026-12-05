@@ -760,60 +760,62 @@ reason above; all five normal controls stayed inconclusive for their documented
 unwind/call-site/origin gaps; the exact opt-in command and prerequisites are in
 [`smoke-test.md`](smoke-test.md).
 
-### M6.1 — Genuine Moonwalk-derived fixture
+### M6.1 — Genuine Moonwalk-derived capture
 
-**Purpose:** demonstrate the detector against the actual multi-frame desynchronised
-unwind/control-flow construction, rather than treating one overwritten return as
-proof of Stack Moonwalk coverage.
+**Purpose:** demonstrate the detector against the published multi-frame
+desynchronised unwind/control-flow construction, rather than treating one
+overwritten return as proof of Stack Moonwalk coverage.
 
-**Status: open.** The implementation is derived from the BSD-3-Clause
-SilentMoonwalk PoC at commit `c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`,
-but must be narrowed into a disposable regression fixture: one hard-coded
-`DebugBreak` target, no arbitrary-call API, no injection or payload, and process
-termination at the observation stop. The upstream copyright and license travel
-with every adapted source file.
+**M6.1 complete (2026-12-05).** The evidence is an operator-run capture of the
+BSD-3-Clause SilentMoonwalk PoC at commit
+`c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`, with its source unchanged. Only
+the solution/project metadata was retargeted to the Visual Studio 2026 `v145`
+toolset, with `ucrt.lib` named for the Release x64 link. The PoC used its default
+desynchronised stack (`CALL_STACK_TYPE 0`) and stopped at `USER32!MessageBoxA`.
+The two images used the same source/configuration with `/cetcompat` disabled or
+enabled and are identified by SHA-256 in the captures.
 
-**Arms:**
+The path-scrubbed records are
+[`stack-lineage-moonwalk-cet-off-20261205.json`](samples/stack-lineage-moonwalk-cet-off-20261205.json)
+and
+[`stack-lineage-moonwalk-cet-on-20261205.json`](samples/stack-lineage-moonwalk-cet-on-20261205.json).
+They retain the executable hashes, source commit, module identities, registers,
+upstream `SPOOFER` state, original return slot, 0x1000-byte ordinary-stack
+region, paired public `backtrace`/`stack_lineage` results, and continuation
+event. A protocol-tier test asserts those facts without rebuilding a spoof from
+the detector's own model.
 
-1. `moonwalk_cet_off` — execute the original desynchronised-stack construction
-   in a non-CET-compatible image and stop inside `DebugBreak` while the genuine
-   caller is hidden;
-2. `moonwalk_cet_on_observe` — run the same construction in a CET-compatible
-   image and inspect it before the target returns, while the ordinary synthetic
-   chain and hardware shadow chain disagree;
-3. `moonwalk_cet_on_execute` — after recording the active state, continue the
-   disposable CET-compatible process and record whether Windows raises a
-   control-protection failure at the first mismatched return. This is a platform
-   prevention result, not credit for the detector.
+**Measured arms:**
 
-**Work:**
+1. `moonwalk_cet_off` — all seven synthetic frames had typed unwind coverage,
+   the real caller was absent, and the chain unwound through
+   `BaseThreadInitThunk`/`RtlUserThreadStart`. With policy and SSP absent,
+   `stack_lineage` honestly returned `inconclusive`: shadow was
+   `not_applicable`, all six call sites were unresolved, and origin was
+   unavailable. Continuing returned through the first construction and hit
+   `MessageBoxA` on a newly selected second synthetic chain.
+2. `moonwalk_cet_on_observe` — the same seven-frame shape was fully unwindable,
+   but six eligible ordinary returns compared against the hardware sequence:
+   two matched and four synthetic returns contradicted it. The one shadow-only
+   entry was the hidden `SilentMoonwalk` caller. The aggregate was `anomalous`;
+   call-site and origin gaps did not erase the completed shadow contradiction.
+3. `moonwalk_cet_on_execute` — after the observation, Windows stopped the
+   process at `USER32!MessageBoxA+0x49` with `0xc0000409`, subcode `0x39`
+   `FAST_FAIL_CONTROL_INVALID_RETURN_ADDRESS`, reported by DbgEng as a shadow
+   stack violation. This is the platform preventing the mismatched return, not
+   credit for the detector verdict recorded before execution resumed.
 
-- dynamically select the same four classes of unwind-compatible frames/gadgets
-  as SilentMoonwalk rather than planting a single return;
-- publish fixture-only ground truth for original RSP, synthetic RSP, selected
-  return sites and the `active` stage;
-- prove spoof construction independently: the ordinary backtrace contains the
-  selected synthetic system-module frames, unwinds to a plausible thread root,
-  and excludes the fixture's real caller;
-- collect `backtrace` and `stack_lineage` through the public MCP surface at the
-  same stop, then prove that the tool leaves selection and scope unchanged;
-- keep the spoof oracle and detector oracle separate. A faithful CET-off result
-  may be `inconclusive`; that is a measured structural-detection gap, not a test
-  to weaken or doctor;
-- repeat the three-arm matrix through an explicitly env-gated smoke test and
-  document the exact Windows/DbgEng/image capabilities observed.
+Both observation arms produced byte-for-byte equal structured backtraces before
+and after `stack_lineage`. The capture runner owned session teardown. The
+existing six-arm primitive/control matrix also remained green after freezing
+the genuine-family result.
 
-**Exit gate:**
-
-- the fixture proves an active, fully unwindable multi-frame spoof rather than
-  inferring one from its requested case name;
-- the CET-off arm freezes the detector's honest measured result;
-- the CET-on observation arm is `anomalous` for an ordinary/shadow contradiction
-  whenever typed SSP and the relevant shadow pages are available;
-- the execution arm distinguishes an OS control-protection stop from an MCP
-  detector verdict;
-- every arm owns teardown and exposes no reusable arbitrary-call spoofer;
-- the existing six-arm primitive/control matrix remains green.
+**What this closes:** the server has now demonstrated that its CET contradiction
+signal fires on an active published Moonwalk construction, and also measured
+that the CET-off construction is outside V1's reliable detection boundary. It
+does not identify the technique or distinguish it from another control-flow
+attack, including a ROP chain, that creates the same ordinary/shadow
+contradiction.
 
 ### M7 — Release hardening and documentation
 
@@ -870,7 +872,7 @@ controls stayed non-anomalous and every selection was restored.
 | M4 | Arbitrary live thread + origin/policy | Selector restores all debugger state |
 | M5 | Dump and TTD profiles | Capability fixtures for each target kind |
 | M6 | Primitive synthetic-stack fixture | Catch planted inconsistency; controls stay clean/inconclusive |
-| M6.1 | Genuine Moonwalk-derived fixture | Prove the spoof independently, then freeze detector and CET outcomes |
+| M6.1 | Genuine Moonwalk-derived capture | Prove the spoof independently, then freeze detector and CET outcomes |
 | M7 | Release hardening | Docs, budgets, CI and live runbook complete |
 
 No milestone may claim a later target kind or signal merely because the types

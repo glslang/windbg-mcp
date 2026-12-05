@@ -2,8 +2,9 @@
 # Run on the isolated guest, once per binary:
 #   .\tools\run_mcp_script.ps1 -Script .\tools\mcp_scripts\moonwalk_capture.txt `
 #       -Vars @{ exe = 'C:\lab\SilentMoonwalk.exe' } -Out .\capture.json -ContinueOnError
-# Everything below is read-only once the breakpoint is hit. The runner ends the session on exit,
-# which terminates the launched process at the observation stop.
+# The first stop is read-only. After its two backtraces, the script resumes through MessageBoxA:
+# dismiss that first dialog by hand. CET-off should reach the breakpoint on the next spoofed call;
+# CET-on should instead stop at the control-protection exception raised by the first fake return.
 
 launch          "{{exe}}"
 set_breakpoint  user32!MessageBoxA
@@ -20,6 +21,14 @@ registers
 execute         dt SilentMoonwalk!SPOOFER @@masm(SilentMoonwalk!sConfig)
 execute         dq SilentMoonwalk!returnAddress L1
 execute         dq poi(SilentMoonwalk!returnAddress) L1
+# 0x1000 bytes from RSP covers the visible fake chain and the original return slot in this build.
+execute         dq @rsp L200
 backtrace       frames=128
 stack_lineage   frames=128
 backtrace       frames=128
+go
+current_location
+execute         .lastevent
+registers
+backtrace       frames=128
+stack_lineage   frames=128

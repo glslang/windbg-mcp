@@ -21,6 +21,36 @@ Techniques in the Stack Moonwalk family are the motivating case for the check,
 not what it decides. It does not identify a named technique and does not prove
 historical provenance.
 
+## Measured genuine-family result
+
+The release evidence includes an operator capture of unmodified SilentMoonwalk
+source at commit `c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6`, using its
+default multi-frame desynchronised stack and stopping at
+`USER32!MessageBoxA`. Upstream `SPOOFER` state, the original return slot, the
+ordinary stack region, and the system-only backtrace establish the active
+construction independently of `stack_lineage`; the real `SilentMoonwalk`
+caller is absent from the ordinary walk.
+
+| Image/phase | Measured public result | Independent continuation result |
+|---|---|---|
+| CET off, active construction | `inconclusive`: unwind 7/7; shadow `not_applicable`; call sites unresolved 6/6; origin unavailable | returned through the first chain and reached `MessageBoxA` on a second construction |
+| CET on, before return | `anomalous`: unwind 7/7; shadow compared 6/6, with two matches and four contradictions; call sites and origin unavailable | not yet resumed |
+| CET on, resumed | the pre-resume detector result remains the row above | Windows raised `0xc0000409`, subcode `0x39` `FAST_FAIL_CONTROL_INVALID_RETURN_ADDRESS`, at the first mismatched return |
+
+This demonstrates detection of the contradiction left by an active published
+Moonwalk construction when CET state is available. It does **not** make the
+result a spoof classifier: another control-flow attack, including a ROP chain,
+can create the same ordinary/shadow contradiction, and CET may prevent either
+one when the mismatched return executes. With CET off, this unwind-coherent
+construction is a measured V1 blind spot rather than a clean bill of health.
+
+The path-scrubbed captures are
+[`stack-lineage-moonwalk-cet-off-20261205.json`](samples/stack-lineage-moonwalk-cet-off-20261205.json)
+and
+[`stack-lineage-moonwalk-cet-on-20261205.json`](samples/stack-lineage-moonwalk-cet-on-20261205.json).
+Their executable hashes, exact server/DbgEng/OS identities, capture procedure,
+and frozen assertions are documented in [the smoke-test runbook](smoke-test.md).
+
 ## V1 support boundary
 
 V1 accepts either a **stopped, live, local x64 user process** opened with

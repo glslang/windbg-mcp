@@ -10402,6 +10402,211 @@ fn stack_lineage_distinguishes_dump_contexts_without_querying_the_host() {
     server.call_tool("end_session", json!({ "session_id": session }), STEP);
 }
 
+fn recorded_capture_step(capture: &Value, line: u64) -> &Value {
+    capture["steps"]
+        .as_array()
+        .expect("capture has a steps array")
+        .iter()
+        .find(|step| step["line"].as_u64() == Some(line))
+        .unwrap_or_else(|| panic!("capture has no step from script line {line}"))
+}
+
+fn recorded_hex(value: &Value) -> u64 {
+    let text = value.as_str().expect("recorded address is a string");
+    u64::from_str_radix(text.trim_start_matches("0x"), 16)
+        .unwrap_or_else(|error| panic!("parse recorded address {text}: {error}"))
+}
+
+/// Item 140's evidence is a stopped run of the published SilentMoonwalk PoC, not a fixture built
+/// from this detector's model of it. These checked-in captures freeze both the public MCP answer
+/// and the independent debugger observations that establish the synthetic chain was active.
+#[test]
+fn recorded_moonwalk_captures_freeze_detector_and_platform_outcomes() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |name: &str| {
+        let path = root.join("docs/samples").join(name);
+        serde_json::from_str::<Value>(
+            &std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
+        )
+        .unwrap_or_else(|error| panic!("parse {}: {error}", path.display()))
+    };
+    let off = read("stack-lineage-moonwalk-cet-off-20261205.json");
+    let on = read("stack-lineage-moonwalk-cet-on-20261205.json");
+
+    for (capture, image_hash, raw_hash) in [
+        (
+            &off,
+            "b971b878fb48a72acf2d67a2c828ec35b620914fe7347446d18ef29246109843",
+            "ef94d028c8598ae2271d857c1e4f176c1fda5e7c70a602eabff0742370017a66",
+        ),
+        (
+            &on,
+            "048c11cffcca88f412643b574f475b4b849f773b375188f35047d2dfeed5ba42",
+            "3e578c6fe91e7e1dd014505890828c8b4c8cfef0833752de9bafd2de27257af2",
+        ),
+    ] {
+        assert_eq!(capture["schema"], "windbg-mcp.script-capture.v1");
+        assert_eq!(capture["outcome"], "completed");
+        assert_eq!(
+            capture["script_sha256"],
+            "c8c339f0a320c9acbd1df017f43053105bcf5ecced05659fc7c7151cc8d4506d"
+        );
+        assert_eq!(capture["server_info"]["version"], "0.24.0+g3d236d24");
+        assert_eq!(
+            capture["vars"]["source_commit"],
+            "c9ad49f9d0a0e84c6345a991b82e011b03f6f8a6"
+        );
+        assert_eq!(capture["input_files"]["exe"]["sha256"], image_hash);
+        assert_eq!(
+            capture["capture_redactions"]["raw_capture_sha256"],
+            raw_hash
+        );
+        assert_eq!(capture["steps"].as_array().map(Vec::len), Some(24));
+        assert!(
+            capture["steps"]
+                .as_array()
+                .expect("steps")
+                .iter()
+                .all(|step| step["is_error"] == false),
+            "the capture includes a failed step: {capture:#}"
+        );
+        for (line, module) in [
+            (15, "SilentMoonwalk"),
+            (16, "KERNELBASE"),
+            (17, "ntdll"),
+            (18, "USER32"),
+        ] {
+            let identity = &recorded_capture_step(capture, line)["structured"];
+            assert_eq!(identity["matched"], 1, "missing {module} identity");
+            assert_eq!(identity["modules"][0]["name"], module);
+        }
+        let user32 = &recorded_capture_step(capture, 18)["structured"]["modules"][0];
+        assert_eq!(user32["timestamp"], 469_461_893u64);
+        assert_eq!(user32["size"], 1_957_888u64);
+        assert_eq!(user32["pdb"]["guid"], "8AA9427308F6A365E0A10363D99DF815");
+
+        // The public call did not move selection or scope at the active stop.
+        assert_eq!(
+            recorded_capture_step(capture, 26)["structured"],
+            recorded_capture_step(capture, 28)["structured"]
+        );
+
+        // Ground truth is outside stack_lineage: upstream's live SPOOFER state names all four
+        // selected frame/gadget classes, and the raw ordinary stack contains their addresses.
+        let config = recorded_capture_step(capture, 21)["text"]
+            .as_str()
+            .expect("dt output");
+        for field in [
+            "FirstFrameFunctionPointer",
+            "SecondFrameFunctionPointer",
+            "JmpRbxGadget",
+            "AddRspXGadget",
+            "SpoofFunctionPointer",
+            "ReturnAddress",
+        ] {
+            assert!(config.contains(field), "missing {field} from ground truth");
+        }
+        let raw_stack = recorded_capture_step(capture, 25)["text"]
+            .as_str()
+            .expect("raw stack output");
+        for selected_return in ["bb1c7d5e", "bb1f34b4", "bb1c12d5", "bb274882"] {
+            assert!(
+                raw_stack.contains(selected_return),
+                "selected return {selected_return} is absent from the recorded stack"
+            );
+        }
+        let original = recorded_capture_step(capture, 23)["text"]
+            .as_str()
+            .expect("saved original return output");
+        assert!(original.contains("bb9fdda7"), "{original}");
+        assert!(raw_stack.contains("bb9fdda7"), "{raw_stack}");
+        let frames = recorded_capture_step(capture, 26)["structured"]["frames"]
+            .as_array()
+            .expect("structured backtrace frames");
+        assert_eq!(frames.len(), 7);
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame["module"] != "SilentMoonwalk"),
+            "the published PoC did not hide its real caller: {frames:#?}"
+        );
+        assert_eq!(frames[5]["symbol"], "KERNEL32!BaseThreadInitThunk");
+        assert_eq!(frames[6]["symbol"], "ntdll!RtlUserThreadStart");
+    }
+
+    let off_lineage = &recorded_capture_step(&off, 27)["structured"];
+    assert_eq!(off_lineage["assessment"], "inconclusive");
+    assert_eq!(off_lineage["cet_policy"]["status"], "not_applicable");
+    assert_eq!(off_lineage["shadow"]["status"], "not_applicable");
+    assert_eq!(off_lineage["unwind"]["status"], "pass");
+    assert_eq!(off_lineage["call_sites"]["status"], "unavailable");
+    assert_eq!(off_lineage["origin"]["status"], "unavailable");
+    assert_eq!(off_lineage["unwind"]["evidence"]["coverage"]["matched"], 7);
+    assert_eq!(
+        off_lineage["call_sites"]["evidence"]["coverage"]["unresolved"],
+        6
+    );
+
+    let on_lineage = &recorded_capture_step(&on, 27)["structured"];
+    assert_eq!(on_lineage["assessment"], "anomalous");
+    assert_eq!(on_lineage["cet_policy"]["status"], "pass");
+    assert_eq!(on_lineage["shadow"]["status"], "anomaly");
+    assert_eq!(on_lineage["unwind"]["status"], "pass");
+    assert_eq!(on_lineage["call_sites"]["status"], "unavailable");
+    assert_eq!(on_lineage["origin"]["status"], "unavailable");
+    let shadow_coverage = &on_lineage["shadow"]["evidence"]["coverage"];
+    assert_eq!(shadow_coverage["eligible"], 6);
+    assert_eq!(shadow_coverage["compared"], 6);
+    assert_eq!(shadow_coverage["matched"], 2);
+    assert_eq!(shadow_coverage["mismatched"], 4);
+    assert_eq!(
+        on_lineage["shadow"]["evidence"]["shadow_only"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let image = &recorded_capture_step(&on, 15)["structured"]["modules"][0];
+    let image_start = recorded_hex(&image["start"]);
+    let image_end = image_start + image["size"].as_u64().expect("image size");
+    let real_caller = recorded_hex(&on_lineage["shadow"]["evidence"]["shadow_only"][0]["address"]);
+    assert!(
+        (image_start..image_end).contains(&real_caller),
+        "the shadow-only caller is not inside the recorded SilentMoonwalk image"
+    );
+
+    // CET-off returned through the first chain and reached the same target on a second chain.
+    assert_eq!(
+        recorded_capture_step(&off, 30)["structured"]["coordinate"]["rva"],
+        "0xa4fd0"
+    );
+    assert!(
+        recorded_capture_step(&off, 31)["text"]
+            .as_str()
+            .expect(".lastevent output")
+            .contains("Hit breakpoint 0")
+    );
+
+    // CET-on stopped at the first mismatched RET. This is an OS prevention result, kept separate
+    // from the detector verdict above.
+    assert_eq!(
+        recorded_capture_step(&on, 30)["structured"]["coordinate"]["rva"],
+        "0xa5019"
+    );
+    let continued = recorded_capture_step(&on, 29)["text"]
+        .as_str()
+        .expect("continued debugger output");
+    assert!(continued.contains("code c0000409"), "{continued}");
+    assert!(
+        continued.contains("FAST_FAIL_CONTROL_INVALID_RETURN_ADDRESS Shadow stack violation"),
+        "{continued}"
+    );
+    assert_eq!(
+        recorded_capture_step(&on, 34)["structured"]["assessment"],
+        "anomalous"
+    );
+}
+
 /// The opt-in adversarial fixture is caught while its synthetic return is active, and every
 /// ordinary Windows control stays non-anomalous through the same public MCP route.
 ///
