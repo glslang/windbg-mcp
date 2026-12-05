@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-12-05
+
 ### Added
 
 - **Framework-driver callback recovery completes workflow gate W8.** `driver_surface` now carries
@@ -7643,7 +7645,8 @@ Initial release, packaged as a single-plugin Claude Code marketplace.
 - Crash-dump `!analyze` support via automatic WinDbg extension DLL loading.
 - Windows CI (format, clippy, build, test) and walkthrough docs with sample dumps.
 
-[Unreleased]: https://github.com/glslang/windbg-mcp/compare/v0.24.0...HEAD
+[Unreleased]: https://github.com/glslang/windbg-mcp/compare/v0.25.0...HEAD
+[0.25.0]: https://github.com/glslang/windbg-mcp/compare/v0.24.0...v0.25.0
 [0.24.0]: https://github.com/glslang/windbg-mcp/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/glslang/windbg-mcp/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/glslang/windbg-mcp/compare/v0.21.0...v0.22.0
