@@ -349,15 +349,15 @@ None of these is a bug. They are recorded because they were invisible, and
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 11.0% |
+   | `allocator` | 12 | 19,807 | 10.9% |
    | `ioctl` | 11 | 16,088 | 8.9% |
    | `managed` | 3 | 4,160 | 2.3% |
-   | `securekernel` | 23 | 35,972 | 20.0% |
-   | `exec` | 14 | 22,844 | 12.7% |
-   | `session` | 11 | 18,290 | 10.2% |
+   | `securekernel` | 23 | 35,972 | 19.8% |
+   | `exec` | 14 | 22,844 | 12.6% |
+   | `session` | 11 | 18,290 | 10.1% |
    | `inspect` | 22 | 39,655 | 21.8% |
    | `batch` | 1 | 10,296 | 5.7% |
-   | `crash` | 3 | 7,473 | 4.2% |
+   | `crash` | 3 | 7,473 | 4.1% |
    | `ttd` | 9 | 7,090 | 3.9% |
 
    | `--tools` | tools | model |

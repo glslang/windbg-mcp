@@ -109,8 +109,9 @@ M4 adds state-neutral named-thread selection:
   thread_system_id : integer | null
 ```
 
-Omitting it analyses the already-selected current thread. Supplying it maps an
-operating-system TID through a typed `dbgscope` guard and restores the prior
+Omitting it analyses the already-selected current thread. Supplying it resolves
+an operating-system TID through dbgscope's typed thread inventory and selects
+the matching engine id under a debugger-context guard that restores the prior
 process, thread and scope. M5 adds `context: current | stored_exception`;
 `current` remains the default because current and faulting are different
 contexts, and the stored event defines its own process and thread.
@@ -650,10 +651,10 @@ required evidence.
 
 **Dump profile complete (2026-11-07); TTD remains gated.** `TargetOrigin` now
 keeps dumps and replays separate. The public input explicitly selects `current`
-or `stored_exception`; the latter uses dbgscope commit
-`7fb925278a00278cb5fd3424e8c9b872e84cbb88`'s typed event guard, so stored
-DbgEng engine ids cannot be confused with OS ids and process/thread/scope are
-restored on success, error and unwind. A full `/ma` positive fixture preserved
+or `stored_exception`; the latter selects the typed event's DbgEng process and
+thread ids under the pinned dbgscope debugger-context guard, so those engine
+ids cannot be confused with OS ids and process/thread/scope are restored on
+success, error and unwind. A full `/ma` positive fixture preserved
 typed SSP and all six shadow returns in both contexts (6/6 exact matches). The
 checked-in small user-fault dump is the negative fixture: missing or partial
 state remains unavailable/inconclusive and the debugger-tier smoke test proves

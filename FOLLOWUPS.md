@@ -2348,7 +2348,7 @@ so exception-dispatch frames built by the kernel remain unmeasured; and runtimes
 that legitimately rewrite returns, such as .NET suspending threads for GC,
 remain unmeasured. Production also needs a typed TTD memory-access query in
 dbgscope: `ttd_memory` currently constructs a `dx` expression in
-`src/server.rs`, while pinned dbgscope `7fb9252` exposes typed `ttd_position` but
+`src/server.rs`, while pinned dbgscope `09b20e5` exposes typed `ttd_position` but
 not typed access records.
 
 The temporal and snapshot measurements are deliberately separate. TTD

@@ -843,8 +843,8 @@
       "inputSchema": 1014,
       "modelVisible": 1773,
       "name": "stack_lineage",
-      "outputSchema": 7896,
-      "wire": 9774
+      "outputSchema": 8547,
+      "wire": 10425
     },
     {
       "annotations": 116,
@@ -983,15 +983,15 @@
     }
   ],
   "totals": {
-    "annotations": 12153,
-    "description": 59412,
-    "inputSchema": 114668,
+    "annotations": 12227,
+    "description": 60117,
+    "inputSchema": 115682,
     "instructions": 2022,
-    "modelVisible": 179902,
-    "outputSchema": 352278,
-    "payload": 547576,
-    "tools": 108,
-    "wire": 547457,
+    "modelVisible": 181675,
+    "outputSchema": 360825,
+    "payload": 558002,
+    "tools": 109,
+    "wire": 557882,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

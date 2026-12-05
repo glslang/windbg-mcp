@@ -7683,18 +7683,45 @@ fn stack_lineage(
             Some(event)
         }
     };
+    let mut selected_engine_id = None;
     let selection = match (context_source, requested_thread_system_id) {
         (lineage::ContextSource::Current, Some(thread_id)) => {
-            Some(e.thread_selection_guard(thread_id).map_err(failed)?)
+            let guard = e.debugger_context_guard().map_err(failed)?;
+            let inventory = e
+                .session_threads()
+                .map_err(|error| restore_failed_operation(e, &guard, false, failed(error)))?;
+            let engine_id = inventory
+                .iter()
+                .find_map(|(engine_id, system_id)| {
+                    (*system_id == thread_id).then_some(*engine_id)
+                })
+                .ok_or_else(|| {
+                    restore_failed_operation(
+                        e,
+                        &guard,
+                        false,
+                        failed(format!(
+                            "no thread with system id {thread_id:#x} exists in the selected debugger process"
+                        )),
+                    )
+                })?;
+            e.set_current_thread_engine_id(engine_id)
+                .map_err(|error| restore_failed_operation(e, &guard, false, failed(error)))?;
+            selected_engine_id = Some(engine_id);
+            Some(guard)
         }
-        (lineage::ContextSource::StoredException, None) => Some(
-            e.event_thread_selection_guard(
-                stored_event
-                    .as_ref()
-                    .expect("stored context has a stored event"),
-            )
-            .map_err(failed)?,
-        ),
+        (lineage::ContextSource::StoredException, None) => {
+            let event = stored_event
+                .as_ref()
+                .expect("stored context has a stored event");
+            let guard = e.debugger_context_guard().map_err(failed)?;
+            e.set_current_process_engine_id(event.process)
+                .map_err(|error| restore_failed_operation(e, &guard, false, failed(error)))?;
+            e.set_current_thread_engine_id(event.thread)
+                .map_err(|error| restore_failed_operation(e, &guard, false, failed(error)))?;
+            selected_engine_id = Some(event.thread);
+            Some(guard)
+        }
         (lineage::ContextSource::Current, None) => None,
         (lineage::ContextSource::StoredException, Some(_)) => unreachable!("refused above"),
     };
@@ -7855,7 +7882,7 @@ fn stack_lineage(
         context_source,
         thread: lineage::ThreadIdentity {
             system_id,
-            engine_id: selection.as_ref().map(|guard| guard.selected_engine_id()),
+            engine_id: selected_engine_id,
         },
         frames_truncated,
         cet_policy,

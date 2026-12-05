@@ -146,15 +146,13 @@ try {
             name = 'threads'
             arguments = @{ session_id = $session }
         }
-        $threadText = ($threads.result.content | ForEach-Object { $_.text }) -join "`n"
-        $other = [regex]::Matches($threadText, 'Id:\s+[0-9a-fA-F]+\.([0-9a-fA-F]+)') |
-            ForEach-Object { [Convert]::ToUInt32($_.Groups[1].Value, 16) } |
-            Where-Object { $_ -ne $currentThread } |
+        $other = @($threads.result.structuredContent.threads) |
+            Where-Object { [uint32] $_.system_id -ne $currentThread } |
             Select-Object -First 1
         if ($null -eq $other) {
-            throw "the $Case fixture exposed no non-current thread`n$threadText"
+            throw "the $Case fixture exposed no non-current thread`n$($threads.result.structuredContent | ConvertTo-Json -Depth 20)"
         }
-        $ThreadSystemId = [uint32] $other
+        $ThreadSystemId = [uint32] $other.system_id
     }
     $lineageArguments = @{ session_id = $session; frames = $Frames; context = $Context }
     if ($null -ne $ThreadSystemId) {

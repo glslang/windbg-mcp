@@ -3143,11 +3143,11 @@ const MODEL_VISIBLE_CEILING: usize = 184_000;
 /// 547,576 B; the model-visible surface remains 179,902 B because output schemas are not sent to
 /// the model. The existing ceiling leaves 8,424 B (1.5%).
 ///
-/// **`stack_lineage` stays under 556,000** (2026-12-05). Its final 9,774 B wire definition plus
-/// the array comma moves the payload to 554,812 B, leaving 1,188 B (0.2%). Its model-visible
-/// definition adds 1,773 B, taking the full surface to 181,675 B under the unchanged 184,000 B
-/// ceiling.
-const WIRE_CEILING: usize = 556_000;
+/// **556,000 -> 570,000 for `stack_lineage` on W8** (2026-12-05). Its final 10,425 B wire
+/// definition plus the array comma moves the payload 547,576 -> 558,002 B. The new ceiling leaves
+/// 11,998 B (2.1%). Its model-visible definition adds 1,773 B, taking the full surface to 181,675
+/// B under the unchanged 184,000 B ceiling.
+const WIRE_CEILING: usize = 570_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
