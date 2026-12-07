@@ -66,7 +66,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # for the two credential primitives in `src/client.rs` — a token generated from the system RNG, and
 # the SHA-256 fingerprint that is the only thing a client command may print about one. Both are
 # one-shot calls against pseudo-handles, which is why this pulls in no crypto crate.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -149,7 +149,7 @@ winresource = { version = "0.1", default-features = false }
 # resource back off the exe it just built. A dev-dependency rather than a feature on the entry
 # above: the edition-2024 resolver does not unify these into a normal build, so the shipped
 # binary's `windows-sys` surface is unchanged by a test wanting to check the metadata.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Storage_FileSystem",
     # `GetConsoleProcessList`, so the debugger tier can assert that a real session's engine
     # worker is attached to *this* console rather than one of its own (issue #273).
