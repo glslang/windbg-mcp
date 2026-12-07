@@ -405,7 +405,7 @@ jobs:
 
       - name: Install cargo-audit
         # Pinned to a SHA, so the tool comes from the input, not the ref.
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2
         with:
           tool: cargo-audit
 
