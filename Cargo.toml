@@ -109,6 +109,12 @@ windows-sys = { version = "0.101", features = [
     # The M0 stack-lineage capability probe records the real host build through RtlGetVersion.
     # This foreground role exits before MCP starts and is the only caller.
     "Wdk_System_SystemServices",
+    # `PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY`, the out-parameter `GetProcessMitigationPolicy`
+    # fills when stack lineage asks whether a process runs with user shadow stacks, and on x64 the
+    # `XSTATE_CET_U` feature and `XSAVE_CET_U_FORMAT` layout it reads the shadow stack pointer from.
+    # Until 0.101 this was never listed and still compiled: `windows-service` enables it on its own
+    # `windows-sys`, and while both were 0.61 the features unified onto one copy (PR #557).
+    "Win32_System_SystemServices",
     # `GetThreadContext`/`SetThreadContext` preserve the exact stopped vmwp thread around the
     # profiled VidGetHvPartitionId call used by Secure Kernel target discovery.
     "Win32_System_Kernel",
