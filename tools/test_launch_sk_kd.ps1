@@ -205,7 +205,13 @@ try {
 
     $firstRead.SetResult('{"jsonrpc":"2.0","id":1,"result":{}}')
     $secondRead.SetResult('{"jsonrpc":"2.0","id":2,"result":{"released":true}}')
-    $afterTimeout = Send-SkMcpRequest $fakeClient 'tools/call' $null 1000
+    # Both replies are complete before this request is sent, so no read waits and the budget is
+    # not what this asserts: it can only expire on the runner's clock. It did, at 1000ms, on a
+    # four-vCPU CI runner while another test built the 32-bit worker (main, 2026-12-08), for a
+    # call measured at 12-26ms idle and up to 148ms under 4x CPU oversubscription. No wrong
+    # drain can turn a fast answer into a slow one here either - a read past the two queued
+    # replies throws on the empty queue - so a wide budget hides nothing.
+    $afterTimeout = Send-SkMcpRequest $fakeClient 'tools/call' $null 30000
     Assert-SkLauncher ((Get-SkProperty $afterTimeout 'id') -eq 2) `
         'the request after a timeout did not drain the old response and receive its own'
     Assert-SkLauncher ($null -eq $fakeClient.PendingRead) `
