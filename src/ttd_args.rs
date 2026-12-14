@@ -27,12 +27,14 @@
 //!   whichever comes first;
 //! - an array (`WaitForMultipleObjects`' handles) is read element by element, up to
 //!   [`ARRAY_CAP`];
-//! - a structure is read by its layout, whatever size the caller's buffer is, and a pointer to a
-//!   pointer (`NtAllocateVirtualMemory`'s base) as the pointer it is.
+//! - a structure is read by its layout where the size holds it, and as that many bytes where it
+//!   does not (`VirtualQuery` passed less than a `MEMORY_BASIC_INFORMATION`); a pointer to a
+//!   pointer (`NtAllocateVirtualMemory`'s base) is read as the pointer it is.
 //!
 //! The size or count is a value or, for an output, the address of one (`RegQueryValueExW`'s
 //! `lpcbData`): then it is the capacity at the call and what was written at the return, and the
-//! output is read for the lesser. Two structures are this pair inside a structure — a length and
+//! output is read for the lesser — or not bounded at all when the capacity could not be read, since
+//! what a failed call writes there is the size it needed. Two structures are this pair inside a structure — a length and
 //! then a pointer (`WSABUF`, `CRYPT_INTEGER_BLOB`) — and are read the same way, as is
 //! `UNICODE_STRING`.
 //!
@@ -58,7 +60,7 @@ const ARRAY_CAP: u64 = 8;
 /// The other modules exporting a declaring module's functions under the same names, so a call
 /// recorded in one of them is the declared function: the API's own stub in the module the
 /// metadata names, and the implementation behind it. Measured with `GetProcAddress` against each
-/// candidate on Windows 26100 (ARM64), for every function in the table: of `kernel32`'s 94, 91
+/// candidate on Windows 26100 (ARM64), for every function in the table: of `kernel32`'s 93, 90
 /// are exported by `kernelbase` as well; of `advapi32`'s 29, 18 by `kernelbase` (all the registry
 /// functions but `RegDeleteKeyW`, and three process and token ones) and 17 of those by `kernel32`,
 /// the services by `sechost` and CryptoAPI by `cryptsp`; `shell32`'s by `windows.storage`. Every
@@ -498,19 +500,18 @@ impl Signature {
                 continue;
             };
             // A length passed by address is the capacity at the call and what was written at the
-            // return: the output is the lesser.
-            let extent = match (
-                argument.extent,
-                self.extent(param, ty, words, pointer, machine),
-            ) {
-                (Some(call), Some(now)) => Some(Extent {
-                    len: call.len.min(now.len),
-                    ..call
-                }),
-                (call, now) => call.or(now),
-            };
+            // return: the output is the lesser. With no capacity read at the call there is no
+            // bound, since what the return holds may be the size a failed call needed, not one
+            // the buffer has.
+            let now = self.extent(param, ty, words, pointer, machine);
+            let extent = argument.extent.map(|call| Extent {
+                len: now.map_or(call.len, |now| call.len.min(now.len)),
+                ..call
+            });
             let after = decoder.pointee(ty, word, extent);
             argument.at_return = Some(decoder.argument(ty, word, extent));
+            // A prefix, since the return's length can be less than the call's capacity. A string's
+            // snapshot carries its terminator, so one cut shorter is not a prefix of what it was.
             argument.unchanged = match (&argument.before, &after) {
                 (Some(before), Some(after)) => {
                     after.whole && before.bytes.get(..after.bytes.len()) == Some(&after.bytes[..])
@@ -556,11 +557,18 @@ impl Signature {
             (None, Some(index)) => (index, false),
             (None, None) => return None,
         };
+        // A structure is read by its layout when the size holds it, and as the bytes the size
+        // says otherwise; this is the layout's size, to compare.
+        let mut layout = None;
         let unit = match ty {
             Ty::AStr | Ty::WStr if in_bytes => Unit::Bytes,
             Ty::AStr | Ty::WStr => Unit::Chars,
             Ty::Ptr(inner) if in_bytes => match **inner {
                 Ty::Void | Ty::Int { size: 1, .. } => Unit::Bytes,
+                Ty::Struct(_) => {
+                    layout = self.table.size(inner, pointer);
+                    Unit::Bytes
+                }
                 _ => return None,
             },
             Ty::Ptr(inner) if self.table.size(inner, pointer).is_some_and(|size| size > 0) => {
@@ -579,6 +587,9 @@ impl Signature {
             },
             _ => return None,
         };
+        if layout.is_some_and(|size| len >= size) {
+            return None;
+        }
         Some(Extent { unit, len })
     }
 }
@@ -673,11 +684,15 @@ impl Decoder<'_> {
                 let unit = if wide { 2 } else { 1 };
                 let count = extent.map(|extent| extent.len);
                 let limit = count.unwrap_or(STRING_CAP).min(STRING_CAP);
-                let (bytes, ended) = self.read_chunked(word, limit * unit, true, wide)?;
+                let (mut bytes, ended) = self.read_chunked(word, limit * unit, true, wide)?;
                 let whole = ended
                     || count.is_some_and(|count| {
                         count <= STRING_CAP && bytes.len() as u64 == count * unit
                     });
+                // The terminator is part of what is compared: `A` written over `AB` changed it.
+                if ended {
+                    bytes.resize(bytes.len() + unit as usize, 0);
+                }
                 Some(Snapshot { bytes, whole })
             }
             (Ty::Ptr(inner), Some(Extent { len, .. })) => {
@@ -1594,6 +1609,41 @@ mod tests {
         query.at_return(&words, 8, &needed, &mut arguments);
         assert_eq!(arguments[4].at_return.as_deref(), Some("07070707"));
 
+        // No capacity read at the call: the sixteen the return holds is the size the call needed,
+        // and the buffer is not read for it.
+        let unknown = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [7u8; 16]);
+        let mut arguments = query.at_call(&words, 8, &unknown);
+        query.at_return(&words, 8, &needed, &mut arguments);
+        let shown = arguments[4].at_return.as_deref().unwrap_or_default();
+        assert!(!shown.contains("0707070707"), "{shown}");
+
+        // A string is compared to its terminator: `A` written over `AB` changed it, and so did an
+        // empty string written over either.
+        let get = signature("kernelbase!GetEnvironmentVariableW").unwrap();
+        let words = [Some(0x16000), Some(0x15000), Some(8)];
+        let utf16 =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let env = |held: &str| {
+            Fake::default()
+                .wide(0x16000, "NAME")
+                .bytes(0x15000, utf16(held))
+        };
+        for (before, after, unchanged) in [
+            ("AB\0", "A\0B\0", false),
+            ("AB\0", "\0B\0", false),
+            ("AB\0", "AB\0", true),
+            ("AB\0Z", "AB\0Y", true),
+        ] {
+            let mut arguments = get.at_call(&words, 8, &env(before));
+            get.at_return(&words, 8, &env(after), &mut arguments);
+            assert_eq!(
+                arguments[1].unchanged, unchanged,
+                "{before:?} -> {after:?}: {arguments:#?}"
+            );
+        }
+
         // Past the preview's 64 bytes: equal previews of a 65-byte output are not the output.
         let read = signature("kernelbase!ReadFile").unwrap();
         let words = [Some(0x44), Some(0x15000), Some(65), Some(0)];
@@ -1608,6 +1658,49 @@ mod tests {
         let mut arguments = read.at_call(&words, 8, &before);
         read.at_return(&words, 8, &before, &mut arguments);
         assert!(arguments[1].unchanged, "four bytes compared whole");
+    }
+
+    /// A structure is read by its layout only where the size passed for it holds the layout:
+    /// `VirtualQuery` given sixteen bytes for a 48-byte `MEMORY_BASIC_INFORMATION` shows those
+    /// sixteen, not fields read from past them. A structure inside a structure is laid out however
+    /// deep it is inline, since only a pointer costs depth: `OVERLAPPED`'s offset is two unions in.
+    #[test]
+    fn a_structure_is_read_within_its_declared_size() {
+        let query = signature("kernelbase!VirtualQuery").unwrap();
+        let info: Vec<u8> = (1..=48u8).collect();
+        let fake = Fake::default().bytes(0x15000, info);
+        let words = [Some(0x7000), Some(0x15000), Some(16)];
+        let mut arguments = query.at_call(&words, 8, &fake);
+        query.at_return(&words, 8, &fake, &mut arguments);
+        assert_eq!(
+            arguments[1].at_return.as_deref(),
+            Some("0102030405060708090a0b0c0d0e0f10")
+        );
+        let words = [Some(0x7000), Some(0x15000), Some(48)];
+        let mut arguments = query.at_call(&words, 8, &fake);
+        query.at_return(&words, 8, &fake, &mut arguments);
+        let whole = arguments[1].at_return.as_deref().unwrap();
+        assert!(whole.contains("RegionSize="), "{whole}");
+
+        let inner = table().structs["OVERLAPPED/_Anonymous_e__Union/_Anonymous_e__Struct"]
+            .iter()
+            .map(|layout| {
+                let layout = layout.as_ref().unwrap();
+                layout
+                    .fields
+                    .iter()
+                    .map(|f| (f.name.as_str(), f.at))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(inner, [[("Offset", 0), ("OffsetHigh", 4)]; 2]);
+        let read = signature("kernelbase!ReadFile").unwrap();
+        let mut overlapped = vec![0u8; 32];
+        overlapped[16..20].copy_from_slice(&0x200u32.to_le_bytes());
+        let fake = Fake::default().bytes(0x15000, overlapped);
+        let arguments = read.at_call(&[None, None, None, None, Some(0x15000)], 8, &fake);
+        let shown = meaning(&arguments, "lpOverlapped");
+        assert!(shown.contains("Offset=512"), "{shown}");
     }
 
     /// A string runs to its NUL, and no further than [`STRING_CAP`] characters. One that runs

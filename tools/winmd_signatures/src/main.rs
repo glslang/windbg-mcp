@@ -357,10 +357,12 @@ impl<'a> Table<'a> {
             })
             .map(|f| (f.name().to_string(), f.ty()))
             .collect();
+        // A field is inside the structure, so it costs no depth: only a pointer does, as it does
+        // in the decoder. `OVERLAPPED`'s `Offset` is two structures in and no pointer away.
         let fields = fields
             .into_iter()
             .zip(offsets)
-            .map(|((name, ty), at)| (name, self.describe(&ty, depth + 1), at))
+            .map(|((name, ty), at)| (name, self.describe(&ty, depth), at))
             .collect();
         Some(Layout { size, fields })
     }

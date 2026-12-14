@@ -29,10 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   redirected stdout is still stdout — and a call that failed or never returned is marked and kept
   out of the joined streams; output made by direct system call is not seen.
 - **`ttd_calls` decodes what a known API was passed and returned** (`FOLLOWUPS.md` item 143). A
-  call to one of 190 file, registry, process, memory, module, pipe, network, service, token and
-  crypto functions — 161 Win32 and 29 `Nt*`, a `Zw` name read as its `Nt` twin — in the module
-  that declares it or one exporting the same function carries `arguments`: every declared
-  parameter by name, read on the call's own thread by the calling convention at the call's entry,
+  call to one of 189 file, registry, process, memory, module, pipe, network, service, token and
+  crypto functions — 160 Win32 and 29 `Nt*`, a `Zw` name read as its `Nt` twin — in the module
+  that declares it or one exporting the same function carries `arguments` where the replay can be
+  placed at its entry on its own thread: every declared parameter by name, read by the calling
+  convention there,
   where the record's own words stop at four when symbols carry no types (`CreateFileW` takes
   seven, `NtCreateFile` eleven). Strings are read, a native path through its
   `OBJECT_ATTRIBUTES`; flag words and enumerations are named, and so are pseudo-handles and
