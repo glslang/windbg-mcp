@@ -42,7 +42,7 @@ already does the job.
 | Control | `go`, `step_over`, `step_into`, `continue_async`, `wait_for_stop`, `break_in`, `set_breakpoint`, `breakpoints` (what the session holds), `clear_breakpoints` (`ids`, or `all: true`), `run_to_address` |
 | Transaction | `debug_batch` — an ordered sequence with assertions and a rollback the engine runs, not the client |
 | TTD nav | `step_back` (`t-`), `step_over_back` (`p-`), `reverse_go` (`g-`), `goto_position` (`!tt`) |
-| TTD analysis | `ttd_calls`, `ttd_memory`, `ttd_events`, `index_trace`, `record_trace` |
+| TTD analysis | `ttd_calls`, `ttd_memory`, `ttd_events`, `ttd_console`, `ttd_origin`, `index_trace`, `record_trace` |
 | Kernel pool | `pool_find_tag`, `pool_chunk`, `pool_census`, `pool_diagnostics`; live: `pool_trace`, `pool_trace_read` |
 | User Segment Heap | `heap_list`, `heap_allocations`, `heap_chunk`, `heap_census`, `heap_diagnostics` |
 | Server | `server_log` — the server's own records: the supervisor's, plus your own sessions' workers, tagged by session |
@@ -201,7 +201,7 @@ where its stderr is not on your screen.
   after a `go`/step or a breakpoint hit. Stepping straight after `goto_position 0` (before
   any thread is live) returns `0x80040205`; `go` to a breakpoint first.
 - **`dx` is the escape hatch for the data model** — any LINQ query beyond the
-  `ttd_calls`/`ttd_memory`/`ttd_events` wrappers, e.g.
+  `ttd_calls`/`ttd_memory`/`ttd_events` listings, e.g.
   `@$cursession.TTD.Calls("ntdll!NtCreateFile").Where(c => c.ReturnValue != 0)`. Note it can also
   run debugger commands via `Debugger.Utility.Control.ExecuteCommand`, so like `execute` it is
   annotated destructive and retires your `session_id` when the expression touches command

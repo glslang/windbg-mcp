@@ -2152,6 +2152,10 @@ pub struct TtdCallsArgs {
     /// Function symbol or wildcard pattern to find calls to, e.g.
     /// "kernelbase!CreateFileW" or "ntdll!Nt*".
     pub function: String,
+    /// Most calls to return, in trace order (default 50, maximum 1000). The answer still counts
+    /// every call the query found.
+    #[serde(default)]
+    pub limit: Option<u32>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
     #[serde(default)]
@@ -2165,15 +2169,85 @@ pub struct TtdMemoryArgs {
     pub address: String,
     /// Number of bytes in the range.
     pub size: u32,
-    /// Optional access filter: any combination of r(ead), w(rite), e/c(execute).
+    /// Optional access filter: any combination of r(ead), w(rite), e(xecute), c(ode fetch).
     /// Omit to report every access.
     #[serde(default)]
     pub mode: Option<String>,
+    /// Most accesses to return, in trace order (default 50, maximum 1000). The answer still counts
+    /// every access the query found.
+    #[serde(default)]
+    pub limit: Option<u32>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
     #[serde(default)]
     pub session_id: Option<String>,
 }
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TtdEventsArgs {
+    /// Most events to return, in trace order (default 50, maximum 1000). The answer still counts
+    /// every event.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TtdConsoleArgs {
+    /// Also return writes to handles that are not a standard stream — files, pipes and devices
+    /// the program opened itself. Off by default.
+    #[serde(default)]
+    pub all_handles: Option<bool>,
+    /// Most write calls to read (default 200, maximum 2000).
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TtdOriginArgs {
+    /// Trace bytes of memory starting here (decimal or 0x-hex). Give this or `register`.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// How many bytes at `address` to trace (default 1, maximum 64).
+    #[serde(default)]
+    pub size: Option<u32>,
+    /// Trace a register instead, by name: a general-purpose one (`rax`, `eax`, `al`, `x8`, `w8`)
+    /// or, on ARM64, a vector one (`q0`, `d0`).
+    #[serde(default)]
+    pub register: Option<String>,
+    /// The position to trace back from, as TTD prints one (`36:202B`). Omit for the current one.
+    #[serde(default)]
+    pub position: Option<String>,
+    /// Most hops to follow before stopping (default 32, maximum 256).
+    #[serde(default)]
+    pub max_steps: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+/// Rows a TTD listing returns when the caller names no `limit`, and the most it will return.
+const DEFAULT_TTD_ROWS: u32 = 50;
+const MAX_TTD_ROWS: u32 = 1000;
+/// Write calls `ttd_console` reads by default, and at most.
+const DEFAULT_CONSOLE_WRITES: u32 = 200;
+const MAX_CONSOLE_WRITES: u32 = 2000;
+/// Hops `ttd_origin` follows by default, and at most.
+const DEFAULT_ORIGIN_STEPS: u32 = 32;
+const MAX_ORIGIN_STEPS: u32 = 256;
+/// The widest memory range `ttd_origin` traces in one call.
+const MAX_ORIGIN_BYTES: u32 = 64;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -3398,38 +3472,51 @@ fn dx_executes_commands(expression: &str) -> bool {
     expression.to_ascii_lowercase().contains("executecommand")
 }
 
-/// The recursion depth every TTD query has to ask for, and the reason it is not a default.
-///
-/// `dx` renders one level unless told otherwise, and `TTD.Calls` / `TTD.Memory` / `TTD.Events` each
-/// return a *container of records*: at `-r1` the container's elements render as bare indices and
-/// every field the tools promise — the time, the thread, the parameters, the return value, the
-/// access type — is dropped, with the right number of rows and nothing in them. That is not an
-/// error the caller can see, which is what made it survive from the initial commit to
-/// [#231](https://github.com/glslang/windbg-mcp/issues/231): `ttd_events` carried the depth from
-/// the start and the other two never did, so two of the three TTD query tools had never returned
-/// usable output.
-///
-/// One level and no more: `-r3` would expand each record's own children (`Parameters`), multiplying
-/// a result that is already unbounded (`docs/token-budget.md` finding 6) for a caller who can ask
-/// for a specific call's arguments with `dx` when they want them.
-const TTD_QUERY_DEPTH: &str = "-r2";
-
-/// The `dx` behind `ttd_calls`, at [`TTD_QUERY_DEPTH`].
-fn ttd_calls_command(function: &str) -> String {
-    format!("dx {TTD_QUERY_DEPTH} @$cursession.TTD.Calls(\"{function}\")")
+/// A TTD position as TTD prints one and as `!tt` takes it — `36:202B`, both halves hex with or
+/// without `0x` — parsed into the two numbers the wire carries.
+fn parse_ttd_position(text: &str) -> Result<crate::proto::TtdAt, String> {
+    let half = |part: &str| {
+        let part = part.trim();
+        let digits = part
+            .strip_prefix("0x")
+            .or_else(|| part.strip_prefix("0X"))
+            .unwrap_or(part);
+        u64::from_str_radix(digits, 16).ok()
+    };
+    match text.split_once(':') {
+        Some((sequence, steps)) => match (half(sequence), half(steps)) {
+            (Some(sequence), Some(steps)) => Ok(crate::proto::TtdAt { sequence, steps }),
+            _ => Err(format!(
+                "`{text}` is not a TTD position: expected `Sequence:Steps` in hex, as `36:202B`"
+            )),
+        },
+        None => Err(format!(
+            "`{text}` is not a TTD position: expected `Sequence:Steps` in hex, as `36:202B`"
+        )),
+    }
 }
 
-/// The `dx` behind `ttd_memory`, at [`TTD_QUERY_DEPTH`].
-///
-/// A blank `mode` is the same request as no mode at all — report every access — rather than a
-/// filter that matches nothing.
-fn ttd_memory_command(start: u64, end: u64, mode: Option<&str>) -> String {
-    match mode {
-        Some(m) if !m.trim().is_empty() => format!(
-            "dx {TTD_QUERY_DEPTH} @$cursession.TTD.Memory(0x{start:x}, 0x{end:x}, \"{}\")",
-            m.trim()
-        ),
-        _ => format!("dx {TTD_QUERY_DEPTH} @$cursession.TTD.Memory(0x{start:x}, 0x{end:x})"),
+/// The access kinds a `ttd_memory` mode asks for, in TTD's letters. A blank mode is every access
+/// rather than a filter that matches none.
+fn ttd_access_letters(mode: Option<&str>) -> Result<String, String> {
+    let mode = mode.map(str::trim).unwrap_or_default();
+    if mode.is_empty() {
+        return Ok("rwec".into());
+    }
+    let mut letters = String::new();
+    for letter in "rwec".chars() {
+        if mode.chars().any(|c| c.to_ascii_lowercase() == letter) {
+            letters.push(letter);
+        }
+    }
+    match mode
+        .chars()
+        .find(|c| !c.is_whitespace() && !"rwec".contains(c.to_ascii_lowercase()))
+    {
+        Some(other) => Err(format!(
+            "`mode` letter `{other}` is not one of r(ead), w(rite), e(xecute), c(ode fetch)"
+        )),
+        None => Ok(letters),
     }
 }
 
@@ -7864,91 +7951,248 @@ impl WindbgServer {
     }
 
     /// TTD: find every call to a function across the whole trace
-    /// (`dx @$cursession.TTD.Calls(...)`). Each result carries the time, thread,
-    /// parameters, and return value.
-    #[rmcp::tool(annotations(
-        title = "TTD: find calls to a function",
-        read_only_hint = true,
-        open_world_hint = true
-    ))]
+    /// (`dx @$cursession.TTD.Calls(...)`), in trace order, as values: each call's start and end
+    /// position, thread, caller, argument words and return value. Counts every call found, so a
+    /// `limit` below the total says how many were left out.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: find calls to a function",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::TtdCallList>>()
+    )]
     async fn ttd_calls(
         &self,
         Parameters(args): Parameters<TtdCallsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Err(e) = reject_command_breakers("function", &args.function, Quotes::Rejected) {
-            return tool_error(e);
+        let function = args.function.trim();
+        if function.is_empty() {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`function` must name a function or a pattern, as `kernelbase!CreateFileW`".into(),
+                args.session_id,
+            );
         }
         let out = self
             .run(
                 args.session_id.as_deref(),
-                EngineOp::BoundedCommand {
-                    command: ttd_calls_command(&args.function),
+                EngineOp::TtdCalls {
+                    patterns: vec![function.to_string()],
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_TTD_ROWS)
+                        .clamp(1, MAX_TTD_ROWS),
                     patience_ms: 0,
                 },
             )
             .await;
-        engine_result(out)
+        engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// TTD: find every access to a memory range across the trace
-    /// (`dx @$cursession.TTD.Memory(start, end, mode)`) — when and from where it was
-    /// read, written, or executed.
-    #[rmcp::tool(annotations(
-        title = "TTD: find accesses to a memory range",
-        read_only_hint = true,
-        open_world_hint = true
-    ))]
+    /// (`dx @$cursession.TTD.Memory(start, end, mode)`), in trace order, as values — when, by
+    /// which instruction and thread, and the bytes read or written. Counts every access found.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: find accesses to a memory range",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::TtdMemoryList>>()
+    )]
     async fn ttd_memory(
         &self,
         Parameters(args): Parameters<TtdMemoryArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Some(mode) = &args.mode
-            && let Err(e) = reject_command_breakers("mode", mode, Quotes::Rejected)
-        {
-            return tool_error(e);
-        }
-        // A bad address is the model's mistake to fix, so it comes back as a tool error
-        // rather than a protocol error the model cannot act on.
+        let access = match ttd_access_letters(args.mode.as_deref()) {
+            Ok(letters) => letters,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
         let start = match parse_u64(&args.address) {
             Ok(v) => v,
-            Err(e) => return tool_error(e),
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
         };
-        let end = start.saturating_add(args.size as u64);
-        let cmd = ttd_memory_command(start, end, args.mode.as_deref());
+        if args.size == 0 {
+            return typed_error(
+                ErrorCategory::InvalidArgument,
+                "`size` must be at least one byte".into(),
+                args.session_id,
+            );
+        }
         let out = self
             .run(
                 args.session_id.as_deref(),
-                EngineOp::BoundedCommand {
-                    command: cmd,
+                EngineOp::TtdMemory {
+                    start,
+                    end: start.saturating_add(u64::from(args.size)),
+                    access,
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_TTD_ROWS)
+                        .clamp(1, MAX_TTD_ROWS),
                     patience_ms: 0,
                 },
             )
             .await;
-        engine_result(out)
+        engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// TTD: list trace events — module loads/unloads, thread create/exit, and
-    /// exceptions (`dx @$curprocess.TTD.Events`). Events and Threads hang off
-    /// `@$curprocess.TTD`; Calls and Memory hang off `@$cursession.TTD`.
-    #[rmcp::tool(annotations(
-        title = "TTD: list trace events",
-        read_only_hint = true,
-        open_world_hint = true
-    ))]
+    /// exceptions (`dx @$curprocess.TTD.Events`) — in trace order, as values, with a count.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: list trace events",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::TtdEventList>>()
+    )]
     async fn ttd_events(
         &self,
-        Parameters(args): Parameters<SessionArgs>,
+        Parameters(args): Parameters<TtdEventsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let out = self
             .run(
                 args.session_id.as_deref(),
-                EngineOp::BoundedCommand {
-                    command: format!("dx {TTD_QUERY_DEPTH} @$curprocess.TTD.Events"),
+                EngineOp::TtdEvents {
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_TTD_ROWS)
+                        .clamp(1, MAX_TTD_ROWS),
                     patience_ms: 0,
                 },
             )
             .await;
-        engine_result(out)
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// TTD: what the recorded program printed — every `WriteFile` and `WriteConsole` call, read
+    /// at the moment it was made, attributed to stdout or stderr by the handles the process held
+    /// then, in trace order. Writes to other handles (files, pipes) are counted and left out
+    /// unless asked for. A program that writes by direct system call is not seen. The replay is
+    /// put back where it was.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: what the program printed",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::ConsoleTranscript>>()
+    )]
+    async fn ttd_console(
+        &self,
+        Parameters(args): Parameters<TtdConsoleArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::TtdConsole {
+                    all_handles: args.all_handles.unwrap_or(false),
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_CONSOLE_WRITES)
+                        .clamp(1, MAX_CONSOLE_WRITES),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
+    /// TTD: where a value came from. Traces bytes of memory, or a register, back from a position
+    /// writer by writer — the store that wrote them, the load or copy that filled its register,
+    /// the computation that produced that — until each branch ends at a constant, a system call,
+    /// or memory nothing recorded wrote (image data, or bytes from before the recording or from
+    /// the kernel). Each hop names its position, instruction and function. The replay is put
+    /// back where it was.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: trace where a value came from",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::OriginTrace>>()
+    )]
+    async fn ttd_origin(
+        &self,
+        Parameters(args): Parameters<TtdOriginArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let location = match (args.address.as_deref(), args.register.as_deref()) {
+            (Some(address), None) => {
+                let address = match parse_u64(address) {
+                    Ok(v) => v,
+                    Err(message) => {
+                        return typed_error(
+                            ErrorCategory::InvalidArgument,
+                            message,
+                            args.session_id,
+                        );
+                    }
+                };
+                let size = args.size.unwrap_or(1);
+                if !(1..=MAX_ORIGIN_BYTES).contains(&size) {
+                    return typed_error(
+                        ErrorCategory::InvalidArgument,
+                        format!("`size` must be between 1 and {MAX_ORIGIN_BYTES} bytes"),
+                        args.session_id,
+                    );
+                }
+                crate::proto::OriginQuery::Memory { address, size }
+            }
+            (None, Some(register)) if args.size.is_none() => crate::proto::OriginQuery::Register {
+                name: register.trim().to_string(),
+            },
+            (None, Some(_)) => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "`size` applies to `address`; a register is traced whole".into(),
+                    args.session_id,
+                );
+            }
+            _ => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "give exactly one of `address` and `register`".into(),
+                    args.session_id,
+                );
+            }
+        };
+        let at = match args.position.as_deref().map(parse_ttd_position).transpose() {
+            Ok(at) => at,
+            Err(message) => {
+                return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::TtdOrigin {
+                    at,
+                    location,
+                    max_steps: args
+                        .max_steps
+                        .unwrap_or(DEFAULT_ORIGIN_STEPS)
+                        .clamp(1, MAX_ORIGIN_STEPS),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
     }
 
     /// Set a breakpoint at a symbol, address, or expression (`bp`), and report every
@@ -9396,10 +9640,13 @@ const GROUP_INSTRUCTIONS: &[(&[&str], &str)] = &[
             "ttd_calls",
             "ttd_memory",
             "ttd_events",
+            "ttd_console",
+            "ttd_origin",
             "record_trace",
         ],
-        "TTD: `reverse_go`, `step_back` and `step_over_back` run backward, `goto_position` jumps, \
-     `ttd_calls`/`ttd_memory`/`ttd_events` query a trace and `record_trace` makes one.",
+        "TTD: `reverse_go`, `step_back` and `step_over_back` go back, `goto_position` jumps, \
+     `ttd_calls`/`ttd_memory`/`ttd_events`/`ttd_console`/`ttd_origin` query a trace and \
+     `record_trace` makes one.",
     ),
     (
         &[
@@ -11921,51 +12168,24 @@ mod tests {
         }
     }
 
-    /// Every TTD query asks for the depth that renders a record's fields.
-    ///
-    /// The bug was silent in the one direction a caller cannot check (#231): `dx` at its default
-    /// `-r1` renders the right number of rows with nothing in any of them, so `ttd_calls` and
-    /// `ttd_memory` read as "three calls, details unavailable" rather than as a defect, and did so
-    /// from the initial commit. The three commands are asserted together because what went wrong
-    /// was one of them being written differently from the others.
     #[test]
-    fn every_ttd_query_asks_for_the_fields_it_promises() {
-        let events = format!("dx {TTD_QUERY_DEPTH} @$curprocess.TTD.Events");
-        for command in [
-            ttd_calls_command("kernelbase!CreateFileW"),
-            ttd_memory_command(0x1000, 0x1008, None),
-            ttd_memory_command(0x1000, 0x1008, Some("w")),
-            events,
-        ] {
-            assert!(
-                command.starts_with("dx -r2 "),
-                "`{command}` renders indices without their records"
-            );
-        }
+    fn a_ttd_position_is_read_as_ttd_prints_it() {
+        let at = parse_ttd_position("36:202B").unwrap();
+        assert_eq!((at.sequence, at.steps), (0x36, 0x202b));
+        let at = parse_ttd_position(" 0x36 : 0x0 ").unwrap();
+        assert_eq!((at.sequence, at.steps), (0x36, 0));
+        assert!(parse_ttd_position("36").is_err());
+        assert!(parse_ttd_position("36:zz").is_err());
     }
 
-    /// The rest of each query, so a depth that is present cannot be the whole assertion.
     #[test]
-    fn a_ttd_query_names_the_object_and_the_range_it_was_asked_for() {
-        assert_eq!(
-            ttd_calls_command("ntdll!Nt*"),
-            "dx -r2 @$cursession.TTD.Calls(\"ntdll!Nt*\")"
-        );
-        assert_eq!(
-            ttd_memory_command(0x7ff7_0715_0000, 0x7ff7_0715_0008, None),
-            "dx -r2 @$cursession.TTD.Memory(0x7ff707150000, 0x7ff707150008)"
-        );
-        assert_eq!(
-            ttd_memory_command(0x1000, 0x1010, Some(" w ")),
-            "dx -r2 @$cursession.TTD.Memory(0x1000, 0x1010, \"w\")",
-            "a mode is trimmed before it is quoted"
-        );
-        // A blank mode is "every access", not a filter matching none — the argument is left off
-        // rather than passed as an empty string the data model would have to interpret.
-        assert_eq!(
-            ttd_memory_command(0x1000, 0x1010, Some("   ")),
-            ttd_memory_command(0x1000, 0x1010, None)
-        );
+    fn a_ttd_memory_mode_is_ttds_letters_and_blank_is_every_access() {
+        assert_eq!(ttd_access_letters(None).unwrap(), "rwec");
+        assert_eq!(ttd_access_letters(Some("   ")).unwrap(), "rwec");
+        assert_eq!(ttd_access_letters(Some(" W r")).unwrap(), "rw");
+        // A quote or a parenthesis was the old text path's hazard; here it is just not a letter.
+        assert!(ttd_access_letters(Some("w\")\"")).is_err());
+        assert!(ttd_access_letters(Some("x")).is_err());
     }
 
     /// `execute` is the one path that can swap the target without going through a typed

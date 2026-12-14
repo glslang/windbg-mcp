@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`ttd_origin` traces where a value in a recording came from.** Given bytes of memory or a
+  register and a position, it walks back writer by writer — the store that wrote the bytes, the
+  load or copy that filled the register stored, the computation that produced that — and returns
+  the hops as a tree, each with its position, instruction, function and the value written, until
+  every branch ends at a constant, a system call, a return address, or memory nothing in the
+  recording wrote. On the TTD tier's fixture it traces a printed flag back through a byte-wise
+  copy, a `memcpy`, the XOR that decoded it, to the table it was decoded from and the key it was
+  XORed with. Two measured limits of TTD's own searches are worked around and stated rather than
+  inherited: both `PrevMemoryAccess` and `PrevRegisterWrite` ignore the instruction one step before
+  the position they are asked from — the commonest place for a writer — so that step is read
+  directly; and on ARM64 the register search refuses vector registers by name, so a copy through
+  `q0` finds its writer among the instructions the thread ran just before. Only ARM64 has been
+  measured (`FOLLOWUPS.md` item 142). Replay is put back where it was.
+- **`ttd_console` reads back what a recorded program printed** (`FOLLOWUPS.md` item 145): every
+  `WriteFile`, `WriteConsoleA` and `WriteConsoleW` call, read at the position it was made and
+  attributed to standard output or standard error by the handles the process held then, in trace
+  order. Writes to files and pipes are counted and left out unless `all_handles` is set; output
+  made by direct system call is not seen.
+
+### Changed
+
+- **`ttd_calls`, `ttd_memory` and `ttd_events` answer with typed records and a count**
+  (`FOLLOWUPS.md` item 141). They returned `dx` text with no schema and no bound; they now read the
+  data model through dbgscope's typed TTD queries, with patterns, ranges and access letters passed
+  as arguments rather than spliced into an expression, and return `structuredContent`: each record's
+  fields as values, `total` (every record the query found) beside a `limit` (default 50, at most
+  1000), `complete`, and what stopped an unfinished listing. Their text is rendered from the same
+  records, so it changes too. `ttd_memory`'s `mode` is refused unless it is TTD's letters `r`, `w`,
+  `e` and `c`.
+
 ## [0.25.0] - 2026-12-05
 
 ### Added

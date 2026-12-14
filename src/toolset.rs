@@ -16,8 +16,8 @@
 //! # What a group is
 //!
 //! A group is *an activity*, not a subsystem: the tools you reach for while doing one kind of
-//! debugging. A caller reading a crash dump has no use for the nine TTD tools or the twelve
-//! allocator ones, and pays 26,897 bytes for them at the start of every conversation.
+//! debugging. A caller reading a crash dump has no use for the eleven TTD tools or the twelve
+//! allocator ones, and pays 30,526 bytes for them at the start of every conversation.
 //!
 //! ```text
 //!   group        tools   bytes   what it is for
@@ -30,7 +30,8 @@
 //!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
-//!   ttd              9    7,090  recording, indexing and querying a Time Travel trace
+//!   ttd             11   10,719  recording, indexing and querying a Time Travel trace, its
+//!                                  console and where a value came from
 //!   ioctl           11   16,088  driver objects, IRP stacks, reachability, hazards, IOCTL maps,
 //!                                  references to an address, device security and the
 //!                                  whole-driver survey
@@ -40,8 +41,8 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-05** and move with any edit to a description — the
-//! whole surface they are shares of is 109 tools, which is what the rows above sum to.
+//! Those bytes are a measurement of **2026-12-14** and move with any edit to a description — the
+//! whole surface they are shares of is 111 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
@@ -186,6 +187,8 @@ const GROUPS: &[Group] = &[
             "ttd_calls",
             "ttd_memory",
             "ttd_events",
+            "ttd_console",
+            "ttd_origin",
         ],
     },
     Group {
@@ -667,7 +670,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "14 of 109 tools (session, crash)");
+        assert_eq!(set.summary(), "14 of 111 tools (session, crash)");
     }
 
     #[test]
@@ -678,7 +681,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "13 of 109 tools (session, backtrace, registers)"
+            "13 of 111 tools (session, backtrace, registers)"
         );
     }
 
@@ -790,7 +793,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("14 of 109 tools (session, crash)"), "{said}");
+            assert!(said.contains("14 of 111 tools (session, crash)"), "{said}");
         }
     }
 

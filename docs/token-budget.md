@@ -272,6 +272,10 @@ None of these is a bug. They are recorded because they were invisible, and
    nothing here had ever had the caller's context window as its constraint. `DEFAULT_MODULE_ROWS`
    (finding 5) is the first one that does, and it says so where it is defined — the rest of this
    list is still bounded by what the target happens to hold.
+
+   **`ttd_calls` and `ttd_memory` since bounded** (`FOLLOWUPS.md` item 141): each returns at most
+   `limit` records — 50 unless asked for more, 1000 at most — with `total` beside them counting
+   every record the query found, so a cut listing says what it left out.
 7. **A typed answer can be much larger than the rendering it replaces.** `registers` was 15.9x its
    own text — **fixed** (2026-08-22), and the fix was not the one this finding named. The
    scaffolding it blamed is real: `"kind":"int"` and `"subregister":false` were 1,599 B and 2,460 B
@@ -338,32 +342,33 @@ None of these is a bug. They are recorded because they were invisible, and
    when the surface did).
 
    So the third lever is the one taken: `--tools` (`src/toolset.rs`) advertises a named subset. A
-   caller that is reading a crash dump stops paying for nine TTD tools and twelve allocator ones —
+   caller that is reading a crash dump stops paying for eleven TTD tools and twelve allocator ones —
    and, since item 41, for the sentences the tools it keeps used to spend on pointing at them.
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-05** by the executable reporting `initialize.serverInfo.version` as
-   `0.24.0+g42cdf718`; they move with any edit to a description. The `managed` and `securekernel`
+   on **2026-12-14** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+g5ee69b0b-dirty.486abef8` — the typed-TTD branch before it was committed; they move with
+   any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 10.9% |
-   | `ioctl` | 11 | 16,088 | 8.9% |
-   | `managed` | 3 | 4,160 | 2.3% |
-   | `securekernel` | 23 | 35,972 | 19.8% |
-   | `exec` | 14 | 22,844 | 12.6% |
-   | `session` | 11 | 18,290 | 10.1% |
-   | `inspect` | 22 | 39,655 | 21.8% |
-   | `batch` | 1 | 10,296 | 5.7% |
-   | `crash` | 3 | 7,473 | 4.1% |
-   | `ttd` | 9 | 7,090 | 3.9% |
+   | `allocator` | 12 | 19,807 | 10.7% |
+   | `ioctl` | 11 | 16,088 | 8.7% |
+   | `managed` | 3 | 4,160 | 2.2% |
+   | `securekernel` | 23 | 35,972 | 19.4% |
+   | `exec` | 14 | 22,844 | 12.3% |
+   | `session` | 11 | 18,290 | 9.9% |
+   | `inspect` | 22 | 39,655 | 21.4% |
+   | `batch` | 1 | 10,296 | 5.6% |
+   | `crash` | 3 | 7,473 | 4.0% |
+   | `ttd` | 11 | 10,719 | 5.8% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 83 | 141,543 |
-   | `all` | 109 | 181,675 |
+   | *(absent)* | 85 | 145,172 |
+   | `all` | 111 | 185,304 |
    | `session,inspect,exec,crash` | 50 | 87,341 |
    | `session,inspect,crash` | 36 | 64,344 |
    | `crash` | 14 | 24,597 |
@@ -541,6 +546,15 @@ None of these is a bug. They are recorded because they were invisible, and
    B**, leaving 11,998 B (2.1%); the golden records 360,825 B of output schemas and 557,882 B in
    the serialized tool rows.
 
+   Typed TTD analysis (items 141, 142 and 145) adds `ttd_console` and `ttd_origin` and gives
+   the three TTD listings a `limit`, a count and an output schema. The surface moves **109 tools
+   and 181,675 B -> 111 tools and 185,304 B**: `ttd_origin` is 1,699 B, `ttd_console` 1,137 B,
+   and the other 793 B are the listings' new arguments. The model ceiling deliberately moves
+   **184,000 -> 189,000 B**, leaving 3,696 B (2.0%). On the wire the five rows move the payload
+   **558,002 -> 574,563 B**, 12,421 B of it output schema; the wire ceiling moves **570,000 ->
+   586,000 B**, leaving 11,437 B (2.0%). The server's instructions name both new tools in their
+   TTD sentence and come to **2,044 B** of the 2,048 a client reads.
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
    is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with
@@ -558,6 +572,10 @@ One interaction worth flagging before acting on any of it: `FOLLOWUPS.md` item 1
 `structuredContent` to `ttd_calls`, `ttd_memory` and `driver_object` — three of the highest-volume
 text-only tools. Under the rule measured above that replaces their text rather than supplementing
 it, which may well be an improvement, but it is a size decision and should be taken as one.
+
+It was taken for the first two in item 141, as one: a structured client now reads records in place
+of the `dx` text, and each listing is cut at its `limit` rather than at whatever the trace held.
+`driver_object` is still text.
 
 ## Running it
 

@@ -96,6 +96,7 @@ use crate::structured;
 use crate::surface;
 use crate::target::{Arch, Opening};
 use crate::triage::{self, Analysis, AttributedFrame, Attribution};
+use crate::ttd_analysis;
 use crate::walk;
 use crate::xrefs;
 use dbgscope::pe;
@@ -4393,6 +4394,65 @@ fn execute(
             after,
             limit as usize,
         ),
+        EngineOp::TtdCalls {
+            patterns,
+            limit,
+            patience_ms,
+        } => ttd_analysis::calls(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()).budget_ms(),
+            patterns,
+            limit as usize,
+        ),
+        EngineOp::TtdMemory {
+            start,
+            end,
+            access,
+            limit,
+            patience_ms,
+        } => ttd_analysis::memory(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()).budget_ms(),
+            start,
+            end,
+            &access,
+            limit as usize,
+        ),
+        EngineOp::TtdEvents { limit, patience_ms } => ttd_analysis::events(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()).budget_ms(),
+            limit as usize,
+        ),
+        EngineOp::TtdConsole {
+            all_handles,
+            limit,
+            patience_ms,
+        } => {
+            let clock = WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent());
+            ttd_analysis::console(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                all_handles,
+                limit as usize,
+            )
+        }
+        EngineOp::TtdOrigin {
+            at,
+            location,
+            max_steps,
+            patience_ms,
+        } => {
+            let clock = WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent());
+            ttd_analysis::origin(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                at,
+                location,
+                max_steps as usize,
+            )
+        }
         EngineOp::Registers { all } => registers(e, all),
         EngineOp::WriteRegister {
             name,
@@ -11238,6 +11298,12 @@ impl WorkClock {
         } else {
             None
         }
+    }
+
+    /// What is left of this clock as a bound for one dbgscope call, or `None` when nothing is:
+    /// see [`walk_budget_ms`] for why zero is never handed on.
+    fn budget_ms(self) -> Option<u32> {
+        walk_budget_ms(self.deadline, Instant::now())
     }
 }
 

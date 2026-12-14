@@ -1,0 +1,2465 @@
+//! Typed answers about a Time Travel Debugging replay: the call, memory and event queries, what a
+//! recorded program printed (`ttd_console`), and where a value came from (`ttd_origin`).
+//!
+//! Every fact here is read from TTD's data model through dbgscope's typed queries
+//! (`dbgscope::dbgeng::ttd`), never parsed out of `dx` text — the three query tools used to
+//! answer with a rendering and no count, which a caller could neither page nor trust to be whole.
+//!
+//! The two analyses are compositions of those queries and move the replay to do it, so both run
+//! inside dbgscope's `ttd_excursion` and report where it put the replay back.
+
+use std::collections::BTreeSet;
+
+use dbgscope::dbgeng::{
+    Bounded, DbgEngError, DebugEngine, Effect, Flow, Instruction, InstructionSet, Interruption,
+    Operand, RegisterOperand, TtdAccessKind, TtdAccessMask, TtdCall, TtdEventKind, TtdListing,
+    TtdMemoryAccess, TtdPosition,
+};
+
+use crate::proto::{Failed, OriginQuery, Output, TtdAt};
+use crate::structured::{self, ErrorCategory, WalkHalt, addr};
+
+/// The calls a recorded program's console output is read from.
+///
+/// `kernelbase` and not `kernel32`, because `kernel32!WriteFile` forwards there and both are
+/// recorded — measured: five calls each for a program that wrote five times — so asking for both
+/// would read every write twice.
+const CONSOLE_FUNCTIONS: [&str; 3] = [
+    "kernelbase!WriteFile",
+    "kernelbase!WriteConsoleA",
+    "kernelbase!WriteConsoleW",
+];
+
+/// The most of one write's buffer that is read. Past it the text is cut and says so.
+const WRITE_CAP: u64 = 4096;
+
+/// The most inputs one computed hop is traced through, so a wide instruction cannot spend a
+/// whole trace's step budget on its own operands.
+const MAX_INPUTS: usize = 4;
+
+/// How a TTD failure reaches the caller: a refusal they can act on gets its category.
+pub(crate) fn ttd_failed(error: DbgEngError) -> Failed {
+    match error {
+        DbgEngError::NotAReplay => Failed::categorised(
+            ErrorCategory::InvalidArgument,
+            "the target is not a Time Travel Debugging replay; open a trace to query one",
+        ),
+        DbgEngError::InvalidTtdQuery(message) => {
+            Failed::categorised(ErrorCategory::InvalidArgument, message)
+        }
+        // The model answers a pattern that names no function, or a register it does not know,
+        // with `E_INVALIDARG` and a sentence saying which; that is the caller's to fix.
+        DbgEngError::Context { ref source, .. } if source.code().0 as u32 == 0x8007_0057 => {
+            Failed::categorised(ErrorCategory::InvalidArgument, error.to_string())
+        }
+        other => Failed::from(other.to_string()),
+    }
+}
+
+fn halt_of(interruption: Interruption) -> WalkHalt {
+    match interruption {
+        Interruption::Deadline { .. } => WalkHalt::Deadline,
+        Interruption::OnRequest => WalkHalt::Interrupted,
+    }
+}
+
+/// `module!symbol+0x10`, when the address resolves.
+fn symbol_text(e: &DebugEngine, address: u64) -> Option<String> {
+    e.symbol_for(address)
+        .map(|(name, displacement)| match displacement {
+            0 => name,
+            d => format!("{name}+{d:#x}"),
+        })
+}
+
+fn listing_halt<T>(listing: &TtdListing<T>) -> Option<WalkHalt> {
+    listing.cut_short.map(halt_of)
+}
+
+/// What a listing says about its own completeness, as one line of text.
+fn listing_line(kept: usize, total: u64, complete: bool, halted: Option<WalkHalt>) -> String {
+    match (complete, halted) {
+        (true, _) if kept as u64 == total => format!("{total} found."),
+        (true, _) => format!("{kept} of {total} shown; raise `limit` to see more."),
+        (false, Some(halt)) => {
+            format!(
+                "At least {total} found: the query {} before it finished.",
+                halt.phrase()
+            )
+        }
+        (false, None) => format!("At least {total} found: the query did not finish."),
+    }
+}
+
+/// `ttd_calls`: every call to the functions `patterns` name, typed.
+pub(crate) fn calls(
+    e: &DebugEngine,
+    budget_ms: Option<u32>,
+    patterns: Vec<String>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let Some(budget_ms) = budget_ms else {
+        return Ok(no_time_for_calls(patterns));
+    };
+    let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let listing = e.ttd_calls(&refs, limit, budget_ms).map_err(ttd_failed)?;
+    let report = structured::TtdCallList {
+        patterns,
+        calls: listing
+            .records
+            .iter()
+            .map(|call| call_record(e, call))
+            .collect(),
+        total: listing.total,
+        complete: listing.complete,
+        halted: listing_halt(&listing),
+    };
+    Ok(Output::typed(render_calls(&report), report))
+}
+
+fn no_time_for_calls(patterns: Vec<String>) -> Output {
+    let report = structured::TtdCallList {
+        patterns,
+        calls: Vec::new(),
+        total: 0,
+        complete: false,
+        halted: Some(WalkHalt::Deadline),
+    };
+    Output::typed(render_calls(&report), report)
+}
+
+fn call_record(e: &DebugEngine, call: &TtdCall) -> structured::TtdCallRecord {
+    structured::TtdCallRecord {
+        function: call.function.clone(),
+        function_address: addr(call.function_address),
+        return_address: addr(call.return_address),
+        caller: symbol_text(e, call.return_address),
+        return_value: call.return_value.map(addr),
+        parameters: call.parameters.iter().copied().map(addr).collect(),
+        thread_id: call.thread_id,
+        unique_thread_id: call.unique_thread_id,
+        start: call.start.to_string(),
+        end: call.end.to_string(),
+    }
+}
+
+pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
+    let mut out = format!(
+        "Calls to {}: {}\n",
+        report.patterns.join(", "),
+        listing_line(
+            report.calls.len(),
+            report.total,
+            report.complete,
+            report.halted
+        )
+    );
+    for call in &report.calls {
+        let returned = call
+            .return_value
+            .as_deref()
+            .map(|value| format!(" -> {value}"))
+            .unwrap_or_default();
+        let caller = call
+            .caller
+            .as_deref()
+            .map(|caller| format!(" from {caller}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{:>12} .. {:<12} tid {:#x}  {}({}){returned}{caller}\n",
+            call.start,
+            call.end,
+            call.thread_id,
+            call.function,
+            call.parameters.join(", "),
+        ));
+    }
+    out
+}
+
+fn access_kind(kind: &TtdAccessKind) -> (structured::TtdAccessKind, Option<String>) {
+    match kind {
+        TtdAccessKind::Read => (structured::TtdAccessKind::Read, None),
+        TtdAccessKind::Write => (structured::TtdAccessKind::Write, None),
+        TtdAccessKind::Execute => (structured::TtdAccessKind::Execute, None),
+        TtdAccessKind::CodeFetch => (structured::TtdAccessKind::CodeFetch, None),
+        TtdAccessKind::Other(name) => (structured::TtdAccessKind::Other, Some(name.clone())),
+    }
+}
+
+/// `ttd_memory`: every access of the kinds `access` names to `[start, end)`, typed.
+pub(crate) fn memory(
+    e: &DebugEngine,
+    budget_ms: Option<u32>,
+    start: u64,
+    end: u64,
+    access: &str,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let mask = TtdAccessMask::parse(access).map_err(ttd_failed)?;
+    let (accesses, total, complete, halted) = match budget_ms {
+        None => (Vec::new(), 0, false, Some(WalkHalt::Deadline)),
+        Some(budget_ms) => {
+            let listing = e
+                .ttd_memory(start, end, mask, limit, budget_ms)
+                .map_err(ttd_failed)?;
+            let halted = listing_halt(&listing);
+            let accesses = listing
+                .records
+                .iter()
+                .map(|access| access_record(e, access))
+                .collect();
+            (accesses, listing.total, listing.complete, halted)
+        }
+    };
+    let report = structured::TtdMemoryList {
+        start: addr(start),
+        end: addr(end),
+        access: mask.letters(),
+        accesses,
+        total,
+        complete,
+        halted,
+    };
+    Ok(Output::typed(render_memory(&report), report))
+}
+
+fn access_record(e: &DebugEngine, access: &TtdMemoryAccess) -> structured::TtdMemoryAccessRecord {
+    let (kind, kind_name) = access_kind(&access.kind);
+    structured::TtdMemoryAccessRecord {
+        kind,
+        kind_name,
+        address: addr(access.address),
+        size: access.size,
+        value: addr(access.value),
+        instruction: addr(access.instruction),
+        symbol: symbol_text(e, access.instruction),
+        thread_id: access.thread_id,
+        unique_thread_id: access.unique_thread_id,
+        position: access.start.to_string(),
+    }
+}
+
+pub(crate) fn render_memory(report: &structured::TtdMemoryList) -> String {
+    let mut out = format!(
+        "Accesses ({}) to [{}, {}): {}\n",
+        report.access,
+        report.start,
+        report.end,
+        listing_line(
+            report.accesses.len(),
+            report.total,
+            report.complete,
+            report.halted
+        )
+    );
+    for access in &report.accesses {
+        let kind = access
+            .kind_name
+            .clone()
+            .unwrap_or_else(|| format!("{:?}", access.kind).to_lowercase());
+        out.push_str(&format!(
+            "{:>12}  {kind:<9} {} size {} value {}  by {}{}\n",
+            access.position,
+            access.address,
+            access.size,
+            access.value,
+            access.instruction,
+            access
+                .symbol
+                .as_deref()
+                .map(|symbol| format!(" {symbol}"))
+                .unwrap_or_default(),
+        ));
+    }
+    out
+}
+
+/// `ttd_events`: the recording's timeline, typed.
+pub(crate) fn events(
+    e: &DebugEngine,
+    budget_ms: Option<u32>,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let (events, total, complete, halted) = match budget_ms {
+        None => (Vec::new(), 0, false, Some(WalkHalt::Deadline)),
+        Some(budget_ms) => {
+            let listing = e.ttd_events(limit, budget_ms).map_err(ttd_failed)?;
+            let halted = listing_halt(&listing);
+            let events = listing.records.iter().map(event_record).collect();
+            (events, listing.total, listing.complete, halted)
+        }
+    };
+    let report = structured::TtdEventList {
+        events,
+        total,
+        complete,
+        halted,
+    };
+    Ok(Output::typed(render_events(&report), report))
+}
+
+fn event_record(event: &dbgscope::dbgeng::TtdEvent) -> structured::TtdEventRecord {
+    use structured::TtdEventType as Type;
+    let module = |m: &dbgscope::dbgeng::TtdModule| structured::TtdEventModule {
+        path: m.name.clone(),
+        base: addr(m.base),
+        size: m.size,
+        checksum: m.checksum,
+        timestamp: m.timestamp,
+    };
+    let thread = |t: &dbgscope::dbgeng::TtdThread| structured::TtdEventThread {
+        unique_id: t.unique_id,
+        id: t.id,
+    };
+    let mut record = structured::TtdEventRecord {
+        position: event.position.to_string(),
+        event_type: Type::Other,
+        type_name: None,
+        module: None,
+        thread: None,
+    };
+    match &event.kind {
+        TtdEventKind::ModuleLoaded(m) => {
+            record.event_type = Type::ModuleLoaded;
+            record.module = Some(module(m));
+        }
+        TtdEventKind::ModuleUnloaded(m) => {
+            record.event_type = Type::ModuleUnloaded;
+            record.module = Some(module(m));
+        }
+        TtdEventKind::ThreadCreated(t) => {
+            record.event_type = Type::ThreadCreated;
+            record.thread = Some(thread(t));
+        }
+        TtdEventKind::ThreadTerminated(t) => {
+            record.event_type = Type::ThreadTerminated;
+            record.thread = Some(thread(t));
+        }
+        TtdEventKind::Exception => record.event_type = Type::Exception,
+        TtdEventKind::Other(name) => record.type_name = Some(name.clone()),
+        // dbgscope's enum may grow; a kind this build cannot name is still an event.
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+    record
+}
+
+pub(crate) fn render_events(report: &structured::TtdEventList) -> String {
+    let mut out = format!(
+        "Trace events: {}\n",
+        listing_line(
+            report.events.len(),
+            report.total,
+            report.complete,
+            report.halted
+        )
+    );
+    for event in &report.events {
+        let kind = event
+            .type_name
+            .clone()
+            .unwrap_or_else(|| format!("{:?}", event.event_type));
+        let detail = match (&event.module, &event.thread) {
+            (Some(m), _) => format!("{} at {} size {:#x}", m.path, m.base, m.size),
+            (None, Some(t)) => format!("thread {:#x} (unique {})", t.id, t.unique_id),
+            (None, None) => String::new(),
+        };
+        out.push_str(&format!("{:>22}  {kind:<16} {detail}\n", event.position));
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// ttd_console
+
+/// Pointer width of the target's user mode, from its instruction set.
+fn pointer_bytes(set: InstructionSet) -> Option<u64> {
+    match set {
+        InstructionSet::Amd64 | InstructionSet::Arm64 => Some(8),
+        InstructionSet::X86 => Some(4),
+        _ => None,
+    }
+}
+
+/// Where the standard handles live, as `(PEB.ProcessParameters, StandardInput)` offsets.
+///
+/// Fixed by the ABI rather than read from `ntdll`'s types, so a trace whose symbols do not load
+/// still answers: `RTL_USER_PROCESS_PARAMETERS` opens with four `ULONG`s, a console handle and a
+/// `ULONG` of console flags, and the three standard handles follow it — `0x20`/`0x28`/`0x30` at
+/// 64 bits, `0x18`/`0x1c`/`0x20` at 32 (measured at 64 bits against `dt`).
+fn standard_handle_offsets(pointer: u64) -> (u64, u64) {
+    match pointer {
+        8 => (0x20, 0x20),
+        _ => (0x10, 0x18),
+    }
+}
+
+fn read_pointer(e: &DebugEngine, address: u64, pointer: u64) -> Result<u64, DbgEngError> {
+    let bytes = e.read_memory(address, pointer as usize)?;
+    let mut value = [0u8; 8];
+    value[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
+    Ok(u64::from_le_bytes(value))
+}
+
+/// The process's standard handles as its parameters hold them at the current position:
+/// `[input, output, error]`.
+fn standard_handles(e: &DebugEngine, pointer: u64) -> Result<[u64; 3], DbgEngError> {
+    let (parameters_at, first) = standard_handle_offsets(pointer);
+    let peb = e.current_process_peb()?;
+    let parameters = read_pointer(e, peb + parameters_at, pointer)?;
+    Ok([
+        read_pointer(e, parameters + first, pointer)?,
+        read_pointer(e, parameters + first + pointer, pointer)?,
+        read_pointer(e, parameters + first + 2 * pointer, pointer)?,
+    ])
+}
+
+/// Which standard stream a handle is, compared at the target's pointer width.
+fn classify_handle(handle: u64, standard: [u64; 3], pointer: u64) -> structured::ConsoleStream {
+    use structured::ConsoleStream as Stream;
+    let mask = match pointer {
+        4 => u64::from(u32::MAX),
+        _ => u64::MAX,
+    };
+    let is = |other: u64| other & mask == handle & mask && other & mask != 0;
+    match (is(standard[1]), is(standard[2]), is(standard[0])) {
+        (true, true, _) => Stream::StdoutAndStderr,
+        (true, false, _) => Stream::Stdout,
+        (false, true, _) => Stream::Stderr,
+        (false, false, true) => Stream::Stdin,
+        (false, false, false) => Stream::Other,
+    }
+}
+
+/// Calls nested inside another listed call on the same thread, dropped: a write API that
+/// delegates to another would otherwise print every byte twice.
+fn outermost(calls: Vec<TtdCall>) -> Vec<TtdCall> {
+    let mut kept: Vec<TtdCall> = Vec::with_capacity(calls.len());
+    for call in calls {
+        let inside = kept.iter().any(|outer| {
+            outer.unique_thread_id == call.unique_thread_id
+                && outer.start < call.start
+                && call.end <= outer.end
+        });
+        if !inside {
+            kept.push(call);
+        }
+    }
+    kept
+}
+
+/// The text a write carried: UTF-16 for a wide console call, otherwise bytes read as UTF-8.
+fn decode_text(bytes: &[u8], wide: bool) -> String {
+    if wide {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// `ttd_console`: what the recorded program wrote to its standard streams, read from the write
+/// calls' own buffers at the moment of each call.
+pub(crate) fn console(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
+    all_handles: bool,
+    limit: usize,
+) -> Result<Output, Failed> {
+    let pointer = pointer_bytes(e.instruction_set()).ok_or_else(|| {
+        Failed::categorised(
+            ErrorCategory::InvalidArgument,
+            "the console of a trace is read for x86, x64 and ARM64 targets only",
+        )
+    })?;
+    let source: Vec<String> = CONSOLE_FUNCTIONS.iter().map(|f| f.to_string()).collect();
+    let Some(budget_ms) = budget() else {
+        return Err(Failed::categorised(
+            ErrorCategory::Timeout,
+            "no time was left to read the trace's console",
+        ));
+    };
+    let listing = e
+        .ttd_calls(&CONSOLE_FUNCTIONS, limit, budget_ms)
+        .map_err(ttd_failed)?;
+    let mut halted = listing_halt(&listing);
+    let mut complete = listing.complete && listing.records.len() as u64 == listing.total;
+    let calls_found = listing.total;
+    let calls = outermost(listing.records);
+
+    let (read, landing) = e
+        .ttd_excursion(|e| {
+            let mut writes = Vec::new();
+            let mut other = 0u64;
+            let mut stopped = None;
+            for call in &calls {
+                if let Some(why) = halt() {
+                    stopped = Some(why);
+                    break;
+                }
+                let (Some(&handle), Some(&buffer), Some(&length)) = (
+                    call.parameters.first(),
+                    call.parameters.get(1),
+                    call.parameters.get(2),
+                ) else {
+                    continue;
+                };
+                e.ttd_seek(call.start)?;
+                let standard = standard_handles(e, pointer)?;
+                let stream = classify_handle(handle, standard, pointer);
+                if stream == structured::ConsoleStream::Other && !all_handles {
+                    other += 1;
+                    continue;
+                }
+                let wide = call.function.ends_with("WriteConsoleW");
+                // A `DWORD` in all three: the upper half of the register carrying it is left
+                // unspecified by both 64-bit calling conventions. A console call counts
+                // characters, a file write bytes.
+                let length = length & u64::from(u32::MAX);
+                let bytes = if wide {
+                    length.saturating_mul(2)
+                } else {
+                    length
+                };
+                let wanted = bytes.min(WRITE_CAP);
+                let (text, unreadable) = match e.read_memory(buffer, wanted as usize) {
+                    Ok(read) => (decode_text(&read, wide), None),
+                    Err(error) => (String::new(), Some(error.to_string())),
+                };
+                writes.push(structured::ConsoleWrite {
+                    position: call.start.to_string(),
+                    thread_id: call.thread_id,
+                    stream,
+                    handle: addr(handle),
+                    function: call.function.clone(),
+                    length,
+                    text,
+                    truncated: wanted < bytes,
+                    succeeded: call.return_value.map(|value| value as u32 != 0),
+                    unreadable,
+                });
+            }
+            Ok((writes, other, stopped))
+        })
+        .map_err(ttd_failed)?;
+    let (writes, other_handles, stopped) = read.map_err(ttd_failed)?;
+    if stopped.is_some() {
+        complete = false;
+        halted = halted.or(stopped);
+    }
+    let report = structured::ConsoleTranscript {
+        source,
+        writes,
+        calls: calls_found,
+        other_handles,
+        complete,
+        halted,
+        replay: landing.into(),
+    };
+    Ok(Output::typed(render_console(&report), report))
+}
+
+pub(crate) fn render_console(report: &structured::ConsoleTranscript) -> String {
+    use structured::ConsoleStream as Stream;
+    let mut out = format!(
+        "{} write call(s) found ({}); {} shown",
+        report.calls,
+        report.source.join(", "),
+        report.writes.len()
+    );
+    if report.other_handles > 0 {
+        out.push_str(&format!(
+            ", {} to other handles left out",
+            report.other_handles
+        ));
+    }
+    out.push_str(match (report.complete, report.halted) {
+        (true, _) => ".\n",
+        (false, Some(WalkHalt::Deadline)) => "; the read ran out of time before the end.\n",
+        (false, Some(WalkHalt::Interrupted)) => "; the read was interrupted before the end.\n",
+        (false, None) => "; more calls than `limit` were found.\n",
+    });
+    for write in &report.writes {
+        let stream = match write.stream {
+            Stream::Stdout => "stdout",
+            Stream::Stderr => "stderr",
+            Stream::StdoutAndStderr => "stdout+err",
+            Stream::Stdin => "stdin",
+            Stream::Other => "other",
+        };
+        let text = match &write.unreadable {
+            Some(why) => format!("<unreadable: {why}>"),
+            None => format!("{:?}", write.text),
+        };
+        out.push_str(&format!(
+            "{:>12}  {stream:<10} {}{}\n",
+            write.position,
+            text,
+            if write.truncated { " (cut)" } else { "" }
+        ));
+    }
+    for stream in [Stream::Stdout, Stream::Stderr] {
+        let joined: String = report
+            .writes
+            .iter()
+            .filter(|w| w.stream == stream)
+            .map(|w| w.text.as_str())
+            .collect();
+        if !joined.is_empty() {
+            out.push_str(&format!(
+                "--- {} ---\n{joined}{}",
+                if stream == Stream::Stdout {
+                    "stdout"
+                } else {
+                    "stderr"
+                },
+                if joined.ends_with('\n') { "" } else { "\n" }
+            ));
+        }
+    }
+    out.push_str(&replay_line(&report.replay));
+    out
+}
+
+fn replay_line(replay: &structured::ReplayLanding) -> String {
+    match (replay.rewound, replay.position.as_deref()) {
+        (true, Some(at)) => format!("The replay was put back at {at}.\n"),
+        (_, at) => format!(
+            "The replay could not be put back where it was{}.\n",
+            at.map(|at| format!("; it is at {at}")).unwrap_or_default()
+        ),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// ttd_origin
+
+/// One name for part of a register, and the bytes of the whole register it covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct View {
+    /// As TTD's register searches take it.
+    name: String,
+    offset: u32,
+    width: u32,
+    /// The bytes a write through this name changes: its own, and on x64 and A64 a 32-bit write's
+    /// zeroing of the upper half as well.
+    footprint: (u32, u32),
+}
+
+impl View {
+    fn new(name: impl Into<String>, offset: u32, width: u32, footprint: (u32, u32)) -> Self {
+        Self {
+            name: name.into(),
+            offset,
+            width,
+            footprint,
+        }
+    }
+}
+
+/// Every way `set` names part of the register `full` (TTD's spelling), widest first.
+fn register_views(set: InstructionSet, full: &str) -> Option<Vec<View>> {
+    let full = full.to_ascii_lowercase();
+    match set {
+        InstructionSet::Arm64 => {
+            if full == "sp" {
+                return Some(vec![
+                    View::new("sp", 0, 8, (0, 8)),
+                    View::new("wsp", 0, 4, (0, 8)),
+                ]);
+            }
+            if let Some(number) = full.strip_prefix('v') {
+                let number: u32 = number.parse().ok()?;
+                // A scalar write through any of these clears the rest of the vector.
+                return (number <= 31).then(|| {
+                    [("q", 16), ("v", 16), ("d", 8), ("s", 4), ("h", 2), ("b", 1)]
+                        .into_iter()
+                        .map(|(letter, width)| {
+                            View::new(format!("{letter}{number}"), 0, width, (0, 16))
+                        })
+                        .collect()
+                });
+            }
+            let number: u32 = full.strip_prefix('x')?.parse().ok()?;
+            (number <= 30).then(|| {
+                vec![
+                    View::new(format!("x{number}"), 0, 8, (0, 8)),
+                    View::new(format!("w{number}"), 0, 4, (0, 8)),
+                ]
+            })
+        }
+        InstructionSet::Amd64 | InstructionSet::X86 if full.starts_with("xmm") => {
+            let number: u32 = full.strip_prefix("xmm")?.parse().ok()?;
+            let count = if set == InstructionSet::Amd64 { 16 } else { 8 };
+            (number < count).then(|| vec![View::new(full.clone(), 0, 16, (0, 16))])
+        }
+        InstructionSet::Amd64 => {
+            const LEGACY: [(&str, &str, &str, &str, &str); 4] = [
+                ("rax", "eax", "ax", "al", "ah"),
+                ("rbx", "ebx", "bx", "bl", "bh"),
+                ("rcx", "ecx", "cx", "cl", "ch"),
+                ("rdx", "edx", "dx", "dl", "dh"),
+            ];
+            const INDEX: [(&str, &str, &str, &str); 4] = [
+                ("rsi", "esi", "si", "sil"),
+                ("rdi", "edi", "di", "dil"),
+                ("rbp", "ebp", "bp", "bpl"),
+                ("rsp", "esp", "sp", "spl"),
+            ];
+            if let Some((q, d, w, l, h)) = LEGACY.iter().find(|row| row.0 == full) {
+                return Some(vec![
+                    View::new(*q, 0, 8, (0, 8)),
+                    View::new(*d, 0, 4, (0, 8)),
+                    View::new(*w, 0, 2, (0, 2)),
+                    View::new(*l, 0, 1, (0, 1)),
+                    View::new(*h, 1, 1, (1, 2)),
+                ]);
+            }
+            if let Some((q, d, w, l)) = INDEX.iter().find(|row| row.0 == full) {
+                return Some(vec![
+                    View::new(*q, 0, 8, (0, 8)),
+                    View::new(*d, 0, 4, (0, 8)),
+                    View::new(*w, 0, 2, (0, 2)),
+                    View::new(*l, 0, 1, (0, 1)),
+                ]);
+            }
+            let number: u32 = full.strip_prefix('r')?.parse().ok()?;
+            (8..=15).contains(&number).then(|| {
+                vec![
+                    View::new(format!("r{number}"), 0, 8, (0, 8)),
+                    View::new(format!("r{number}d"), 0, 4, (0, 8)),
+                    View::new(format!("r{number}w"), 0, 2, (0, 2)),
+                    View::new(format!("r{number}b"), 0, 1, (0, 1)),
+                ]
+            })
+        }
+        InstructionSet::X86 => {
+            const LEGACY: [(&str, &str, &str, &str); 4] = [
+                ("eax", "ax", "al", "ah"),
+                ("ebx", "bx", "bl", "bh"),
+                ("ecx", "cx", "cl", "ch"),
+                ("edx", "dx", "dl", "dh"),
+            ];
+            if let Some((d, w, l, h)) = LEGACY.iter().find(|row| row.0 == full) {
+                return Some(vec![
+                    View::new(*d, 0, 4, (0, 4)),
+                    View::new(*w, 0, 2, (0, 2)),
+                    View::new(*l, 0, 1, (0, 1)),
+                    View::new(*h, 1, 1, (1, 2)),
+                ]);
+            }
+            let (d, w) = [("esi", "si"), ("edi", "di"), ("ebp", "bp"), ("esp", "sp")]
+                .into_iter()
+                .find(|row| row.0 == full)?;
+            Some(vec![View::new(d, 0, 4, (0, 4)), View::new(w, 0, 2, (0, 2))])
+        }
+        _ => None,
+    }
+}
+
+/// The register the decoder or a caller spelled `name` as: TTD's name for the whole of it, and
+/// the view `name` is. A64's decoder spells x29 and x30 `fp` and `lr` (`wfp`/`wlr` at 32 bits);
+/// TTD's register searches take the numbered names.
+fn resolve_register(set: InstructionSet, name: &str) -> Option<(String, View)> {
+    let name = name.to_ascii_lowercase();
+    let name = match (set, name.as_str()) {
+        (InstructionSet::Arm64, "fp") => "x29".to_string(),
+        (InstructionSet::Arm64, "wfp") => "w29".to_string(),
+        (InstructionSet::Arm64, "lr") => "x30".to_string(),
+        (InstructionSet::Arm64, "wlr") => "w30".to_string(),
+        _ => name,
+    };
+    let vector = name
+        .strip_prefix(['q', 'v', 'd', 's', 'h', 'b'])
+        .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    let full = match set {
+        InstructionSet::Arm64 if name == "wsp" => "sp".to_string(),
+        InstructionSet::Arm64 if vector.is_some() => format!("v{}", vector.unwrap_or_default()),
+        InstructionSet::Amd64 | InstructionSet::X86 if name.starts_with("xmm") => name.clone(),
+        InstructionSet::Arm64 => match name.strip_prefix('w') {
+            Some(rest) => format!("x{rest}"),
+            None => name.clone(),
+        },
+        _ => {
+            // Every x86 spelling is in exactly one row, so the row that holds it is the register.
+            let candidates = [
+                "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp", "eax", "ebx", "ecx", "edx",
+                "esi", "edi", "ebp", "esp",
+            ];
+            let mut full = None;
+            for candidate in candidates
+                .iter()
+                .map(|c| c.to_string())
+                .chain((8..=15).map(|n| format!("r{n}")))
+            {
+                if register_views(set, &candidate)
+                    .is_some_and(|views| views.iter().any(|v| v.name == name))
+                {
+                    full = Some(candidate);
+                    break;
+                }
+            }
+            full?
+        }
+    };
+    let view = register_views(set, &full)?
+        .into_iter()
+        .find(|v| v.name == name)?;
+    Some((full, view))
+}
+
+fn is_zero_register(set: InstructionSet, name: &str) -> bool {
+    set == InstructionSet::Arm64 && matches!(name, "xzr" | "wzr")
+}
+
+/// A location being traced: bytes of memory, or bytes of a register.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Loc {
+    Memory {
+        address: u64,
+        size: u64,
+    },
+    Register {
+        full: String,
+        offset: u32,
+        size: u32,
+    },
+}
+
+impl Loc {
+    fn structured(&self, set: InstructionSet) -> structured::OriginLocation {
+        match self {
+            Loc::Memory { address, size } => structured::OriginLocation::Memory {
+                address: addr(*address),
+                size: *size,
+            },
+            Loc::Register { full, offset, size } => structured::OriginLocation::Register {
+                name: register_label(set, full, *offset, *size),
+            },
+        }
+    }
+}
+
+/// A register's bytes as a name: the view that is exactly those bytes, else `x8[1..2]`.
+fn register_label(set: InstructionSet, full: &str, offset: u32, size: u32) -> String {
+    register_views(set, full)
+        .and_then(|views| {
+            views
+                .into_iter()
+                .find(|v| v.offset == offset && v.width == size)
+        })
+        .map(|v| v.name)
+        .unwrap_or_else(|| format!("{full}[{offset}..{}]", offset + size))
+}
+
+/// What was learned about one location: how it got its value, and the inputs to trace next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Hop {
+    how: structured::OriginHow,
+    inputs: Vec<Loc>,
+    /// Memory the same location still owes: bytes the write found did not cover, which an older
+    /// write supplied. Traced back from the same writer.
+    rest: Vec<Loc>,
+    note: Option<String>,
+}
+
+impl Hop {
+    fn leaf(how: structured::OriginHow, note: Option<String>) -> Self {
+        Self {
+            how,
+            inputs: Vec::new(),
+            rest: Vec::new(),
+            note,
+        }
+    }
+}
+
+/// The memory reads an instruction made, from TTD's record of it rather than its operands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Read {
+    address: u64,
+    size: u64,
+}
+
+fn operand_register(operand: &Operand) -> Option<&RegisterOperand> {
+    match operand {
+        Operand::Register(register) => Some(register),
+        _ => None,
+    }
+}
+
+fn has_memory_operand(ins: &Instruction) -> bool {
+    ins.operands
+        .iter()
+        .any(|operand| matches!(operand, Operand::Memory(_)))
+}
+
+fn immediate(ins: &Instruction) -> Option<u64> {
+    ins.operands.iter().find_map(|operand| match operand {
+        Operand::Immediate(value) => Some(*value),
+        _ => None,
+    })
+}
+
+fn is_system_call(ins: &Instruction) -> bool {
+    matches!(
+        ins.mnemonic.as_str(),
+        "svc" | "syscall" | "sysenter" | "int" | "hvc" | "smc"
+    )
+}
+
+fn undecoded(ins: &Instruction) -> bool {
+    matches!(ins.operands.as_slice(), [Operand::Undecoded(_)])
+}
+
+/// The canonical register a decoded operand belongs to, in TTD's naming, with its view.
+fn decoded_register(set: InstructionSet, register: &RegisterOperand) -> Option<(String, View)> {
+    resolve_register(set, &register.name)
+}
+
+/// How a register got the bytes `[offset, offset + size)` from the instruction that wrote it,
+/// through the view `written`.
+///
+/// `reads` is what TTD recorded the instruction reading — the source of a load, whatever its
+/// addressing — so no effective address is computed here.
+fn register_hop(
+    set: InstructionSet,
+    ins: &Instruction,
+    full: &str,
+    offset: u32,
+    size: u32,
+    written: &View,
+    reads: &[Read],
+) -> Hop {
+    use structured::OriginHow as How;
+    if undecoded(ins) {
+        return Hop::leaf(
+            How::Unresolved,
+            Some("the writing instruction was not decoded".into()),
+        );
+    }
+    if matches!(ins.flow, Flow::Call(_)) {
+        return Hop::leaf(How::ReturnAddress, None);
+    }
+    if is_system_call(ins) {
+        return Hop::leaf(How::SystemCall, None);
+    }
+    // Bytes the write reached only by zero-extending: the instruction wrote zeros there.
+    if offset >= written.offset + written.width {
+        return Hop::leaf(
+            How::Constant,
+            Some(format!("zeroed by a write to `{}`", written.name)),
+        );
+    }
+    let relative = offset.saturating_sub(written.offset);
+    let size = size.min(written.offset + written.width - offset);
+
+    let registers: Vec<(usize, &RegisterOperand)> = ins
+        .operands
+        .iter()
+        .enumerate()
+        .filter_map(|(at, operand)| operand_register(operand).map(|r| (at, r)))
+        .collect();
+    let destination = registers
+        .iter()
+        .position(|(_, r)| decoded_register(set, r).is_some_and(|(register, _)| register == full));
+    let Some(destination) = destination else {
+        return Hop::leaf(
+            How::Unresolved,
+            Some(format!(
+                "`{}` is written without being named as an operand",
+                written.name
+            )),
+        );
+    };
+    // x86's two-operand forms read their destination; A64's three-operand forms do not.
+    let two_operand = set != InstructionSet::Arm64;
+    let sources: Vec<&RegisterOperand> = registers
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != destination || (two_operand && !is_move(ins.effect)))
+        .map(|(_, (_, r))| *r)
+        .collect();
+
+    match ins.effect {
+        Effect::Move | Effect::MoveSigned | Effect::Pop => {
+            if has_memory_operand(ins) || ins.effect == Effect::Pop {
+                // A load: which slot of the access this destination took (an A64 `ldp` fills
+                // two), and which bytes of it.
+                let destinations = registers
+                    .iter()
+                    .take_while(|(at, _)| {
+                        !ins.operands[..*at]
+                            .iter()
+                            .any(|operand| matches!(operand, Operand::Memory(_)))
+                    })
+                    .count()
+                    .max(1);
+                let slot = destination.min(destinations - 1) as u64;
+                let Some(first) = reads.iter().map(|read| read.address).min() else {
+                    return Hop::leaf(
+                        How::Unresolved,
+                        Some("no memory read was recorded at the load".into()),
+                    );
+                };
+                let end = reads
+                    .iter()
+                    .map(|read| read.address + read.size)
+                    .max()
+                    .unwrap_or(first);
+                let address = first + slot * u64::from(written.width) + u64::from(relative);
+                if address >= end {
+                    return match ins.effect {
+                        Effect::MoveSigned => Hop::leaf(
+                            How::Computed,
+                            Some("sign-extended from a narrower load".into()),
+                        ),
+                        _ => Hop::leaf(
+                            How::Constant,
+                            Some("zero-extended from a narrower load".into()),
+                        ),
+                    };
+                }
+                return Hop {
+                    how: How::Loaded,
+                    inputs: vec![Loc::Memory {
+                        address,
+                        size: u64::from(size).min(end - address),
+                    }],
+                    rest: Vec::new(),
+                    note: None,
+                };
+            }
+            if let Some(source) = sources.first() {
+                if is_zero_register(set, &source.name) {
+                    return Hop::leaf(How::Constant, Some("the zero register".into()));
+                }
+                let Some((full, view)) = decoded_register(set, source) else {
+                    return Hop::leaf(
+                        How::Unresolved,
+                        Some(format!("`{}` is not a register this traces", source.name)),
+                    );
+                };
+                if relative >= view.width {
+                    return Hop::leaf(
+                        How::Constant,
+                        Some("zero-extended from a narrower register".into()),
+                    );
+                }
+                return Hop {
+                    how: How::Copied,
+                    inputs: vec![Loc::Register {
+                        full,
+                        offset: view.offset + relative,
+                        size: size.min(view.width - relative),
+                    }],
+                    rest: Vec::new(),
+                    note: None,
+                };
+            }
+            if immediate(ins).is_some() {
+                return Hop::leaf(How::Constant, None);
+            }
+            Hop::leaf(
+                How::Unresolved,
+                Some("a move with no source this can follow".into()),
+            )
+        }
+        _ => {
+            // The zeroing idioms: `xor eax,eax`, `sub eax,eax`.
+            if matches!(ins.effect, Effect::BitXor | Effect::Subtract)
+                && registers.len() == 2
+                && !has_memory_operand(ins)
+                && immediate(ins).is_none()
+                && registers[0].1.name == registers[1].1.name
+            {
+                return Hop::leaf(How::Constant, Some("a register cleared by itself".into()));
+            }
+            if ins.effect == Effect::LoadAddress {
+                let bases: Vec<Loc> = ins
+                    .operands
+                    .iter()
+                    .filter_map(|operand| match operand {
+                        Operand::Memory(memory) => Some(memory),
+                        _ => None,
+                    })
+                    .flat_map(|memory| [memory.base.as_ref(), memory.index.as_ref()])
+                    .flatten()
+                    .filter_map(|register| decoded_register(set, register))
+                    .map(|(full, view)| Loc::Register {
+                        full,
+                        offset: 0,
+                        size: view.width,
+                    })
+                    .collect();
+                return match bases.is_empty() {
+                    true => Hop::leaf(How::Constant, Some("an address the code encodes".into())),
+                    false => Hop {
+                        how: How::Computed,
+                        inputs: bases,
+                        rest: Vec::new(),
+                        note: Some("an address computed from registers".into()),
+                    },
+                };
+            }
+            // Bitwise operations keep bytes in place; anything else may mix them, so its inputs
+            // are traced whole.
+            let in_place = matches!(ins.effect, Effect::BitXor | Effect::BitAnd | Effect::BitOr);
+            let mut inputs = Vec::new();
+            let mut unfollowed = Vec::new();
+            for source in sources {
+                if is_zero_register(set, &source.name) {
+                    continue;
+                }
+                let Some((full, view)) = decoded_register(set, source) else {
+                    unfollowed.push(source.name.clone());
+                    continue;
+                };
+                let input = if in_place && relative < view.width {
+                    Loc::Register {
+                        full,
+                        offset: view.offset + relative,
+                        size: size.min(view.width - relative),
+                    }
+                } else {
+                    Loc::Register {
+                        full,
+                        offset: view.offset,
+                        size: view.width,
+                    }
+                };
+                if !inputs.contains(&input) {
+                    inputs.push(input);
+                }
+            }
+            if has_memory_operand(ins) {
+                inputs.extend(reads.iter().map(|read| Loc::Memory {
+                    address: read.address,
+                    size: read.size,
+                }));
+            }
+            inputs.truncate(MAX_INPUTS);
+            Hop {
+                how: How::Computed,
+                inputs,
+                rest: Vec::new(),
+                note: not_followed(&unfollowed),
+            }
+        }
+    }
+}
+
+/// The note for inputs a computation read that are not registers this can trace, so a branch
+/// that stops short says so rather than looking complete.
+fn not_followed(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        names => Some(format!(
+            "also read {}, which this does not trace",
+            names
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+fn is_move(effect: Effect) -> bool {
+    matches!(effect, Effect::Move | Effect::MoveSigned | Effect::Pop)
+}
+
+/// How the bytes `[address, address + size)` got their value from the store at `write` that
+/// overlaps them.
+fn memory_hop(
+    set: InstructionSet,
+    ins: &Instruction,
+    address: u64,
+    size: u64,
+    write: Read,
+    reads: &[Read],
+) -> Hop {
+    let start = address.max(write.address);
+    let end = (address + size).min(write.address + write.size);
+    let mut rest = Vec::new();
+    if address < start {
+        rest.push(Loc::Memory {
+            address,
+            size: start - address,
+        });
+    }
+    if end < address + size {
+        rest.push(Loc::Memory {
+            address: end,
+            size: address + size - end,
+        });
+    }
+    let into = start - write.address;
+    let covered = end - start;
+    let mut hop = memory_store(set, ins, start, covered, into, reads);
+    hop.rest = rest;
+    hop
+}
+
+fn memory_store(
+    set: InstructionSet,
+    ins: &Instruction,
+    start: u64,
+    covered: u64,
+    into: u64,
+    reads: &[Read],
+) -> Hop {
+    use structured::OriginHow as How;
+    if undecoded(ins) {
+        return Hop::leaf(
+            How::Unresolved,
+            Some("the writing instruction was not decoded".into()),
+        );
+    }
+    if matches!(ins.flow, Flow::Call(_)) {
+        return Hop::leaf(How::ReturnAddress, None);
+    }
+    // The registers that are data rather than address: explicit operands outside the memory
+    // operand, in the order written — which for A64's `stp` is the order they are stored in.
+    let data: Vec<&RegisterOperand> = ins.operands.iter().filter_map(operand_register).collect();
+    let addressing: BTreeSet<String> = ins
+        .operands
+        .iter()
+        .filter_map(|operand| match operand {
+            Operand::Memory(memory) => Some(memory),
+            _ => None,
+        })
+        .flat_map(|memory| [memory.base.as_ref(), memory.index.as_ref()])
+        .flatten()
+        .map(|register| register.name.clone())
+        .collect();
+    let data: Vec<&RegisterOperand> = data
+        .into_iter()
+        .filter(|register| !addressing.contains(&register.name))
+        .collect();
+
+    let arithmetic = !matches!(
+        ins.effect,
+        Effect::Move | Effect::MoveSigned | Effect::Push | Effect::Other
+    );
+    if arithmetic {
+        // A read-modify-write of memory: the old bytes and the register operands both feed it.
+        let mut inputs = vec![Loc::Memory {
+            address: start,
+            size: covered,
+        }];
+        let mut unfollowed = Vec::new();
+        for register in data {
+            match decoded_register(set, register) {
+                Some((full, view)) => inputs.push(Loc::Register {
+                    full,
+                    offset: view.offset,
+                    size: view.width,
+                }),
+                None => unfollowed.push(register.name.clone()),
+            }
+        }
+        inputs.truncate(MAX_INPUTS);
+        return Hop {
+            how: How::Computed,
+            inputs,
+            rest: Vec::new(),
+            note: not_followed(&unfollowed),
+        };
+    }
+    if let Some(first) = data.first() {
+        let width = u64::from(first.width.max(1));
+        let slot = (into / width) as usize;
+        let Some(register) = data.get(slot) else {
+            return Hop::leaf(
+                How::Unresolved,
+                Some("the store's data register could not be matched to these bytes".into()),
+            );
+        };
+        if is_zero_register(set, &register.name) {
+            return Hop::leaf(How::Constant, Some("the zero register".into()));
+        }
+        let Some((full, view)) = decoded_register(set, register) else {
+            return Hop::leaf(
+                How::Unresolved,
+                Some(format!("`{}` is not a register this traces", register.name)),
+            );
+        };
+        let within = (into % width) as u32;
+        return Hop {
+            how: How::Stored,
+            inputs: vec![Loc::Register {
+                full,
+                offset: view.offset + within,
+                size: (covered as u32)
+                    .min(view.width.saturating_sub(within))
+                    .max(1),
+            }],
+            rest: Vec::new(),
+            note: None,
+        };
+    }
+    if immediate(ins).is_some() {
+        return Hop::leaf(How::Constant, None);
+    }
+    if let Some(source) = reads.iter().map(|read| read.address).min() {
+        // Memory to memory, as `movs` and `push [mem]` do.
+        return Hop {
+            how: How::Copied,
+            inputs: vec![Loc::Memory {
+                address: source + into,
+                size: covered,
+            }],
+            rest: Vec::new(),
+            note: None,
+        };
+    }
+    Hop::leaf(
+        How::Unresolved,
+        Some("a store with no source this can follow".into()),
+    )
+}
+
+/// A location still to trace, and where to trace it back from.
+struct Pending {
+    loc: Loc,
+    before: TtdPosition,
+    parent: Option<usize>,
+}
+
+/// The writer of one location, found and placed.
+struct Writer {
+    position: TtdPosition,
+    instruction: Instruction,
+    value: Option<u64>,
+}
+
+/// Why a hop could not be traced: the clock or a request, which stops the whole trace, or an
+/// engine failure, which ends only this branch.
+enum Stop {
+    Halted(WalkHalt),
+    Failed(String),
+}
+
+impl From<DbgEngError> for Stop {
+    fn from(error: DbgEngError) -> Self {
+        Stop::Failed(error.to_string())
+    }
+}
+
+/// A bounded search's answer. A value that arrived is used even beside `cut_short` — dbgscope
+/// keeps one only when the call finished — and the clock's own check stops the trace after it.
+fn bounded<T>(result: Result<Bounded<T>, DbgEngError>) -> Result<T, Stop> {
+    let bounded = result?;
+    match (bounded.value, bounded.cut_short) {
+        (Some(value), _) => Ok(value),
+        (None, Some(why)) => Err(Stop::Halted(halt_of(why))),
+        (None, None) => Err(Stop::Failed("the search returned no answer".into())),
+    }
+}
+
+/// Moves the replay to `position` and onto the thread executing there, and confirms the
+/// instruction pointer is the instruction TTD recorded at it.
+///
+/// The confirmation is what makes every hop trustworthy: a position is a point on one thread's
+/// timeline, and a replay placed there on another thread would decode that thread's instruction
+/// and search that thread's registers.
+fn place(e: &DebugEngine, position: TtdPosition) -> Result<Option<u64>, Stop> {
+    e.ttd_seek(position)?;
+    let executed = e.ttd_accesses_at(
+        position,
+        TtdAccessMask {
+            execute: true,
+            code_fetch: true,
+            ..TtdAccessMask::default()
+        },
+    )?;
+    let Some(execute) = executed.first() else {
+        // No instruction ran at this position — the start of a sequence, say — so there is
+        // nothing to check the thread against.
+        return Ok(None);
+    };
+    if e.current_thread_system_id()? != execute.thread_id {
+        let engine_id = e
+            .session_threads()?
+            .into_iter()
+            .find(|(_, system)| *system == execute.thread_id)
+            .map(|(engine, _)| engine)
+            .ok_or_else(|| {
+                Stop::Failed(format!(
+                    "thread {:#x} ran the instruction at {position} and is not in the session",
+                    execute.thread_id
+                ))
+            })?;
+        e.set_current_thread_engine_id(engine_id)?;
+    }
+    let pc = e.instruction_pointer()?;
+    if pc != execute.instruction {
+        return Err(Stop::Failed(format!(
+            "the replay could not be placed on the instruction TTD recorded at {position}"
+        )));
+    }
+    Ok(Some(pc))
+}
+
+fn reads_at(e: &DebugEngine, position: TtdPosition) -> Result<Vec<Read>, Stop> {
+    Ok(e.ttd_accesses_at(
+        position,
+        TtdAccessMask {
+            read: true,
+            ..TtdAccessMask::default()
+        },
+    )?
+    .into_iter()
+    .filter(|access| access.kind == TtdAccessKind::Read)
+    .map(|access| Read {
+        address: access.address,
+        size: access.size,
+    })
+    .collect())
+}
+
+fn instruction_at(e: &DebugEngine, pc: u64) -> Result<Instruction, Stop> {
+    e.disassemble(pc, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| Stop::Failed(format!("no instruction could be read at {}", addr(pc))))
+}
+
+/// The bytes `[from, from + size)` of a little-endian `value` that is `width` bytes wide.
+fn slice_value(value: u64, from: u64, size: u64, width: u64) -> Option<u64> {
+    if from + size > width.min(8) || size == 0 {
+        return None;
+    }
+    let shifted = value >> (from * 8);
+    Some(match size {
+        8 => shifted,
+        _ => shifted & ((1u64 << (size * 8)) - 1),
+    })
+}
+
+/// How many instructions back [`scan_for_writer`] looks. A copy routine loads a vector register a
+/// few instructions before it stores it — two, measured in the ARM64 runtime's `memcpy` — so this
+/// is generous for that and short enough to stay one query.
+const SCAN_WINDOW: u64 = 64;
+
+enum Scan {
+    Found(TtdPosition, View),
+    /// How many instructions were looked at.
+    NotFound(usize),
+}
+
+/// The latest instruction, among those the thread at `before` ran in the [`SCAN_WINDOW`] steps
+/// before it within the same sequence, that wrote any byte of `[offset, offset + size)` of `full`.
+///
+/// For a register TTD's own search refuses. TTD records every instruction it replays as an
+/// execute access with its thread and address, so the window is one query, and each instruction
+/// in it is decoded where it ran to read what it wrote. The sequence bounds it because steps
+/// restart at each sequence, so a window cannot be stated across one by subtraction.
+fn scan_for_writer(
+    e: &DebugEngine,
+    set: InstructionSet,
+    full: &str,
+    offset: u32,
+    size: u32,
+    before: TtdPosition,
+) -> Result<Scan, Stop> {
+    let execute = TtdAccessMask {
+        execute: true,
+        ..TtdAccessMask::default()
+    };
+    let from = TtdPosition {
+        sequence: before.sequence,
+        steps: before.steps.saturating_sub(SCAN_WINDOW),
+    };
+    if from == before {
+        return Ok(Scan::NotFound(0));
+    }
+    let Some(thread) = e
+        .ttd_accesses_at(before, execute)?
+        .first()
+        .map(|access| access.unique_thread_id)
+    else {
+        return Ok(Scan::NotFound(0));
+    };
+    let ran: Vec<TtdMemoryAccess> = e
+        .ttd_accesses_in(0..u64::MAX, from, before, execute)?
+        .into_iter()
+        .filter(|access| access.kind == TtdAccessKind::Execute && access.unique_thread_id == thread)
+        .collect();
+    for access in ran.iter().rev() {
+        let instruction = instruction_at(e, access.instruction)?;
+        if let Some(view) = written_view(set, &instruction, full, offset, size) {
+            return Ok(Scan::Found(access.start, view));
+        }
+    }
+    Ok(Scan::NotFound(ran.len()))
+}
+
+/// The writer of a register at the one step TTD's register search does not see.
+///
+/// Measured 2026-12-14: from `37:E3B`, `PrevRegisterWrite("w8")` skipped the `ldrb w8,[x8]` at
+/// `37:E3A` and answered an older write, and found it from `37:E3C` — the search ignores the
+/// instruction one step before the position it is asked from. A load immediately followed by the
+/// store of what it loaded puts the writer exactly there, so the instruction at that step is
+/// decoded here and asked first. At a sequence's first step the previous instruction is in an
+/// earlier sequence at a step this cannot name, and is not checked.
+fn adjacent_register_write(
+    e: &DebugEngine,
+    set: InstructionSet,
+    full: &str,
+    offset: u32,
+    size: u32,
+    before: TtdPosition,
+) -> Result<Option<(TtdPosition, View)>, Stop> {
+    let Some(steps) = before.steps.checked_sub(1) else {
+        return Ok(None);
+    };
+    let previous = TtdPosition {
+        sequence: before.sequence,
+        steps,
+    };
+    let execute = TtdAccessMask {
+        execute: true,
+        ..TtdAccessMask::default()
+    };
+    let thread = |position| -> Result<Option<TtdMemoryAccess>, Stop> {
+        Ok(e.ttd_accesses_at(position, execute)?
+            .into_iter()
+            .find(|access| access.kind == TtdAccessKind::Execute))
+    };
+    let (Some(here), Some(ran)) = (thread(before)?, thread(previous)?) else {
+        return Ok(None);
+    };
+    if here.unique_thread_id != ran.unique_thread_id {
+        return Ok(None);
+    }
+    let instruction = instruction_at(e, ran.instruction)?;
+    Ok(written_view(set, &instruction, full, offset, size).map(|view| (previous, view)))
+}
+
+/// The view of `full` through which `ins` wrote any byte of `[offset, offset + size)`, from the
+/// registers the decoder says it writes.
+fn written_view(
+    set: InstructionSet,
+    ins: &Instruction,
+    full: &str,
+    offset: u32,
+    size: u32,
+) -> Option<View> {
+    ins.writes
+        .iter()
+        .filter_map(|register| decoded_register(set, register))
+        .find(|(register, view)| {
+            register == full && view.footprint.0 < offset + size && offset < view.footprint.1
+        })
+        .map(|(_, view)| view)
+}
+
+/// One traced location: its writer and how it wrote, or why there is none.
+fn trace_one(
+    e: &DebugEngine,
+    set: InstructionSet,
+    budget: &dyn Fn() -> Option<u32>,
+    pending: &Pending,
+) -> Result<(Option<Writer>, Hop), Stop> {
+    use structured::OriginHow as How;
+    let budget_ms = || budget().ok_or(Stop::Halted(WalkHalt::Deadline));
+    place(e, pending.before)?;
+    match &pending.loc {
+        Loc::Memory { address, size } => {
+            let found = bounded(e.ttd_previous_access(
+                TtdAccessMask::WRITES,
+                *address,
+                *size,
+                budget_ms()?,
+            ))?;
+            let Some(found) = found else {
+                return Ok((None, Hop::leaf(How::NoEarlierWrite, None)));
+            };
+            let pc = place(e, found.position)?.ok_or_else(|| {
+                Stop::Failed(format!("no instruction was recorded at {}", found.position))
+            })?;
+            let instruction = instruction_at(e, pc)?;
+            let writes: Vec<TtdMemoryAccess> = e
+                .ttd_accesses_at(found.position, TtdAccessMask::WRITES)?
+                .into_iter()
+                .filter(|access| access.kind == TtdAccessKind::Write)
+                .collect();
+            let write = writes
+                .iter()
+                .find(|w| w.address < address + size && *address < w.address + w.size)
+                .map(|w| {
+                    (
+                        Read {
+                            address: w.address,
+                            size: w.size,
+                        },
+                        w.value,
+                    )
+                })
+                .unwrap_or((
+                    Read {
+                        address: found.address,
+                        size: found.size,
+                    },
+                    0,
+                ));
+            let reads = reads_at(e, found.position)?;
+            let hop = memory_hop(set, &instruction, *address, *size, write.0, &reads);
+            let start = (*address).max(write.0.address);
+            let end = (address + size).min(write.0.address + write.0.size);
+            let value = writes
+                .iter()
+                .any(|w| w.address == write.0.address)
+                .then(|| slice_value(write.1, start - write.0.address, end - start, write.0.size))
+                .flatten();
+            Ok((
+                Some(Writer {
+                    position: found.position,
+                    instruction,
+                    value,
+                }),
+                hop,
+            ))
+        }
+        Loc::Register { full, offset, size } => {
+            let views = register_views(set, full)
+                .ok_or_else(|| Stop::Failed(format!("`{full}` is not a register this traces")))?;
+            if let Some((position, view)) =
+                adjacent_register_write(e, set, full, *offset, *size, pending.before)?
+            {
+                return placed_register_writer(e, set, full, *offset, *size, position, view, None);
+            }
+            let mut latest: Option<(dbgscope::dbgeng::TtdRegisterWrite, View)> = None;
+            let mut searched = 0;
+            for view in views
+                .into_iter()
+                .filter(|v| v.footprint.0 < offset + size && *offset < v.footprint.1)
+            {
+                match e.ttd_previous_register_write(&view.name, budget_ms()?) {
+                    Ok(found) => {
+                        searched += 1;
+                        if let Some(found) = bounded(Ok(found))?
+                            && latest
+                                .as_ref()
+                                .is_none_or(|(best, _)| found.position > best.position)
+                        {
+                            latest = Some((found, view));
+                        }
+                    }
+                    // A spelling this TTD does not search: the others still answer.
+                    Err(DbgEngError::Context { ref source, .. })
+                        if source.code().0 as u32 == 0x8007_0057 => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            let (position, view, after) = if searched > 0 {
+                let Some((write, view)) = latest else {
+                    return Ok((None, Hop::leaf(How::NoEarlierWrite, None)));
+                };
+                (write.position, view, Some(write.after))
+            } else {
+                // TTD refused every name of this register — measured for A64's vector registers —
+                // so look for its writer among the instructions this thread ran just before.
+                match scan_for_writer(e, set, full, *offset, *size, pending.before)? {
+                    Scan::Found(position, view) => (position, view, None),
+                    Scan::NotFound(looked) => {
+                        return Ok((
+                            None,
+                            Hop::leaf(
+                                How::Unresolved,
+                                Some(format!(
+                                    "TTD does not search `{}`, and none of the {looked} \
+                                     instructions this thread ran before {} in its sequence \
+                                     wrote it",
+                                    register_label(set, full, *offset, *size),
+                                    pending.before
+                                )),
+                            ),
+                        ));
+                    }
+                }
+            };
+            placed_register_writer(e, set, full, *offset, *size, position, view, after)
+        }
+    }
+}
+
+/// The register writer found at `position`, placed and decoded, with how it wrote the bytes.
+/// `after` is the register's value after the write where TTD's search reported one.
+#[allow(clippy::too_many_arguments)]
+fn placed_register_writer(
+    e: &DebugEngine,
+    set: InstructionSet,
+    full: &str,
+    offset: u32,
+    size: u32,
+    position: TtdPosition,
+    view: View,
+    after: Option<u64>,
+) -> Result<(Option<Writer>, Hop), Stop> {
+    let pc = place(e, position)?
+        .ok_or_else(|| Stop::Failed(format!("no instruction was recorded at {position}")))?;
+    let instruction = instruction_at(e, pc)?;
+    let reads = reads_at(e, position)?;
+    let hop = register_hop(set, &instruction, full, offset, size, &view, &reads);
+    let value = after.and_then(|after| {
+        offset
+            .checked_sub(view.offset)
+            .and_then(|from| slice_value(after, u64::from(from), u64::from(size), 8))
+            .or((offset == 0 && size >= view.width).then_some(after))
+    });
+    Ok((
+        Some(Writer {
+            position,
+            instruction,
+            value,
+        }),
+        hop,
+    ))
+}
+
+/// `ttd_origin`: where the value of a location came from, traced back writer by writer.
+pub(crate) fn origin(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
+    at: Option<TtdAt>,
+    query: OriginQuery,
+    max_steps: usize,
+) -> Result<Output, Failed> {
+    let set = e.instruction_set();
+    let root = match query {
+        OriginQuery::Memory { address, size } => Loc::Memory {
+            address,
+            size: u64::from(size),
+        },
+        OriginQuery::Register { name } => {
+            let (full, view) = resolve_register(set, name.trim()).ok_or_else(|| {
+                Failed::categorised(
+                    ErrorCategory::InvalidArgument,
+                    format!(
+                        "`{name}` is not a register this can trace on this target: give a \
+                         general-purpose register, or on ARM64 a vector register"
+                    ),
+                )
+            })?;
+            Loc::Register {
+                full,
+                offset: view.offset,
+                size: view.width,
+            }
+        }
+    };
+    let (traced, landing) = e
+        .ttd_excursion(|e| -> Result<_, DbgEngError> {
+            let start = match at {
+                Some(at) => {
+                    let position = TtdPosition {
+                        sequence: at.sequence,
+                        steps: at.steps,
+                    };
+                    e.ttd_seek(position)?;
+                    position
+                }
+                None => e.ttd_position()?.ok_or(DbgEngError::NotAReplay)?,
+            };
+            let mut steps: Vec<structured::OriginStep> = Vec::new();
+            let mut stack = vec![Pending {
+                loc: root.clone(),
+                before: start,
+                parent: None,
+            }];
+            let mut halted = None;
+            while let Some(pending) = stack.pop() {
+                if steps.len() >= max_steps {
+                    stack.push(pending);
+                    break;
+                }
+                if let Some(why) = halt() {
+                    halted = Some(why);
+                    stack.push(pending);
+                    break;
+                }
+                let index = steps.len();
+                let mut step = structured::OriginStep {
+                    parent: pending.parent,
+                    location: pending.loc.structured(set),
+                    before: pending.before.to_string(),
+                    how: structured::OriginHow::Unresolved,
+                    position: None,
+                    instruction_address: None,
+                    instruction: None,
+                    symbol: None,
+                    value: None,
+                    note: None,
+                };
+                match trace_one(e, set, budget, &pending) {
+                    Err(Stop::Halted(why)) => {
+                        halted = Some(why);
+                        stack.push(pending);
+                        break;
+                    }
+                    Err(Stop::Failed(why)) => step.note = Some(why),
+                    Ok((writer, hop)) => {
+                        step.how = hop.how;
+                        step.note = hop.note;
+                        match &writer {
+                            Some(writer) => {
+                                step.position = Some(writer.position.to_string());
+                                step.instruction_address = Some(addr(writer.instruction.address));
+                                step.instruction = Some(writer.instruction.text.clone());
+                                step.symbol = symbol_text(e, writer.instruction.address);
+                                step.value = writer.value.map(addr);
+                            }
+                            None => {
+                                if let Loc::Memory { address, .. } = &pending.loc {
+                                    step.symbol = symbol_text(e, *address);
+                                }
+                            }
+                        }
+                        let from = writer.map(|w| w.position).unwrap_or(pending.before);
+                        // Pushed in reverse so the first input is followed first, which keeps
+                        // one value's chain contiguous in the steps.
+                        for loc in hop.rest.into_iter().rev() {
+                            stack.push(Pending {
+                                loc,
+                                before: from,
+                                parent: pending.parent,
+                            });
+                        }
+                        for loc in hop.inputs.into_iter().rev() {
+                            stack.push(Pending {
+                                loc,
+                                before: from,
+                                parent: Some(index),
+                            });
+                        }
+                    }
+                }
+                steps.push(step);
+            }
+            Ok((start, steps, halted, stack.len() as u64))
+        })
+        .map_err(ttd_failed)?;
+    let (start, steps, halted, unexplored) = traced.map_err(ttd_failed)?;
+    let report = structured::OriginTrace {
+        at: start.to_string(),
+        steps,
+        complete: unexplored == 0,
+        halted,
+        unexplored,
+        replay: landing.into(),
+    };
+    Ok(Output::typed(render_origin(&report), report))
+}
+
+pub(crate) fn render_origin(report: &structured::OriginTrace) -> String {
+    use structured::OriginHow as How;
+    let mut out = format!(
+        "Origin traced back from {}: {} step(s){}.\n",
+        report.at,
+        report.steps.len(),
+        match (report.complete, report.halted) {
+            (true, _) => ", every branch reached its end".to_string(),
+            (false, Some(halt)) => format!(
+                "; the trace {} with {} input(s) still to follow",
+                halt.phrase(),
+                report.unexplored
+            ),
+            (false, None) => format!(
+                "; the step limit was reached with {} input(s) still to follow",
+                report.unexplored
+            ),
+        }
+    );
+    let depth = |mut index: usize| {
+        let mut depth = 0;
+        while let Some(parent) = report.steps[index].parent {
+            depth += 1;
+            index = parent;
+        }
+        depth
+    };
+    for (index, step) in report.steps.iter().enumerate() {
+        let location = match &step.location {
+            structured::OriginLocation::Memory { address, size } => {
+                format!("{size} byte(s) at {address}")
+            }
+            structured::OriginLocation::Register { name } => name.clone(),
+        };
+        let how = match step.how {
+            How::Stored => "stored",
+            How::Loaded => "loaded",
+            How::Copied => "copied",
+            How::Computed => "computed",
+            How::Constant => "a constant",
+            How::ReturnAddress => "a return address",
+            How::SystemCall => "written by a system call",
+            How::NoEarlierWrite => "not written since the recording began",
+            How::Unresolved => "not followed",
+        };
+        let mut line = format!("{}[{index}] {location} <- {how}", "  ".repeat(depth(index)));
+        if let (Some(position), Some(instruction)) = (&step.position, &step.instruction) {
+            line.push_str(&format!(" at {position} by `{instruction}`"));
+        }
+        if let Some(symbol) = &step.symbol {
+            line.push_str(&format!(" in {symbol}"));
+        }
+        if let Some(value) = &step.value {
+            line.push_str(&format!(" (value {value})"));
+        }
+        if let Some(note) = &step.note {
+            line.push_str(&format!(" — {note}"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str(&replay_line(&report.replay));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dbgscope::dbgeng::MemoryOperand;
+    use structured::OriginHow as How;
+
+    fn reg(name: &str, full: &str, width: u32) -> RegisterOperand {
+        RegisterOperand {
+            name: name.into(),
+            full: full.into(),
+            width,
+        }
+    }
+
+    fn memory(base: RegisterOperand) -> Operand {
+        Operand::Memory(MemoryOperand {
+            size: None,
+            segment: None,
+            base: Some(base),
+            index: None,
+            scale: 1,
+            displacement: 0,
+            address: None,
+        })
+    }
+
+    fn instruction(mnemonic: &str, operands: Vec<Operand>, effect: Effect) -> Instruction {
+        Instruction {
+            address: 0x1000,
+            bytes: String::new(),
+            text: mnemonic.into(),
+            mnemonic: mnemonic.into(),
+            operands,
+            flow: Flow::Fallthrough,
+            privileged: false,
+            privilege: None,
+            effect,
+            condition: None,
+            writes_flags: false,
+            writes: Vec::new(),
+            reads: Vec::new(),
+        }
+    }
+
+    fn arm_view(name: &str) -> View {
+        resolve_register(InstructionSet::Arm64, name).unwrap().1
+    }
+
+    #[test]
+    fn register_names_resolve_to_the_whole_register_ttd_searches() {
+        let set = InstructionSet::Amd64;
+        assert_eq!(resolve_register(set, "al").unwrap().0, "rax");
+        assert_eq!(resolve_register(set, "ah").unwrap().1.offset, 1);
+        assert_eq!(resolve_register(set, "r9d").unwrap().0, "r9");
+        assert_eq!(resolve_register(set, "SIL").unwrap().0, "rsi");
+        assert_eq!(resolve_register(set, "xmm15").unwrap().0, "xmm15");
+        assert!(resolve_register(InstructionSet::X86, "xmm8").is_none());
+        assert!(resolve_register(set, "st0").is_none());
+        let arm = InstructionSet::Arm64;
+        assert_eq!(resolve_register(arm, "w8").unwrap().0, "x8");
+        // The A64 decoder's spellings of x29 and x30 are not TTD's.
+        assert_eq!(
+            resolve_register(arm, "fp").unwrap(),
+            ("x29".into(), arm_view("x29"))
+        );
+        assert_eq!(resolve_register(arm, "wlr").unwrap().1.name, "w30");
+        // Every width of a vector register is one register to the walk, so a `str q0` and an
+        // `ldr d0` meet at `v0`.
+        for name in ["q0", "v0", "d0", "s0", "h0", "b0"] {
+            assert_eq!(resolve_register(arm, name).unwrap().0, "v0", "{name}");
+        }
+        assert_eq!(resolve_register(arm, "d31").unwrap().1.width, 8);
+        assert!(resolve_register(arm, "q32").is_none());
+        assert!(resolve_register(arm, "sp").is_some_and(|(full, _)| full == "sp"));
+        assert_eq!(
+            resolve_register(InstructionSet::X86, "dh").unwrap().0,
+            "edx"
+        );
+    }
+
+    #[test]
+    fn a_register_is_searched_under_every_name_whose_write_reaches_its_bytes() {
+        // Measured: TTD matches a register's exact name, so `x8` skips a write to `w8`. Tracking
+        // the low byte of rax must therefore ask about rax, eax, ax and al — and not ah, whose
+        // write leaves al alone.
+        let views = register_views(InstructionSet::Amd64, "rax").unwrap();
+        let reaching: Vec<&str> = views
+            .iter()
+            .filter(|v| v.footprint.0 < 1 && 0 < v.footprint.1)
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(reaching, ["rax", "eax", "ax", "al"]);
+        // The upper half of rax is reached by a 32-bit write, which zeroes it.
+        let upper: Vec<&str> = views
+            .iter()
+            .filter(|v| v.footprint.0 < 8 && 4 < v.footprint.1)
+            .map(|v| v.name.as_str())
+            .collect();
+        assert_eq!(upper, ["rax", "eax"]);
+    }
+
+    #[test]
+    fn a_byte_store_is_traced_to_the_register_it_stored() {
+        // `strb w8,[x9]` — the measured store of the flag's first byte.
+        let ins = instruction(
+            "strb",
+            vec![
+                Operand::Register(reg("w8", "x8", 4)),
+                memory(reg("x9", "x9", 8)),
+            ],
+            Effect::Move,
+        );
+        let write = Read {
+            address: 0x2000,
+            size: 1,
+        };
+        let hop = memory_hop(InstructionSet::Arm64, &ins, 0x2000, 1, write, &[]);
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "x8".into(),
+                offset: 0,
+                size: 1
+            }]
+        );
+        assert!(hop.rest.is_empty());
+    }
+
+    #[test]
+    fn a_pair_store_is_traced_to_the_register_that_held_those_bytes() {
+        let ins = instruction(
+            "stp",
+            vec![
+                Operand::Register(reg("x1", "x1", 8)),
+                Operand::Register(reg("x2", "x2", 8)),
+                memory(reg("sp", "sp", 8)),
+            ],
+            Effect::Move,
+        );
+        let write = Read {
+            address: 0x3000,
+            size: 16,
+        };
+        let hop = memory_hop(InstructionSet::Arm64, &ins, 0x300a, 2, write, &[]);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "x2".into(),
+                offset: 2,
+                size: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn bytes_a_write_did_not_cover_are_still_traced() {
+        // Four bytes asked about, a one-byte store found: the other three came from earlier.
+        let ins = instruction(
+            "mov",
+            vec![
+                memory(reg("rcx", "rcx", 8)),
+                Operand::Register(reg("al", "rax", 1)),
+            ],
+            Effect::Move,
+        );
+        let write = Read {
+            address: 0x4001,
+            size: 1,
+        };
+        let hop = memory_hop(InstructionSet::Amd64, &ins, 0x4000, 4, write, &[]);
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(
+            hop.rest,
+            [
+                Loc::Memory {
+                    address: 0x4000,
+                    size: 1
+                },
+                Loc::Memory {
+                    address: 0x4002,
+                    size: 2
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_store_of_an_immediate_is_a_constant() {
+        let ins = instruction(
+            "mov",
+            vec![memory(reg("rcx", "rcx", 8)), Operand::Immediate(5)],
+            Effect::Move,
+        );
+        let write = Read {
+            address: 0x10,
+            size: 1,
+        };
+        let hop = memory_hop(InstructionSet::Amd64, &ins, 0x10, 1, write, &[]);
+        assert_eq!(hop.how, How::Constant);
+    }
+
+    #[test]
+    fn a_load_is_traced_to_the_bytes_ttd_recorded_it_reading() {
+        // `ldr w8,[sp,#0x14]`: the address comes from TTD's record, not the operand.
+        let ins = instruction(
+            "ldr",
+            vec![
+                Operand::Register(reg("w8", "x8", 4)),
+                memory(reg("sp", "sp", 8)),
+            ],
+            Effect::Move,
+        );
+        let hop = register_hop(
+            InstructionSet::Arm64,
+            &ins,
+            "x8",
+            0,
+            1,
+            &arm_view("w8"),
+            &[Read {
+                address: 0x0020_9dd3_f574,
+                size: 4,
+            }],
+        );
+        assert_eq!(hop.how, How::Loaded);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x0020_9dd3_f574,
+                size: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn a_pair_load_takes_the_slot_of_the_traced_register() {
+        let ins = instruction(
+            "ldp",
+            vec![
+                Operand::Register(reg("x1", "x1", 8)),
+                Operand::Register(reg("x2", "x2", 8)),
+                memory(reg("sp", "sp", 8)),
+            ],
+            Effect::Move,
+        );
+        let hop = register_hop(
+            InstructionSet::Arm64,
+            &ins,
+            "x2",
+            0,
+            8,
+            &arm_view("x2"),
+            &[Read {
+                address: 0x5000,
+                size: 16,
+            }],
+        );
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x5008,
+                size: 8
+            }]
+        );
+    }
+
+    #[test]
+    fn an_xor_with_a_key_is_computed_from_its_register_input() {
+        // `eor w8,w8,#0x5a` on A64 reads w8; x64's `xor al,5Ah` reads al as its destination.
+        let arm = instruction(
+            "eor",
+            vec![
+                Operand::Register(reg("w8", "x8", 4)),
+                Operand::Register(reg("w8", "x8", 4)),
+                Operand::Immediate(0x5a),
+            ],
+            Effect::BitXor,
+        );
+        let hop = register_hop(
+            InstructionSet::Arm64,
+            &arm,
+            "x8",
+            0,
+            1,
+            &arm_view("w8"),
+            &[],
+        );
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "x8".into(),
+                offset: 0,
+                size: 1
+            }]
+        );
+        let x64 = instruction(
+            "xor",
+            vec![
+                Operand::Register(reg("al", "rax", 1)),
+                Operand::Immediate(0x5a),
+            ],
+            Effect::BitXor,
+        );
+        let al = resolve_register(InstructionSet::Amd64, "al").unwrap().1;
+        let hop = register_hop(InstructionSet::Amd64, &x64, "rax", 0, 1, &al, &[]);
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "rax".into(),
+                offset: 0,
+                size: 1
+            }]
+        );
+    }
+
+    #[test]
+    fn a_register_cleared_by_itself_is_a_constant() {
+        let ins = instruction(
+            "xor",
+            vec![
+                Operand::Register(reg("eax", "rax", 4)),
+                Operand::Register(reg("eax", "rax", 4)),
+            ],
+            Effect::BitXor,
+        );
+        let eax = resolve_register(InstructionSet::Amd64, "eax").unwrap().1;
+        let hop = register_hop(InstructionSet::Amd64, &ins, "rax", 0, 4, &eax, &[]);
+        assert_eq!(hop.how, How::Constant);
+    }
+
+    #[test]
+    fn upper_bytes_a_32_bit_write_zeroed_are_a_constant() {
+        let ins = instruction(
+            "mov",
+            vec![
+                Operand::Register(reg("eax", "rax", 4)),
+                Operand::Register(reg("ecx", "rcx", 4)),
+            ],
+            Effect::Move,
+        );
+        let eax = resolve_register(InstructionSet::Amd64, "eax").unwrap().1;
+        let hop = register_hop(InstructionSet::Amd64, &ins, "rax", 4, 4, &eax, &[]);
+        assert_eq!(hop.how, How::Constant);
+        let hop = register_hop(InstructionSet::Amd64, &ins, "rax", 0, 4, &eax, &[]);
+        assert_eq!(hop.how, How::Copied);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "rcx".into(),
+                offset: 0,
+                size: 4
+            }]
+        );
+    }
+
+    #[test]
+    fn a_return_address_and_a_system_call_end_a_branch() {
+        let mut call = instruction("bl", vec![Operand::Target(0x1000)], Effect::Other);
+        call.flow = Flow::Call(Some(0x1000));
+        let lr = arm_view("x30");
+        assert_eq!(
+            register_hop(InstructionSet::Arm64, &call, "x30", 0, 8, &lr, &[]).how,
+            How::ReturnAddress
+        );
+        let svc = instruction("svc", vec![Operand::Immediate(0)], Effect::Other);
+        let x0 = arm_view("x0");
+        assert_eq!(
+            register_hop(InstructionSet::Arm64, &svc, "x0", 0, 8, &x0, &[]).how,
+            How::SystemCall
+        );
+    }
+
+    /// The copy a real program makes: `memcpy` moves the bytes through a vector register — on
+    /// ARM64, measured in the runtime's `memcpy_unaligned`, `ldr q0,[x1]` then `str q0,[x0]`.
+    #[test]
+    fn a_vector_store_and_load_are_followed_through_the_vector_register() {
+        let arm = InstructionSet::Arm64;
+        let store = instruction(
+            "str",
+            vec![
+                Operand::Register(reg("q0", "v0", 16)),
+                memory(reg("x0", "x0", 8)),
+            ],
+            Effect::Move,
+        );
+        // The sixth byte of a 16-byte store is the sixth byte of the vector register.
+        let write = Read {
+            address: 0x2000,
+            size: 16,
+        };
+        let hop = memory_hop(arm, &store, 0x2005, 1, write, &[]);
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "v0".into(),
+                offset: 5,
+                size: 1
+            }]
+        );
+        let mut load = instruction(
+            "ldr",
+            vec![
+                Operand::Register(reg("q0", "v0", 16)),
+                memory(reg("x1", "x1", 8)),
+            ],
+            Effect::Move,
+        );
+        load.writes = vec![reg("q0", "v0", 16)];
+        let hop = register_hop(
+            arm,
+            &load,
+            "v0",
+            5,
+            1,
+            &arm_view("q0"),
+            &[Read {
+                address: 0x7000,
+                size: 16,
+            }],
+        );
+        assert_eq!(hop.how, How::Loaded);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x7005,
+                size: 1
+            }]
+        );
+        // The scan for a register TTD will not search matches on what the decoder says an
+        // instruction wrote: the load wrote `v0`; the store, which only reads it, did not.
+        assert_eq!(
+            written_view(arm, &load, "v0", 5, 1).map(|view| view.name),
+            Some("q0".into())
+        );
+        assert_eq!(written_view(arm, &store, "v0", 5, 1), None);
+        assert_eq!(written_view(arm, &load, "v1", 0, 16), None);
+    }
+
+    #[test]
+    fn a_computation_says_which_inputs_it_did_not_follow() {
+        let ins = instruction(
+            "add",
+            vec![
+                Operand::Register(reg("x8", "x8", 8)),
+                Operand::Register(reg("x9", "x9", 8)),
+                Operand::Register(reg("za", "za", 8)),
+            ],
+            Effect::Add,
+        );
+        let hop = register_hop(
+            InstructionSet::Arm64,
+            &ins,
+            "x8",
+            0,
+            8,
+            &arm_view("x8"),
+            &[],
+        );
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Register {
+                full: "x9".into(),
+                offset: 0,
+                size: 8
+            }]
+        );
+        assert_eq!(
+            hop.note.as_deref(),
+            Some("also read `za`, which this does not trace")
+        );
+    }
+
+    #[test]
+    fn an_access_value_is_sliced_to_the_bytes_traced() {
+        assert_eq!(slice_value(0x4433_2211, 1, 2, 4), Some(0x3322));
+        assert_eq!(slice_value(0x46, 0, 1, 1), Some(0x46));
+        assert_eq!(slice_value(0x46, 0, 2, 1), None);
+        assert_eq!(slice_value(u64::MAX, 0, 8, 8), Some(u64::MAX));
+    }
+
+    #[test]
+    fn a_write_goes_to_the_stream_whose_handle_it_used() {
+        use structured::ConsoleStream as Stream;
+        let standard = [0x84, 0x88, 0x8c];
+        assert_eq!(classify_handle(0x88, standard, 8), Stream::Stdout);
+        assert_eq!(classify_handle(0x8c, standard, 8), Stream::Stderr);
+        assert_eq!(classify_handle(0xe0, standard, 8), Stream::Other);
+        assert_eq!(
+            classify_handle(0x88, [0x84, 0x88, 0x88], 8),
+            Stream::StdoutAndStderr
+        );
+        // A null standard handle names no stream, so a write to handle 0 is not "stdin".
+        assert_eq!(classify_handle(0, [0, 0x88, 0x8c], 8), Stream::Other);
+        // At 32 bits only the low half is the handle.
+        assert_eq!(
+            classify_handle(0xdead_0000_0000_0088, standard, 4),
+            Stream::Stdout
+        );
+    }
+
+    #[test]
+    fn a_write_nested_in_another_on_its_thread_is_read_once() {
+        let call = |start: u64, end: u64, thread: u32| TtdCall {
+            function: "kernelbase!WriteFile".into(),
+            function_address: 0,
+            return_address: 0,
+            return_value: Some(1),
+            parameters: vec![0x88, 0x1000, 4],
+            thread_id: thread,
+            unique_thread_id: thread,
+            start: TtdPosition {
+                sequence: 1,
+                steps: start,
+            },
+            end: TtdPosition {
+                sequence: 1,
+                steps: end,
+            },
+        };
+        let kept = outermost(vec![call(0, 100, 1), call(10, 20, 1), call(10, 20, 2)]);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[1].unique_thread_id, 2);
+    }
+
+    #[test]
+    fn console_text_is_read_as_the_call_wrote_it() {
+        assert_eq!(decode_text(b"hi\n", false), "hi\n");
+        assert_eq!(decode_text(&[0x68, 0, 0x69, 0], true), "hi");
+        assert_eq!(decode_text(&[0xff, b'a'], false), "\u{fffd}a");
+    }
+}

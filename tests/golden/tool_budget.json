@@ -901,31 +901,49 @@
       "wire": 5161
     },
     {
-      "annotations": 82,
-      "description": 260,
-      "inputSchema": 517,
-      "modelVisible": 827,
+      "annotations": 128,
+      "description": 388,
+      "inputSchema": 732,
+      "modelVisible": 1170,
       "name": "ttd_calls",
-      "outputSchema": 0,
-      "wire": 924
+      "outputSchema": 2129,
+      "wire": 3458
     },
     {
-      "annotations": 75,
-      "description": 213,
-      "inputSchema": 343,
-      "modelVisible": 607,
+      "annotations": 128,
+      "description": 384,
+      "inputSchema": 701,
+      "modelVisible": 1137,
+      "name": "ttd_console",
+      "outputSchema": 2524,
+      "wire": 3820
+    },
+    {
+      "annotations": 121,
+      "description": 162,
+      "inputSchema": 544,
+      "modelVisible": 757,
       "name": "ttd_events",
-      "outputSchema": 0,
-      "wire": 697
+      "outputSchema": 2518,
+      "wire": 3427
     },
     {
-      "annotations": 89,
-      "description": 169,
-      "inputSchema": 753,
-      "modelVisible": 973,
+      "annotations": 135,
+      "description": 238,
+      "inputSchema": 984,
+      "modelVisible": 1273,
       "name": "ttd_memory",
-      "outputSchema": 0,
-      "wire": 1077
+      "outputSchema": 2301,
+      "wire": 3740
+    },
+    {
+      "annotations": 133,
+      "description": 473,
+      "inputSchema": 1175,
+      "modelVisible": 1699,
+      "name": "ttd_origin",
+      "outputSchema": 2949,
+      "wire": 4812
     },
     {
       "annotations": 129,
@@ -983,15 +1001,15 @@
     }
   ],
   "totals": {
-    "annotations": 12227,
-    "description": 60117,
-    "inputSchema": 115682,
-    "instructions": 2022,
-    "modelVisible": 181675,
-    "outputSchema": 360825,
-    "payload": 558002,
-    "tools": 109,
-    "wire": 557882,
+    "annotations": 12626,
+    "description": 61120,
+    "inputSchema": 118205,
+    "instructions": 2044,
+    "modelVisible": 185304,
+    "outputSchema": 373246,
+    "payload": 574563,
+    "tools": 111,
+    "wire": 574441,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
