@@ -6,10 +6,17 @@
 //!     > ../../src/ttd_signatures.json
 //! ```
 //!
-//! Only what a decoder needs is kept: each listed function's parameters with their direction and
-//! type, the byte-size relationships the metadata declares between them, the named values of every
-//! enumeration and handle type they use, and the layout of every structure they point at, at both
-//! pointer widths. The README beside this file says where the metadata comes from.
+//! Only what a decoder needs is kept: each listed function's module, its parameters with their
+//! direction and type, the byte-size and element-count relationships the metadata declares between
+//! them, the named values of every enumeration and handle type they use, and the layout of every
+//! structure they point at, at both pointer widths. The README beside this file says where the
+//! metadata comes from.
+//!
+//! **A structure is laid out from the definition for each width**, not from one definition at
+//! both: the metadata defines some twice, for 32-bit and for 64-bit targets, with different fields
+//! (`MEMORY_BASIC_INFORMATION` has a `PartitionId` only on 64-bit) or in a different order
+//! (`WSADATA`). A width with no definition, or with two that disagree, gets no layout, and the
+//! decoder shows such a structure as its address.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -21,6 +28,11 @@ use windows_metadata::{FieldAttributes, Type, TypeName, Value};
 /// structure that one points at (`OBJECT_ATTRIBUTES` to its `UNICODE_STRING`).
 const STRUCT_DEPTH: usize = 2;
 
+/// `SupportedArchitectureAttribute`'s bits. A definition carrying none is for every architecture.
+const X86: i32 = 1;
+const X64: i32 = 2;
+const ARM64: i32 = 4;
+
 /// The most named values an enumeration or constant group keeps. `WIN32_ERROR` and the
 /// `NTSTATUS` codes are past it on purpose: a failure code named is most of what a return value
 /// is worth reading for.
@@ -30,8 +42,9 @@ struct Table<'a> {
     index: &'a Index,
     /// Enumerations and handle or status types whose values are named, by type name.
     names: BTreeMap<String, Names>,
-    /// Structure layouts, by type name; `None` for one whose layout is not computed.
-    structs: BTreeMap<String, Option<Layout>>,
+    /// Structure layouts by type name, for 64-bit and 32-bit targets; `None` at a width with no
+    /// definition, or none whose layout could be computed.
+    structs: BTreeMap<String, [Option<Layout>; 2]>,
     /// Constants of the handle and status types, gathered once.
     constants: BTreeMap<String, Vec<(String, i64)>>,
     unsupported: BTreeSet<String>,
@@ -46,8 +59,8 @@ struct Names {
 }
 
 struct Layout {
-    size: [u64; 2],
-    fields: Vec<(String, String, [u64; 2])>,
+    size: u64,
+    fields: Vec<(String, String, u64)>,
 }
 
 fn value_i64(value: &Value) -> Option<i64> {
@@ -73,6 +86,29 @@ impl<'a> Table<'a> {
             ty = self.index.nested(ty).find(|t| t.name() == nested)?;
         }
         Some(ty)
+    }
+
+    /// The definition of `name` for targets of one pointer width: the one whose architectures
+    /// include that width's, or the one carrying none. `None` when there is no such definition, or
+    /// more than one — a 64-bit structure defined apart for x64 and for ARM64 has no single
+    /// layout to give both.
+    fn find_for(&self, name: &TypeName, pointer: u64) -> Option<TypeDef<'a>> {
+        let wanted = if pointer == 8 { X64 | ARM64 } else { X86 };
+        let mut parts = name.name.split('/');
+        let outer = parts.next()?;
+        let nested: Vec<&str> = parts.collect();
+        let mut found = self
+            .index
+            .get(&name.namespace, outer)
+            .filter(|ty| ty.arches() == 0 || ty.arches() & wanted != 0)
+            .filter_map(|mut ty| {
+                for inner in &nested {
+                    ty = self.index.nested(ty).find(|t| t.name() == *inner)?;
+                }
+                Some(ty)
+            });
+        let ty = found.next()?;
+        found.next().is_none().then_some(ty)
     }
 
     fn is_typedef(ty: TypeDef) -> bool {
@@ -154,9 +190,9 @@ impl<'a> Table<'a> {
             }
             TypeCategory::Struct => {
                 if depth <= STRUCT_DEPTH && !self.structs.contains_key(simple) {
-                    self.structs.insert(simple.to_string(), None);
-                    let layout = self.layout(ty, depth);
-                    self.structs.insert(simple.to_string(), layout);
+                    self.structs.insert(simple.to_string(), [None, None]);
+                    let layouts = [self.layout(name, 8, depth), self.layout(name, 4, depth)];
+                    self.structs.insert(simple.to_string(), layouts);
                 }
                 format!("struct:{simple}")
             }
@@ -259,7 +295,7 @@ impl<'a> Table<'a> {
                 (size * *n as u64, align)
             }
             Type::ValueName(name) | Type::ClassName(name) => {
-                let ty = self.find(name)?;
+                let ty = self.find_for(name, pointer)?;
                 match ty.category() {
                     TypeCategory::Enum => {
                         let underlying = ty.fields().next()?.ty();
@@ -309,9 +345,10 @@ impl<'a> Table<'a> {
         Some((size.next_multiple_of(align), align, offsets))
     }
 
-    fn layout(&mut self, ty: TypeDef<'a>, depth: usize) -> Option<Layout> {
-        let (size64, _, at64) = self.compute(ty, 8)?;
-        let (size32, _, at32) = self.compute(ty, 4)?;
+    /// A structure's layout for targets of one pointer width, from that width's definition.
+    fn layout(&mut self, name: &TypeName, pointer: u64, depth: usize) -> Option<Layout> {
+        let ty = self.find_for(name, pointer)?;
+        let (size, _, offsets) = self.compute(ty, pointer)?;
         let fields: Vec<(String, Type)> = ty
             .fields()
             .filter(|f| {
@@ -322,13 +359,10 @@ impl<'a> Table<'a> {
             .collect();
         let fields = fields
             .into_iter()
-            .zip(at64.into_iter().zip(at32))
-            .map(|((name, ty), (a, b))| (name, self.describe(&ty, depth + 1), [a, b]))
+            .zip(offsets)
+            .map(|((name, ty), at)| (name, self.describe(&ty, depth + 1), at))
             .collect();
-        Some(Layout {
-            size: [size64, size32],
-            fields,
-        })
+        Some(Layout { size, fields })
     }
 }
 
@@ -440,6 +474,13 @@ fn main() {
             );
         }
         let method = methods[0];
+        // The module the metadata imports it from, `kernel32` for `KERNEL32.dll`, which the decoder
+        // matches a recorded call's module against.
+        let dll = method
+            .impl_map()
+            .map(|map| map.import_scope().name().to_ascii_lowercase())
+            .unwrap_or_else(|| panic!("{name} names no module"));
+        let dll = dll.strip_suffix(".dll").unwrap_or(&dll).to_string();
         let signature = method.signature(&[]);
         let returns = table.describe(&signature.return_type, 0);
         let params: Vec<MethodParam> = method.params().filter(|p| p.sequence() > 0).collect();
@@ -492,8 +533,9 @@ fn main() {
         first = false;
         write!(
             out,
-            "    {}: {{\"returns\": {}, \"params\": [{}]}}",
+            "    {}: {{\"dll\": {}, \"returns\": {}, \"params\": [{}]}}",
             json_str(name),
+            json_str(&dll),
             json_str(&returns),
             rendered.join(", ")
         )
@@ -529,47 +571,56 @@ fn main() {
     let structs: Vec<String> = table
         .structs
         .iter()
-        .filter_map(|(name, layout)| {
-            let layout = layout.as_ref()?;
-            let fields: Vec<String> = layout
-                .fields
+        .filter(|(_, layouts)| layouts.iter().any(Option::is_some))
+        .map(|(name, layouts)| {
+            let layouts: Vec<String> = layouts
                 .iter()
-                .map(|(field, ty, at)| {
-                    format!(
-                        "{{\"name\": {}, \"type\": {}, \"at\": [{}, {}]}}",
-                        json_str(field),
-                        json_str(ty),
-                        at[0],
-                        at[1]
-                    )
+                .map(|layout| match layout {
+                    None => "null".into(),
+                    Some(layout) => {
+                        let fields: Vec<String> = layout
+                            .fields
+                            .iter()
+                            .map(|(field, ty, at)| {
+                                format!(
+                                    "{{\"name\": {}, \"type\": {}, \"at\": {at}}}",
+                                    json_str(field),
+                                    json_str(ty)
+                                )
+                            })
+                            .collect();
+                        format!(
+                            "{{\"size\": {}, \"fields\": [{}]}}",
+                            layout.size,
+                            fields.join(", ")
+                        )
+                    }
                 })
                 .collect();
-            Some(format!(
-                "    {}: {{\"size\": [{}, {}], \"fields\": [{}]}}",
-                json_str(name),
-                layout.size[0],
-                layout.size[1],
-                fields.join(", ")
-            ))
+            format!("    {}: [{}]", json_str(name), layouts.join(", "))
         })
         .collect();
     writeln!(out, "{}\n  }}\n}}", structs.join(",\n")).unwrap();
 
-    print!("{out}");
     if !table.unsupported.is_empty() {
         eprintln!("note: types left opaque: {:?}", table.unsupported);
     }
-    let unlaid: Vec<&String> = table
-        .structs
-        .iter()
-        .filter(|(_, l)| l.is_none())
-        .map(|(n, _)| n)
-        .collect();
-    if !unlaid.is_empty() {
-        eprintln!("note: structures with no computed layout: {unlaid:?}");
+    for (width, slot) in [(64, 0), (32, 1)] {
+        let unlaid: Vec<&String> = table
+            .structs
+            .iter()
+            .filter(|(_, layouts)| layouts[slot].is_none())
+            .map(|(n, _)| n)
+            .collect();
+        if !unlaid.is_empty() {
+            eprintln!("note: structures with no {width}-bit layout: {unlaid:?}");
+        }
     }
+    // Before anything is written: a table missing a listed function must not reach the file the
+    // README redirects into.
     if !missing.is_empty() {
         eprintln!("error: not in the metadata: {missing:?}");
         std::process::exit(1);
     }
+    print!("{out}");
 }

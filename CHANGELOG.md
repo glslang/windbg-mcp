@@ -30,12 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   out of the joined streams; output made by direct system call is not seen.
 - **`ttd_calls` decodes what a known API was passed and returned** (`FOLLOWUPS.md` item 143). A
   call to one of 190 file, registry, process, memory, module, pipe, network, service, token and
-  crypto functions — 161 Win32 and 29 `Nt*`, a `Zw` name read as its `Nt` twin — carries
-  `arguments`: every declared parameter by name, read by the calling convention at the call's
-  entry, where the record's own words stop at four when symbols carry no types (`CreateFileW`
-  takes seven, `NtCreateFile` eleven). Strings are read, a native path through its
+  crypto functions — 161 Win32 and 29 `Nt*`, a `Zw` name read as its `Nt` twin — in the module
+  that declares it or one exporting the same function carries `arguments`: every declared
+  parameter by name, read on the call's own thread by the calling convention at the call's entry,
+  where the record's own words stop at four when symbols carry no types (`CreateFileW` takes
+  seven, `NtCreateFile` eleven). Strings are read, a native path through its
   `OBJECT_ATTRIBUTES`; flag words and enumerations are named, and so are pseudo-handles and
-  registry roots; structures are read two levels deep and byte buffers by their declared size.
+  registry roots; structures are read two levels deep by the layout for the target's pointer
+  width, and buffers, counted strings and arrays by their declared size or count.
   Outputs are read again at the return, and `returned` names the return value (`NO_ERROR`,
   `STATUS_SUCCESS`, `ERROR_FILE_NOT_FOUND`). The signatures are generated from Microsoft's Win32
   and WDK metadata by `tools/winmd_signatures` and checked in. TTD records a program's own reads

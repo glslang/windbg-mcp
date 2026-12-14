@@ -15,7 +15,10 @@
 //!   twice — written, then read back in two `ReadFile`s, the first into a buffer the program
 //!   never reads — and two registry keys opened, one present and one absent, so a decoded
 //!   listing has a path, flag words, a handle written back, a success, a named failure and a
-//!   kernel write the recording never saw to show, all known here.
+//!   kernel write the recording never saw to show, all known here; and one environment variable
+//!   nobody sets, asked for on a second thread, whose name is in that thread's registers only.
+//!   (The runtime makes no other call that would be decoded on that thread: it asks for its
+//!   own variables on the main thread.)
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -28,6 +31,7 @@ type Handle = *mut c_void;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetStdHandle(which: u32) -> Handle;
+    fn GetEnvironmentVariableW(name: *const u16, value: *mut u16, size: u32) -> u32;
     fn WriteFile(
         file: Handle,
         buffer: *const u8,
@@ -246,6 +250,22 @@ fn open_registry_keys() -> (u32, u32) {
     }
 }
 
+/// Asks for a variable nobody sets, on a thread of its own: at that call's position the main
+/// thread is somewhere else entirely, so a decode reading the main thread's registers would name
+/// some other string, or none.
+#[inline(never)]
+fn read_variable_on_a_thread() -> u32 {
+    std::thread::spawn(|| {
+        let name: Vec<u16> = "TTD_FIXTURE_ON_A_THREAD\0".encode_utf16().collect();
+        let mut value = [0u16; 8];
+        // SAFETY: `name` is NUL-terminated, and `value` is the length passed; both outlive the
+        // call.
+        unsafe { GetEnvironmentVariableW(name.as_ptr(), value.as_mut_ptr(), value.len() as u32) }
+    })
+    .join()
+    .unwrap_or(u32::MAX)
+}
+
 /// Allocates a read-write page, writes [`STUB`] into it, makes it executable and calls it.
 #[inline(never)]
 fn run_unpacked_stub() -> u32 {
@@ -290,6 +310,7 @@ fn main() {
     create_output_file();
     std::hint::black_box(read_output_file());
     std::hint::black_box(open_registry_keys());
+    std::hint::black_box(read_variable_on_a_thread());
 
     let returned = run_unpacked_stub();
     write(stdout, format!("ttd-fixture: stub returned {returned:x}\n").as_bytes());

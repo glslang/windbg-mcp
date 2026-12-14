@@ -12247,13 +12247,20 @@ the declared signature `src/ttd_signatures.json` carries for it. The table is ge
 hashes in its README), and checked in, so a build needs neither package; most of its 411 KB is the
 names of `NTSTATUS` and `WIN32_ERROR` values. The decoder (`src/ttd_args.rs`) reads every argument
 by the calling convention at the call's entry, since the record's own `Parameters` stop at TTD's
-default four when symbols carry no types, and reads stack words only when the replay is at the
-function's first instruction, which is the only place the convention puts them. Strings are read
-to their end (512 characters at most) or by a counted string's length, structures two levels deep
-with zero fields left out, byte buffers by the size parameter the metadata names, and flags widest
-first; a handle is named where the metadata declares a constant for it — a predefined registry
-root, a CNG algorithm pseudo-handle, `-1`. Outputs are read again at the return, and the return
-value is named.
+default four when symbols carry no types. It selects the call's own thread and decodes a call only
+where the replay is then at the function's first instruction, which is the only place the
+convention says where the arguments are; a call it cannot place there is listed undecoded, and
+`decode.decoded` counts only the calls whose every word was read. Strings are read to their end
+(512 characters at most), structures two levels deep with zero fields left out, by the layout the
+metadata gives for the target's pointer width, and flags widest first; a handle is named where the
+metadata declares a constant for it — a predefined registry root, a CNG algorithm pseudo-handle,
+`-1`. Where the metadata ties a parameter to another holding its size or count, that bounds the
+read: a byte buffer (a socket's `char*` included) is read for its size, a string to its NUL or its
+count, an array element by element up to eight. For an output the size is often passed by
+address, as `RegQueryValueExW`'s `lpcbData` is; it is the capacity at the call and what was
+written at the return, and the output is read for the lesser. A structure that is a length and the
+data it measures — `UNICODE_STRING`, `WSABUF`, `CRYPT_INTEGER_BLOB` — is read for its length.
+Outputs are read again at the return, and the return value is named.
 
 **The metadata, not the PDBs, by measurement.** The public PDBs for `kernelbase` and `ntdll` carry
 no prototypes: `CreateFileW` and `NtCreateFile` are `<NoType>` public symbols in them. The metadata
@@ -12262,6 +12269,17 @@ buffer to its size parameter and the enumerations a flag word draws on. It lacks
 functions the list wanted — `NtQueryAttributesFile`, `NtSuspendThread`, `NtResumeThread` and
 `NtProtectVirtualMemory` — and the generator refuses a name it cannot find, so those four are named
 in `functions.txt`'s header rather than declared by hand.
+
+**A call is decoded only in a module that exports the function, and which modules do was
+measured.** A program's own `CreateFileW` is not the API, so the table records the module the
+metadata imports each function from, and the decoder accepts that module or one exporting the same
+function under the same name. Asked of every function in the table with `GetProcAddress` on Windows
+26100 (ARM64): of `kernel32`'s 94, 91 are exported by `kernelbase` as well; of `advapi32`'s 29,
+18 are exported by `kernelbase` — every registry function but `RegDeleteKeyW`, and
+`CreateProcessAsUserW`, `OpenProcessToken` and `AdjustTokenPrivileges` — and 17 of those by
+`kernel32` too, its five service functions by `sechost` and its three CryptoAPI ones by `cryptsp`;
+`shell32`'s one by `windows.storage`; and every other module's by that module alone. The fixture's registry calls are recorded under `advapi32`, its file calls under
+`kernelbase`.
 
 **What the kernel wrote is read as the recording holds it, and marked.** Measured on the TTD tier's
 fixture, which reads its output file back in two `ReadFile`s and compares only the second buffer:
@@ -12274,13 +12292,22 @@ on two, and the old protection
 address. Outputs written in user mode — `ReadFile`'s byte count, the key `RegOpenKeyExW` hands back
 — read back every time. So an output that reads the same at the call and the return is marked
 `unchanged`, and the test asserts each kernel-written value as the pair: what the kernel wrote, or
-the mark.
+the mark. The mark is given only when the comparison covered the whole output: a buffer longer than
+the 64 bytes shown, or a string cut at its cap, is never marked from a preview.
 
 **Measured on ARM64 only.** The fixture's `NtCreateFile` takes its ninth argument from the stack,
 which is the ARM64 convention's case. The x64 convention (`rsp + 0x28`) and the x86 one (`esp + 4`,
 an eight-byte parameter in two slots) are unit-tested against a fake target and have not been run
 against a recording, because this bench records only ARM64 programs (item 142 has the refusal).
 Each of these rules the unit tests state was checked by putting its defect back on a harness off
-Windows — x64's stack offset, x86's two-slot parameter, the entry-only stack read, sign-extending a
-handle, the unchanged compare, the counted string's length, the stepped-down read, `Zw` to `Nt`,
-the ordinal bound, widest flag first and the enumeration's width — and each failed a test.
+Windows — x64's stack offset, x86's two-slot parameter, sign-extending a handle, the unchanged
+compare, the counted string's length, the stepped-down read, `Zw` to `Nt`, the ordinal bound,
+widest flag first and the enumeration's width; then the module check and `kernelbase` standing for
+`kernel32`, a socket buffer sized in bytes, a string and an array bounded by their count, the cap on
+an array, a length passed by address and the lesser of its two readings, a length-and-pointer
+structure, a count ending a string without cutting it, and the comparison being over the whole
+output and as a prefix — and each failed a test. The thread selection did not: with it backed out
+the fixture's call on its second thread still decodes from that thread's registers, because TTD's
+seek already lands on the thread that made the call for every call the fixture makes. dbgscope
+documents that thread as the model's choice, so the selection stays, and the end-to-end test is a
+claim about the result rather than a pin on the selection.
