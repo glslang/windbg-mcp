@@ -928,10 +928,12 @@ impl Decoder<'_> {
         }
         let cap = if wide { STRING_CAP * 2 } else { STRING_CAP };
         let read = self.read_chunked(address, len.min(cap), false, wide);
+        // Cut short by the cap, or by the recording holding only part of it.
         Some(match read {
             Some((data, _)) => {
                 let text = decode(&data, wide);
-                format!("{text:?}{}", if len > cap { " (cut)" } else { "" })
+                let cut = (data.len() as u64) < len;
+                format!("{text:?}{}", if cut { " (cut)" } else { "" })
             }
             None => format!("{address:#x} (unreadable)"),
         })
@@ -1332,8 +1334,8 @@ mod tests {
         let fake = Fake::arm64(&[0x14000, 0x0012_0089, 0x15000, 0x14800, 0, 0x80, 1, 1])
             .reg("sp", 0x19000)
             .bytes(0x19000, [0u8; 24])
-            .bytes(0x15000, attributes)
-            .bytes(0x16000, unicode)
+            .bytes(0x15000, attributes.clone())
+            .bytes(0x16000, unicode.clone())
             .wide(0x17000, &format!("{path}TRAILING"))
             .bytes(0x14000, 0u64.to_le_bytes());
         let (_, _, arguments) = decoded("ntdll!NtCreateFile", &fake);
@@ -1343,6 +1345,19 @@ mod tests {
         );
         assert_eq!(meaning(&arguments, "DesiredAccess"), "FILE_GENERIC_READ");
         assert_eq!(meaning(&arguments, "CreateDisposition"), "FILE_OPEN");
+
+        // The recording holds only the first two characters of the 21 the length declares.
+        let partial = Fake::arm64(&[0x14000, 0x0012_0089, 0x15000, 0x14800, 0, 0x80, 1, 1])
+            .reg("sp", 0x19000)
+            .bytes(0x19000, [0u8; 24])
+            .bytes(0x15000, attributes)
+            .bytes(0x16000, unicode)
+            .bytes(0x17000, *b"\\\0?\0");
+        let (_, _, arguments) = decoded("ntdll!NtCreateFile", &partial);
+        assert_eq!(
+            meaning(&arguments, "ObjectAttributes"),
+            "&{Length=48, ObjectName=&\"\\\\?\" (cut), Attributes=OBJ_CASE_INSENSITIVE}"
+        );
     }
 
     /// A predefined registry root is a sign-extended 32-bit constant, so it is named whichever
