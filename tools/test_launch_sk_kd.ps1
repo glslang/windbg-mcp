@@ -200,8 +200,40 @@ try {
         $requestTimedOut = $_.Exception.Message.Contains('Timed out')
     }
     Assert-SkLauncher $requestTimedOut 'the scripted MCP request did not time out'
-    Assert-SkLauncher ($fakeClient.PendingRead.Id -eq $firstRead.Task.Id) `
+    Assert-SkLauncher (($null -ne $fakeClient.PendingRead) -and ($fakeClient.PendingRead.Id -eq $firstRead.Task.Id)) `
         'a timed-out MCP request discarded its outstanding stdout read'
+
+    # A budget already spent when the request's loop is reached - 0 here, a short one on a busy
+    # runner - still leaves its read outstanding. With the deadline checked before the read was
+    # started, this timed out with no read at all, and the assertion above failed at random on CI
+    # (#565's x64 smoke job, 2026-12-14) while another test built the 32-bit worker.
+    $spentRead = New-Object 'System.Threading.Tasks.TaskCompletionSource[string]'
+    $spentReads = New-Object 'System.Collections.Generic.Queue[System.Threading.Tasks.Task[string]]'
+    $spentReads.Enqueue($spentRead.Task)
+    $spentReader = [pscustomobject] @{ Reads = $spentReads }
+    $spentReader | Add-Member -MemberType ScriptMethod -Name ReadLineAsync -Value {
+        return $this.Reads.Dequeue()
+    }
+    $spentInput = [pscustomobject] @{ Lines = (New-Object System.Collections.Generic.List[string]) }
+    $spentInput | Add-Member -MemberType ScriptMethod -Name WriteLine -Value {
+        param([string] $Line)
+        [void] $this.Lines.Add($Line)
+    }
+    $spentClient = @{
+        Process = [pscustomobject] @{ StandardOutput = $spentReader }
+        Input = $spentInput
+        NextId = 1
+        PendingRead = $null
+    }
+    $spentTimedOut = $false
+    try {
+        [void] (Send-SkMcpRequest $spentClient 'session_status' $null 0)
+    } catch {
+        $spentTimedOut = $_.Exception.Message.Contains('Timed out')
+    }
+    Assert-SkLauncher $spentTimedOut 'an MCP request with no budget left did not time out'
+    Assert-SkLauncher (($null -ne $spentClient.PendingRead) -and ($spentClient.PendingRead.Id -eq $spentRead.Task.Id)) `
+        'an MCP request whose budget was spent before its first read left no read outstanding'
 
     $firstRead.SetResult('{"jsonrpc":"2.0","id":1,"result":{}}')
     $secondRead.SetResult('{"jsonrpc":"2.0","id":2,"result":{"released":true}}')

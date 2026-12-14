@@ -201,14 +201,18 @@ function Send-SkMcpRequest {
     $Client.Input.WriteLine(($message | ConvertTo-Json -Depth 32 -Compress))
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
     while ($true) {
-        $remaining = [int] [Math]::Min([int]::MaxValue, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
-        if ($remaining -le 0) {
-            throw "Timed out waiting for MCP request $Method."
-        }
+        # The read is started before the deadline is checked, so a request that times out always
+        # leaves one outstanding for the next request to take over. Checked the other way round, a
+        # deadline already spent when the loop is first reached (a busy machine, a short budget)
+        # timed out with no read started at all.
         $read = $Client.PendingRead
         if ($null -eq $read) {
             $read = $Client.Process.StandardOutput.ReadLineAsync()
             $Client.PendingRead = $read
+        }
+        $remaining = [int] [Math]::Min([int]::MaxValue, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+        if ($remaining -le 0) {
+            throw "Timed out waiting for MCP request $Method."
         }
         if (-not $read.Wait($remaining)) {
             throw "Timed out waiting for MCP request $Method."
