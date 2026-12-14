@@ -12295,7 +12295,8 @@ address. Outputs written in user mode — `ReadFile`'s byte count, the key `RegO
 — read back every time. So an output that reads the same at the call and the return is marked
 `unchanged`, and the test asserts each kernel-written value as the pair: what the kernel wrote, or
 the mark. The mark is given only when the comparison covered the whole output: a buffer longer than
-the 64 bytes shown, or a string cut at its cap, is never marked from a preview.
+the 64 bytes shown, or a string cut at its cap, is never marked from a preview, and a structure that
+shows data through a pointer it holds is never marked from its own bytes.
 
 **Measured on ARM64 only.** The fixture's `NtCreateFile` takes its ninth argument from the stack,
 which is the ARM64 convention's case. The x64 convention (`rsp + 0x28`) and the x86 one (`esp + 4`,
