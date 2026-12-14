@@ -1350,13 +1350,34 @@ mod tests {
         let partial = Fake::arm64(&[0x14000, 0x0012_0089, 0x15000, 0x14800, 0, 0x80, 1, 1])
             .reg("sp", 0x19000)
             .bytes(0x19000, [0u8; 24])
-            .bytes(0x15000, attributes)
-            .bytes(0x16000, unicode)
+            .bytes(0x15000, attributes.clone())
+            .bytes(0x16000, unicode.clone())
             .bytes(0x17000, *b"\\\0?\0");
         let (_, _, arguments) = decoded("ntdll!NtCreateFile", &partial);
         assert_eq!(
             meaning(&arguments, "ObjectAttributes"),
             "&{Length=48, ObjectName=&\"\\\\?\" (cut), Attributes=OBJ_CASE_INSENSITIVE}"
+        );
+
+        // A security descriptor is shown as its address. Its `Control` says whether the fields
+        // after it are pointers or offsets, and this one is self-relative: `SE_SELF_RELATIVE` and
+        // a DACL at offset 0x14, which a layout would have read as pointers.
+        attributes[32..40].copy_from_slice(&0x18000u64.to_le_bytes());
+        let mut descriptor = vec![1u8, 0];
+        descriptor.extend(0x8004u16.to_le_bytes());
+        descriptor.extend([0u32, 0, 0, 0x14].iter().flat_map(|w| w.to_le_bytes()));
+        descriptor.extend([0x5au8; 28]);
+        let described = Fake::arm64(&[0x14000, 0x0012_0089, 0x15000, 0x14800, 0, 0x80, 1, 1])
+            .reg("sp", 0x19000)
+            .bytes(0x19000, [0u8; 24])
+            .bytes(0x15000, attributes)
+            .bytes(0x16000, unicode)
+            .wide(0x17000, path)
+            .bytes(0x18000, descriptor);
+        let (_, _, arguments) = decoded("ntdll!NtCreateFile", &described);
+        assert_eq!(
+            meaning(&arguments, "ObjectAttributes"),
+            "&{Length=48, ObjectName=&\"\\\\??\\\\C:\\\\work\\\\out.txt\", Attributes=OBJ_CASE_INSENSITIVE, SecurityDescriptor=0x18000}"
         );
     }
 

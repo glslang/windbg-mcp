@@ -43,7 +43,9 @@ cargo run --release -- \
 The run fails, before writing anything, if `functions.txt` names a function, parameter or
 enumeration the metadata lacks. It reports on stderr any type it left opaque and any structure whose
 layout it could not compute at a width. `WSAPROTOCOL_INFOW` is the one such structure today, at
-both. The decoder renders an opaque type or an uncomputed structure as its address.
+both. `SECURITY_DESCRIPTOR` is kept opaque on purpose (`OPAQUE` in the source), because its own
+`Control` says whether its other fields are pointers or offsets. The decoder renders an opaque type
+or an uncomputed structure as its address.
 
 A structure is laid out twice, for 64-bit targets and for 32-bit ones, from the definition the
 metadata gives for each: some differ between the two in their fields and not only in their pointers
