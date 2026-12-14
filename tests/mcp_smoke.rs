@@ -24510,6 +24510,8 @@ fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
             }),
             TARGET_STEP,
         );
+        // Finished first: a query the clock stopped before it found anything also says zero.
+        assert_eq!(accesses["complete"], true, "mode {mode}: {accesses}");
         assert_eq!(accesses["total"], total, "mode {mode}: {accesses}");
     }
 

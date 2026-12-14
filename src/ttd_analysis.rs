@@ -8,12 +8,10 @@
 //! The two analyses are compositions of those queries and move the replay to do it, so both run
 //! inside dbgscope's `ttd_excursion` and report where it put the replay back.
 
-use std::collections::BTreeSet;
-
 use dbgscope::dbgeng::{
     Bounded, DbgEngError, DebugEngine, Effect, Flow, Instruction, InstructionSet, Interruption,
-    Operand, RegisterOperand, TtdAccessKind, TtdAccessMask, TtdCall, TtdEventKind, TtdListing,
-    TtdMemoryAccess, TtdPosition,
+    Operand, RegisterOperand, ReplayLanding, TtdAccessKind, TtdAccessMask, TtdCall, TtdEventKind,
+    TtdListing, TtdMemoryAccess, TtdPosition,
 };
 
 use crate::proto::{Failed, OriginQuery, Output, TtdAt};
@@ -56,6 +54,17 @@ pub(crate) fn ttd_failed(error: DbgEngError) -> Failed {
     }
 }
 
+/// A failure inside an excursion. Where the replay could not be put back, the failure says where
+/// it was left: the next request starts from there, and its caller would otherwise not know.
+fn excursion_failed(error: DbgEngError, landing: ReplayLanding) -> Failed {
+    let mut failed = ttd_failed(error);
+    let landing = structured::ReplayLanding::from(landing);
+    if !landing.rewound {
+        failed.message = format!("{}\n{}", failed.message, replay_line(&landing).trim_end());
+    }
+    failed
+}
+
 fn halt_of(interruption: Interruption) -> WalkHalt {
     match interruption {
         Interruption::Deadline { .. } => WalkHalt::Deadline,
@@ -63,13 +72,17 @@ fn halt_of(interruption: Interruption) -> WalkHalt {
     }
 }
 
-/// `module!symbol+0x10`, when the address resolves.
-fn symbol_text(e: &DebugEngine, address: u64) -> Option<String> {
-    e.symbol_for(address)
-        .map(|(name, displacement)| match displacement {
-            0 => name,
-            d => format!("{name}+{d:#x}"),
-        })
+/// `module!symbol+0x10`, when the address resolves in what is left of the caller's time.
+///
+/// Bounded because a module whose symbols are deferred loads them on its first lookup, which a
+/// listing's own bound has stopped covering by then. Once the time is gone no lookup is made and
+/// the row keeps only its address.
+fn symbol_text(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>, address: u64) -> Option<String> {
+    let symbol = e.symbol_at_bounded(address, budget()?).ok()?.value?;
+    Some(match symbol.displacement {
+        0 => symbol.name,
+        d => format!("{}+{d:#x}", symbol.name),
+    })
 }
 
 fn listing_halt<T>(listing: &TtdListing<T>) -> Option<WalkHalt> {
@@ -94,11 +107,11 @@ fn listing_line(kept: usize, total: u64, complete: bool, halted: Option<WalkHalt
 /// `ttd_calls`: every call to the functions `patterns` name, typed.
 pub(crate) fn calls(
     e: &DebugEngine,
-    budget_ms: Option<u32>,
+    budget: &dyn Fn() -> Option<u32>,
     patterns: Vec<String>,
     limit: usize,
 ) -> Result<Output, Failed> {
-    let Some(budget_ms) = budget_ms else {
+    let Some(budget_ms) = budget() else {
         return Ok(no_time_for_calls(patterns));
     };
     let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
@@ -108,7 +121,7 @@ pub(crate) fn calls(
         calls: listing
             .records
             .iter()
-            .map(|call| call_record(e, call))
+            .map(|call| call_record(e, budget, call))
             .collect(),
         total: listing.total,
         complete: listing.complete,
@@ -128,12 +141,16 @@ fn no_time_for_calls(patterns: Vec<String>) -> Output {
     Output::typed(render_calls(&report), report)
 }
 
-fn call_record(e: &DebugEngine, call: &TtdCall) -> structured::TtdCallRecord {
+fn call_record(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    call: &TtdCall,
+) -> structured::TtdCallRecord {
     structured::TtdCallRecord {
         function: call.function.clone(),
         function_address: addr(call.function_address),
         return_address: addr(call.return_address),
-        caller: symbol_text(e, call.return_address),
+        caller: symbol_text(e, budget, call.return_address),
         return_value: call.return_value.map(addr),
         parameters: call.parameters.iter().copied().map(addr).collect(),
         thread_id: call.thread_id,
@@ -190,14 +207,14 @@ fn access_kind(kind: &TtdAccessKind) -> (structured::TtdAccessKind, Option<Strin
 /// `ttd_memory`: every access of the kinds `access` names to `[start, end)`, typed.
 pub(crate) fn memory(
     e: &DebugEngine,
-    budget_ms: Option<u32>,
+    budget: &dyn Fn() -> Option<u32>,
     start: u64,
     end: u64,
     access: &str,
     limit: usize,
 ) -> Result<Output, Failed> {
     let mask = TtdAccessMask::parse(access).map_err(ttd_failed)?;
-    let (accesses, total, complete, halted) = match budget_ms {
+    let (accesses, total, complete, halted) = match budget() {
         None => (Vec::new(), 0, false, Some(WalkHalt::Deadline)),
         Some(budget_ms) => {
             let listing = e
@@ -207,7 +224,7 @@ pub(crate) fn memory(
             let accesses = listing
                 .records
                 .iter()
-                .map(|access| access_record(e, access))
+                .map(|access| access_record(e, budget, access))
                 .collect();
             (accesses, listing.total, listing.complete, halted)
         }
@@ -224,7 +241,11 @@ pub(crate) fn memory(
     Ok(Output::typed(render_memory(&report), report))
 }
 
-fn access_record(e: &DebugEngine, access: &TtdMemoryAccess) -> structured::TtdMemoryAccessRecord {
+fn access_record(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    access: &TtdMemoryAccess,
+) -> structured::TtdMemoryAccessRecord {
     let (kind, kind_name) = access_kind(&access.kind);
     structured::TtdMemoryAccessRecord {
         kind,
@@ -233,7 +254,7 @@ fn access_record(e: &DebugEngine, access: &TtdMemoryAccess) -> structured::TtdMe
         size: access.size,
         value: addr(access.value),
         instruction: addr(access.instruction),
-        symbol: symbol_text(e, access.instruction),
+        symbol: symbol_text(e, budget, access.instruction),
         thread_id: access.thread_id,
         unique_thread_id: access.unique_thread_id,
         position: access.start.to_string(),
@@ -539,7 +560,7 @@ pub(crate) fn console(
                     stream,
                     handle: addr(handle),
                     function: call.function.clone(),
-                    length,
+                    length: bytes,
                     text,
                     truncated: wanted < bytes,
                     succeeded: call.return_value.map(|value| value as u32 != 0),
@@ -549,7 +570,10 @@ pub(crate) fn console(
             Ok((writes, other, stopped))
         })
         .map_err(ttd_failed)?;
-    let (writes, other_handles, stopped) = read.map_err(ttd_failed)?;
+    let (writes, other_handles, stopped) = match read {
+        Ok(read) => read,
+        Err(error) => return Err(excursion_failed(error, landing)),
+    };
     if stopped.is_some() {
         complete = false;
         halted = halted.or(stopped);
@@ -599,17 +623,24 @@ pub(crate) fn render_console(report: &structured::ConsoleTranscript) -> String {
             None => format!("{:?}", write.text),
         };
         out.push_str(&format!(
-            "{:>12}  {stream:<10} {}{}\n",
+            "{:>12}  {stream:<10} {}{}{}\n",
             write.position,
             text,
-            if write.truncated { " (cut)" } else { "" }
+            if write.truncated { " (cut)" } else { "" },
+            match write.succeeded {
+                Some(true) => "",
+                Some(false) => " (the call failed)",
+                None => " (the call never returned)",
+            }
         ));
     }
+    // What the streams carried: a write that failed, or never returned, asked for text that may
+    // not have reached them, so it is listed above and left out here.
     for stream in [Stream::Stdout, Stream::Stderr] {
         let joined: String = report
             .writes
             .iter()
-            .filter(|w| w.stream == stream)
+            .filter(|w| w.stream == stream && w.succeeded == Some(true))
             .map(|w| w.text.as_str())
             .collect();
         if !joined.is_empty() {
@@ -765,15 +796,28 @@ fn register_views(set: InstructionSet, full: &str) -> Option<Vec<View>> {
 }
 
 /// The register the decoder or a caller spelled `name` as: TTD's name for the whole of it, and
-/// the view `name` is. A64's decoder spells x29 and x30 `fp` and `lr` (`wfp`/`wlr` at 32 bits);
-/// TTD's register searches take the numbered names.
+/// the view `name` is. A64's decoder spells five registers as the debugger prints them — x16, x17,
+/// x18, x29 and x30 as `xip0`, `xip1`, `xpr`, `fp` and `lr`, with a `w` for their 32-bit views —
+/// and TTD's register searches take the numbered names.
 fn resolve_register(set: InstructionSet, name: &str) -> Option<(String, View)> {
     let name = name.to_ascii_lowercase();
-    let name = match (set, name.as_str()) {
-        (InstructionSet::Arm64, "fp") => "x29".to_string(),
-        (InstructionSet::Arm64, "wfp") => "w29".to_string(),
-        (InstructionSet::Arm64, "lr") => "x30".to_string(),
-        (InstructionSet::Arm64, "wlr") => "w30".to_string(),
+    const A64_ALIASES: [(&str, &str); 10] = [
+        ("xip0", "x16"),
+        ("wip0", "w16"),
+        ("xip1", "x17"),
+        ("wip1", "w17"),
+        ("xpr", "x18"),
+        ("wpr", "w18"),
+        ("fp", "x29"),
+        ("wfp", "w29"),
+        ("lr", "x30"),
+        ("wlr", "w30"),
+    ];
+    let name = match set {
+        InstructionSet::Arm64 => A64_ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == name)
+            .map_or(name, |(_, numbered)| numbered.to_string()),
         _ => name,
     };
     let vector = name
@@ -927,9 +971,54 @@ fn decoded_register(set: InstructionSet, register: &RegisterOperand) -> Option<(
 /// How a register got the bytes `[offset, offset + size)` from the instruction that wrote it,
 /// through the view `written`.
 ///
+/// Bytes outside what the write reached kept a value an older writer gave them, so they are owed
+/// back past this one — `mov al,cl` changes one byte of `rax` and leaves seven — as
+/// [`memory_hop`] owes the bytes a store did not cover.
+///
 /// `reads` is what TTD recorded the instruction reading — the source of a load, whatever its
 /// addressing — so no effective address is computed here.
 fn register_hop(
+    set: InstructionSet,
+    ins: &Instruction,
+    full: &str,
+    offset: u32,
+    size: u32,
+    written: &View,
+    reads: &[Read],
+) -> Hop {
+    let start = offset.max(written.footprint.0);
+    let end = (offset + size).min(written.footprint.1);
+    if start >= end {
+        return Hop::leaf(
+            structured::OriginHow::Unresolved,
+            Some(format!(
+                "the write to `{}` does not reach these bytes",
+                written.name
+            )),
+        );
+    }
+    let mut rest = Vec::new();
+    if offset < start {
+        rest.push(Loc::Register {
+            full: full.into(),
+            offset,
+            size: start - offset,
+        });
+    }
+    if end < offset + size {
+        rest.push(Loc::Register {
+            full: full.into(),
+            offset: end,
+            size: offset + size - end,
+        });
+    }
+    let mut hop = register_write(set, ins, full, start, end - start, written, reads);
+    hop.rest = rest;
+    hop
+}
+
+/// [`register_hop`] for bytes the write reached.
+fn register_write(
     set: InstructionSet,
     ins: &Instruction,
     full: &str,
@@ -945,7 +1034,10 @@ fn register_hop(
             Some("the writing instruction was not decoded".into()),
         );
     }
-    if matches!(ins.flow, Flow::Call(_)) {
+    // A return address is the value of the register a call puts it in, which is A64's link
+    // register. An x86 call writes the stack pointer too — the old pointer moved, not a return
+    // address — and that is left to the operand rules below.
+    if matches!(ins.flow, Flow::Call(_)) && is_link_register(set, full) {
         return Hop::leaf(How::ReturnAddress, None);
     }
     if is_system_call(ins) {
@@ -967,10 +1059,10 @@ fn register_hop(
         .enumerate()
         .filter_map(|(at, operand)| operand_register(operand).map(|r| (at, r)))
         .collect();
-    let destination = registers
-        .iter()
-        .position(|(_, r)| decoded_register(set, r).is_some_and(|(register, _)| register == full));
-    let Some(destination) = destination else {
+    let is_full = |register: &RegisterOperand| {
+        decoded_register(set, register).is_some_and(|(register, _)| register == full)
+    };
+    let Some(destination) = registers.iter().position(|(_, r)| is_full(r)) else {
         return Hop::leaf(
             How::Unresolved,
             Some(format!(
@@ -979,64 +1071,21 @@ fn register_hop(
             )),
         );
     };
-    // x86's two-operand forms read their destination; A64's three-operand forms do not.
-    let two_operand = set != InstructionSet::Arm64;
+    if let Some(slot) = load_slot(set, ins, full) {
+        return load_hop(ins, slot, relative, size, reads);
+    }
+    // x86's two-operand forms read their destination. A64's three-operand forms do not, except
+    // where the decoder says one does: `movk` keeps the halves it does not replace.
+    let reads_destination = set != InstructionSet::Arm64 || ins.reads.iter().any(is_full);
     let sources: Vec<&RegisterOperand> = registers
         .iter()
         .enumerate()
-        .filter(|(index, _)| *index != destination || (two_operand && !is_move(ins.effect)))
+        .filter(|(index, _)| *index != destination || (!is_move(ins.effect) && reads_destination))
         .map(|(_, (_, r))| *r)
         .collect();
 
     match ins.effect {
         Effect::Move | Effect::MoveSigned | Effect::Pop => {
-            if has_memory_operand(ins) || ins.effect == Effect::Pop {
-                // A load: which slot of the access this destination took (an A64 `ldp` fills
-                // two), and which bytes of it.
-                let destinations = registers
-                    .iter()
-                    .take_while(|(at, _)| {
-                        !ins.operands[..*at]
-                            .iter()
-                            .any(|operand| matches!(operand, Operand::Memory(_)))
-                    })
-                    .count()
-                    .max(1);
-                let slot = destination.min(destinations - 1) as u64;
-                let Some(first) = reads.iter().map(|read| read.address).min() else {
-                    return Hop::leaf(
-                        How::Unresolved,
-                        Some("no memory read was recorded at the load".into()),
-                    );
-                };
-                let end = reads
-                    .iter()
-                    .map(|read| read.address + read.size)
-                    .max()
-                    .unwrap_or(first);
-                let address = first + slot * u64::from(written.width) + u64::from(relative);
-                if address >= end {
-                    return match ins.effect {
-                        Effect::MoveSigned => Hop::leaf(
-                            How::Computed,
-                            Some("sign-extended from a narrower load".into()),
-                        ),
-                        _ => Hop::leaf(
-                            How::Constant,
-                            Some("zero-extended from a narrower load".into()),
-                        ),
-                    };
-                }
-                return Hop {
-                    how: How::Loaded,
-                    inputs: vec![Loc::Memory {
-                        address,
-                        size: u64::from(size).min(end - address),
-                    }],
-                    rest: Vec::new(),
-                    note: None,
-                };
-            }
             if let Some(source) = sources.first() {
                 if is_zero_register(set, &source.name) {
                     return Hop::leaf(How::Constant, Some("the zero register".into()));
@@ -1048,10 +1097,24 @@ fn register_hop(
                     );
                 };
                 if relative >= view.width {
-                    return Hop::leaf(
-                        How::Constant,
-                        Some("zero-extended from a narrower register".into()),
-                    );
+                    // Past the source's width: zeros, or copies of its sign bit, which is the
+                    // one byte of it they depend on.
+                    return match ins.effect {
+                        Effect::MoveSigned => Hop {
+                            how: How::Computed,
+                            inputs: vec![Loc::Register {
+                                full,
+                                offset: view.offset + view.width - 1,
+                                size: 1,
+                            }],
+                            rest: Vec::new(),
+                            note: Some(format!("sign-extended from `{}`", source.name)),
+                        },
+                        _ => Hop::leaf(
+                            How::Constant,
+                            Some("zero-extended from a narrower register".into()),
+                        ),
+                    };
                 }
                 return Hop {
                     how: How::Copied,
@@ -1156,6 +1219,107 @@ fn register_hop(
     }
 }
 
+fn is_link_register(set: InstructionSet, full: &str) -> bool {
+    set == InstructionSet::Arm64 && full == "x30"
+}
+
+/// Which of the registers a load fills `full` is, as `(slot, filled)`; `None` when the
+/// instruction did not load it. A move from memory and a pop fill one register, A64's pair loads
+/// two.
+///
+/// The decoder gives A64's pair loads and atomics [`Effect::Other`], its effects being about one
+/// register, so there a load is told by its shape instead: the registers the instruction writes
+/// that are named before its memory operand, each once. `ldadd x1,x2,[x0]` names two and loads
+/// only `x2`, and `ldadd x8,x8,[x9]` names one twice; the decoder's write list says which.
+fn load_slot(set: InstructionSet, ins: &Instruction, full: &str) -> Option<(usize, usize)> {
+    let memory = ins
+        .operands
+        .iter()
+        .position(|operand| matches!(operand, Operand::Memory(_)));
+    let load = match ins.effect {
+        Effect::Move | Effect::MoveSigned => memory.is_some(),
+        Effect::Pop => true,
+        Effect::Other => set == InstructionSet::Arm64 && memory.is_some(),
+        _ => false,
+    };
+    if !load {
+        return None;
+    }
+    let writes = |name: &str| {
+        name == full
+            || ins
+                .writes
+                .iter()
+                .any(|w| decoded_register(set, w).is_some_and(|(w, _)| w == name))
+    };
+    let mut filled: Vec<String> = Vec::new();
+    for operand in &ins.operands[..memory.unwrap_or(ins.operands.len())] {
+        let Some((name, _)) = operand_register(operand).and_then(|r| decoded_register(set, r))
+        else {
+            continue;
+        };
+        if writes(&name) && !filled.contains(&name) {
+            filled.push(name);
+        }
+    }
+    let slot = filled.iter().position(|name| name == full)?;
+    Some((slot, filled.len()))
+}
+
+/// How a loaded register got its bytes: from its share of what TTD recorded the load reading.
+fn load_hop(
+    ins: &Instruction,
+    (slot, filled): (usize, usize),
+    relative: u32,
+    size: u32,
+    reads: &[Read],
+) -> Hop {
+    use structured::OriginHow as How;
+    let Some(first) = reads.iter().map(|read| read.address).min() else {
+        return Hop::leaf(
+            How::Unresolved,
+            Some("no memory read was recorded at the load".into()),
+        );
+    };
+    let end = reads
+        .iter()
+        .map(|read| read.address + read.size)
+        .max()
+        .unwrap_or(first);
+    // Each register filled takes an equal share of what was read, in order: eight bytes each
+    // for `ldp x1,x2`, four for `ldpsw`, which sign-extends them. The decoder gives the pair
+    // forms `Other`, so `ldpsw`'s sign is read from its name.
+    let element = ((end - first) / filled as u64).max(1);
+    let base = first + slot as u64 * element;
+    let relative = u64::from(relative);
+    if relative >= element {
+        return match ins.effect == Effect::MoveSigned || ins.mnemonic == "ldpsw" {
+            true => Hop {
+                how: How::Computed,
+                inputs: vec![Loc::Memory {
+                    address: base + element - 1,
+                    size: 1,
+                }],
+                rest: Vec::new(),
+                note: Some("sign-extended from a narrower load".into()),
+            },
+            false => Hop::leaf(
+                How::Constant,
+                Some("zero-extended from a narrower load".into()),
+            ),
+        };
+    }
+    Hop {
+        how: How::Loaded,
+        inputs: vec![Loc::Memory {
+            address: base + relative,
+            size: u64::from(size).min(element - relative),
+        }],
+        rest: Vec::new(),
+        note: None,
+    }
+}
+
 /// The note for inputs a computation read that are not registers this can trace, so a branch
 /// that stops short says so rather than looking complete.
 fn not_followed(names: &[String]) -> Option<String> {
@@ -1226,24 +1390,11 @@ fn memory_store(
     if matches!(ins.flow, Flow::Call(_)) {
         return Hop::leaf(How::ReturnAddress, None);
     }
-    // The registers that are data rather than address: explicit operands outside the memory
-    // operand, in the order written — which for A64's `stp` is the order they are stored in.
+    // The registers that are data: the explicit operands, in the order written — which for
+    // A64's `stp` is the order they are stored in. The registers that form the address are inside
+    // the memory operand and not among these, so one named in both places is data as well:
+    // `str x0,[x0]` stores `x0`.
     let data: Vec<&RegisterOperand> = ins.operands.iter().filter_map(operand_register).collect();
-    let addressing: BTreeSet<String> = ins
-        .operands
-        .iter()
-        .filter_map(|operand| match operand {
-            Operand::Memory(memory) => Some(memory),
-            _ => None,
-        })
-        .flat_map(|memory| [memory.base.as_ref(), memory.index.as_ref()])
-        .flatten()
-        .map(|register| register.name.clone())
-        .collect();
-    let data: Vec<&RegisterOperand> = data
-        .into_iter()
-        .filter(|register| !addressing.contains(&register.name))
-        .collect();
 
     let arithmetic = !matches!(
         ins.effect,
@@ -1275,35 +1426,52 @@ fn memory_store(
         };
     }
     if let Some(first) = data.first() {
+        // Each register stored fills its own slot of the write, in order, so bytes that cross a
+        // slot came from two registers: all sixteen of `stp x1,x2,[sp]` are both.
         let width = u64::from(first.width.max(1));
-        let slot = (into / width) as usize;
-        let Some(register) = data.get(slot) else {
-            return Hop::leaf(
+        let mut inputs = Vec::new();
+        let mut unfollowed = Vec::new();
+        let mut zero = false;
+        let mut at = into;
+        while at < into + covered {
+            let within = at % width;
+            let take = (width - within).min(into + covered - at);
+            let Some(register) = data.get((at / width) as usize) else {
+                return Hop::leaf(
+                    How::Unresolved,
+                    Some("the store's data register could not be matched to these bytes".into()),
+                );
+            };
+            if is_zero_register(set, &register.name) {
+                zero = true;
+            } else {
+                match decoded_register(set, register) {
+                    Some((full, view)) => inputs.push(Loc::Register {
+                        full,
+                        offset: view.offset + within as u32,
+                        size: take as u32,
+                    }),
+                    None => unfollowed.push(register.name.clone()),
+                }
+            }
+            at += take;
+        }
+        return match (inputs.is_empty(), unfollowed.first(), zero) {
+            (false, _, _) => Hop {
+                how: How::Stored,
+                inputs,
+                rest: Vec::new(),
+                note: not_followed(&unfollowed),
+            },
+            (true, Some(name), _) => Hop::leaf(
+                How::Unresolved,
+                Some(format!("`{name}` is not a register this traces")),
+            ),
+            (true, None, true) => Hop::leaf(How::Constant, Some("the zero register".into())),
+            (true, None, false) => Hop::leaf(
                 How::Unresolved,
                 Some("the store's data register could not be matched to these bytes".into()),
-            );
-        };
-        if is_zero_register(set, &register.name) {
-            return Hop::leaf(How::Constant, Some("the zero register".into()));
-        }
-        let Some((full, view)) = decoded_register(set, register) else {
-            return Hop::leaf(
-                How::Unresolved,
-                Some(format!("`{}` is not a register this traces", register.name)),
-            );
-        };
-        let within = (into % width) as u32;
-        return Hop {
-            how: How::Stored,
-            inputs: vec![Loc::Register {
-                full,
-                offset: view.offset + within,
-                size: (covered as u32)
-                    .min(view.width.saturating_sub(within))
-                    .max(1),
-            }],
-            rest: Vec::new(),
-            note: None,
+            ),
         };
     }
     if immediate(ins).is_some() {
@@ -1668,7 +1836,9 @@ fn trace_one(
                 (write.position, view, Some(write.after))
             } else {
                 // TTD refused every name of this register — measured for A64's vector registers —
-                // so look for its writer among the instructions this thread ran just before.
+                // so look for its writer among the instructions this thread ran just before. The
+                // searches above may have spent the clock, so it is read again first.
+                budget_ms()?;
                 match scan_for_writer(e, set, full, *offset, *size, pending.before)? {
                     Scan::Found(position, view) => (position, view, None),
                     Scan::NotFound(looked) => {
@@ -1711,6 +1881,15 @@ fn placed_register_writer(
     let instruction = instruction_at(e, pc)?;
     let reads = reads_at(e, position)?;
     let hop = register_hop(set, &instruction, full, offset, size, &view, &reads);
+    // The value of the bytes this writer reached, as a memory step reports the bytes its store
+    // covered: the rest of the location is owed to an older writer.
+    let (offset, size) = {
+        let start = offset.max(view.footprint.0);
+        (
+            start,
+            (offset + size).min(view.footprint.1).saturating_sub(start),
+        )
+    };
     let value = after.and_then(|after| {
         offset
             .checked_sub(view.offset)
@@ -1817,12 +1996,12 @@ pub(crate) fn origin(
                                 step.position = Some(writer.position.to_string());
                                 step.instruction_address = Some(addr(writer.instruction.address));
                                 step.instruction = Some(writer.instruction.text.clone());
-                                step.symbol = symbol_text(e, writer.instruction.address);
+                                step.symbol = symbol_text(e, budget, writer.instruction.address);
                                 step.value = writer.value.map(addr);
                             }
                             None => {
                                 if let Loc::Memory { address, .. } = &pending.loc {
-                                    step.symbol = symbol_text(e, *address);
+                                    step.symbol = symbol_text(e, budget, *address);
                                 }
                             }
                         }
@@ -1850,7 +2029,10 @@ pub(crate) fn origin(
             Ok((start, steps, halted, stack.len() as u64))
         })
         .map_err(ttd_failed)?;
-    let (start, steps, halted, unexplored) = traced.map_err(ttd_failed)?;
+    let (start, steps, halted, unexplored) = match traced {
+        Ok(traced) => traced,
+        Err(error) => return Err(excursion_failed(error, landing)),
+    };
     let report = structured::OriginTrace {
         at: start.to_string(),
         steps,
@@ -1904,10 +2086,13 @@ pub(crate) fn render_origin(report: &structured::OriginTrace) -> String {
             How::Constant => "a constant",
             How::ReturnAddress => "a return address",
             How::SystemCall => "written by a system call",
-            How::NoEarlierWrite => "not written since the recording began",
+            How::NoEarlierWrite => "no write recorded before",
             How::Unresolved => "not followed",
         };
         let mut line = format!("{}[{index}] {location} <- {how}", "  ".repeat(depth(index)));
+        if step.how == How::NoEarlierWrite {
+            line.push_str(&format!(" {}", step.before));
+        }
         if let (Some(position), Some(instruction)) = (&step.position, &step.instruction) {
             line.push_str(&format!(" at {position} by `{instruction}`"));
         }
@@ -1975,6 +2160,28 @@ mod tests {
         resolve_register(InstructionSet::Arm64, name).unwrap().1
     }
 
+    fn x64_view(name: &str) -> View {
+        resolve_register(InstructionSet::Amd64, name).unwrap().1
+    }
+
+    /// An A64 word as the decoder hands it to the walk — not an instruction built by hand, whose
+    /// effect is whatever the test's author assumed it to be.
+    fn a64(word: u32) -> Instruction {
+        dbgscope::dbgeng::decode_instruction(&word.to_be_bytes(), 0x1000, InstructionSet::Arm64)
+    }
+
+    fn x64(bytes: &[u8]) -> Instruction {
+        dbgscope::dbgeng::decode_instruction(bytes, 0x1000, InstructionSet::Amd64)
+    }
+
+    fn register(full: &str, offset: u32, size: u32) -> Loc {
+        Loc::Register {
+            full: full.into(),
+            offset,
+            size,
+        }
+    }
+
     #[test]
     fn register_names_resolve_to_the_whole_register_ttd_searches() {
         let set = InstructionSet::Amd64;
@@ -1993,6 +2200,11 @@ mod tests {
             ("x29".into(), arm_view("x29"))
         );
         assert_eq!(resolve_register(arm, "wlr").unwrap().1.name, "w30");
+        // And x16 to x18 as `xip0`, `xip1` and `xpr`, which a pair load into them names.
+        assert_eq!(resolve_register(arm, "xip0").unwrap().0, "x16");
+        assert_eq!(resolve_register(arm, "wip1").unwrap().1.name, "w17");
+        assert_eq!(resolve_register(arm, "xpr").unwrap().0, "x18");
+        assert_eq!(a64(0x694d_5050).writes[0].name, "xip0");
         // Every width of a vector register is one register to the walk, so a `str q0` and an
         // `ldr d0` meet at `v0`.
         for name in ["q0", "v0", "d0", "s0", "h0", "b0"] {
@@ -2054,32 +2266,6 @@ mod tests {
             }]
         );
         assert!(hop.rest.is_empty());
-    }
-
-    #[test]
-    fn a_pair_store_is_traced_to_the_register_that_held_those_bytes() {
-        let ins = instruction(
-            "stp",
-            vec![
-                Operand::Register(reg("x1", "x1", 8)),
-                Operand::Register(reg("x2", "x2", 8)),
-                memory(reg("sp", "sp", 8)),
-            ],
-            Effect::Move,
-        );
-        let write = Read {
-            address: 0x3000,
-            size: 16,
-        };
-        let hop = memory_hop(InstructionSet::Arm64, &ins, 0x300a, 2, write, &[]);
-        assert_eq!(
-            hop.inputs,
-            [Loc::Register {
-                full: "x2".into(),
-                offset: 2,
-                size: 2
-            }]
-        );
     }
 
     #[test]
@@ -2164,27 +2350,16 @@ mod tests {
 
     #[test]
     fn a_pair_load_takes_the_slot_of_the_traced_register() {
-        let ins = instruction(
-            "ldp",
-            vec![
-                Operand::Register(reg("x1", "x1", 8)),
-                Operand::Register(reg("x2", "x2", 8)),
-                memory(reg("sp", "sp", 8)),
-            ],
-            Effect::Move,
-        );
-        let hop = register_hop(
-            InstructionSet::Arm64,
-            &ins,
-            "x2",
-            0,
-            8,
-            &arm_view("x2"),
-            &[Read {
-                address: 0x5000,
-                size: 16,
-            }],
-        );
+        let arm = InstructionSet::Arm64;
+        // `ldp x1,x2,[sp]` as the decoder gives it: `Other`, a pair being two registers' worth.
+        let ldp = a64(0xa940_0be1);
+        assert_eq!((ldp.mnemonic.as_str(), ldp.effect), ("ldp", Effect::Other));
+        let read = [Read {
+            address: 0x5000,
+            size: 16,
+        }];
+        let hop = register_hop(arm, &ldp, "x2", 0, 8, &arm_view("x2"), &read);
+        assert_eq!(hop.how, How::Loaded);
         assert_eq!(
             hop.inputs,
             [Loc::Memory {
@@ -2192,6 +2367,170 @@ mod tests {
                 size: 8
             }]
         );
+        // `ldpsw x1,x2,[sp]` reads four bytes for each and sign-extends them.
+        let ldpsw = a64(0x6940_0be1);
+        assert_eq!(ldpsw.mnemonic, "ldpsw");
+        let read = [Read {
+            address: 0x5000,
+            size: 8,
+        }];
+        let hop = register_hop(arm, &ldpsw, "x2", 0, 4, &arm_view("x2"), &read);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x5004,
+                size: 4
+            }]
+        );
+        let hop = register_hop(arm, &ldpsw, "x2", 4, 4, &arm_view("x2"), &read);
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x5007,
+                size: 1
+            }]
+        );
+        // `ldadd x1,x2,[x0]` names two registers and loads one; `ldadd x8,x8,[x9]` names one twice.
+        let read = [Read {
+            address: 0x6000,
+            size: 8,
+        }];
+        for (word, loaded) in [(0xf821_0002, "x2"), (0xf828_0128, "x8")] {
+            let ldadd = a64(word);
+            assert_eq!(ldadd.mnemonic, "ldadd");
+            let hop = register_hop(arm, &ldadd, loaded, 0, 8, &arm_view(loaded), &read);
+            assert_eq!(hop.how, How::Loaded, "{loaded}");
+            assert_eq!(
+                hop.inputs,
+                [Loc::Memory {
+                    address: 0x6000,
+                    size: 8
+                }],
+                "{loaded}"
+            );
+        }
+    }
+
+    #[test]
+    fn bytes_a_register_write_did_not_reach_are_owed_to_an_older_writer() {
+        let set = InstructionSet::Amd64;
+        // `mov al,cl` writes one byte of rax and keeps seven.
+        let hop = register_hop(set, &x64(&[0x88, 0xc8]), "rax", 0, 8, &x64_view("al"), &[]);
+        assert_eq!(hop.how, How::Copied);
+        assert_eq!(hop.inputs, [register("rcx", 0, 1)]);
+        assert_eq!(hop.rest, [register("rax", 1, 7)]);
+        // `mov ah,cl` writes the second, so the first is owed as well.
+        let hop = register_hop(set, &x64(&[0x88, 0xcc]), "rax", 0, 8, &x64_view("ah"), &[]);
+        assert_eq!(hop.inputs, [register("rcx", 0, 1)]);
+        assert_eq!(hop.rest, [register("rax", 0, 1), register("rax", 2, 6)]);
+        // `mov eax,ecx` reaches all eight, zeroing the upper four, so nothing is owed.
+        let hop = register_hop(set, &x64(&[0x8b, 0xc1]), "rax", 0, 8, &x64_view("eax"), &[]);
+        assert_eq!(hop.inputs, [register("rcx", 0, 4)]);
+        assert!(hop.rest.is_empty());
+    }
+
+    #[test]
+    fn a_sign_extended_byte_depends_on_the_sign_of_its_source() {
+        let set = InstructionSet::Amd64;
+        let movsx = x64(&[0x48, 0x0f, 0xbe, 0xc1]);
+        assert_eq!(
+            (movsx.mnemonic.as_str(), movsx.effect),
+            ("movsx", Effect::MoveSigned)
+        );
+        let hop = register_hop(set, &movsx, "rax", 3, 1, &x64_view("rax"), &[]);
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(hop.inputs, [register("rcx", 0, 1)]);
+        let movzx = x64(&[0x0f, 0xb6, 0xc1]);
+        let hop = register_hop(set, &movzx, "rax", 3, 1, &x64_view("eax"), &[]);
+        assert_eq!(hop.how, How::Constant);
+        // And from memory: `ldrsb x8,[x9]` against `ldrb w8,[x9]`.
+        let arm = InstructionSet::Arm64;
+        let read = [Read {
+            address: 0x8000,
+            size: 1,
+        }];
+        let hop = register_hop(arm, &a64(0x3980_0128), "x8", 3, 1, &arm_view("x8"), &read);
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [Loc::Memory {
+                address: 0x8000,
+                size: 1
+            }]
+        );
+        let hop = register_hop(arm, &a64(0x3940_0128), "x8", 3, 1, &arm_view("w8"), &read);
+        assert_eq!(hop.how, How::Constant);
+    }
+
+    #[test]
+    fn an_instruction_that_keeps_part_of_its_destination_reads_it() {
+        let arm = InstructionSet::Arm64;
+        // `movk x8,#1,lsl #16` replaces bytes 2 and 3 and keeps the other six.
+        let movk = a64(0xf2a0_0028);
+        assert_eq!(movk.mnemonic, "movk");
+        let hop = register_hop(arm, &movk, "x8", 0, 1, &arm_view("x8"), &[]);
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(hop.inputs, [register("x8", 0, 8)]);
+        // `mov x8,#1` reads nothing, and is still a constant.
+        let hop = register_hop(arm, &a64(0xd280_0028), "x8", 0, 1, &arm_view("x8"), &[]);
+        assert_eq!(hop.how, How::Constant);
+    }
+
+    #[test]
+    fn a_store_is_traced_to_every_register_it_stored() {
+        let arm = InstructionSet::Arm64;
+        // `stp x1,x2,[sp]`: two bytes across the slot boundary came from both registers.
+        let write = Read {
+            address: 0x3000,
+            size: 16,
+        };
+        let hop = memory_hop(arm, &a64(0xa900_0be1), 0x3007, 2, write, &[]);
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(hop.inputs, [register("x1", 7, 1), register("x2", 0, 1)]);
+        let hop = memory_hop(arm, &a64(0xa900_0be1), 0x300a, 2, write, &[]);
+        assert_eq!(hop.inputs, [register("x2", 2, 2)]);
+        // A register that also forms the address is still the data it is named as:
+        // `stp x1,x2,[x1]`, `str x0,[x0]` and x64's `mov [rax],rax`.
+        let hop = memory_hop(arm, &a64(0xa900_0821), 0x3000, 16, write, &[]);
+        assert_eq!(hop.inputs, [register("x1", 0, 8), register("x2", 0, 8)]);
+        let quad = Read {
+            address: 0x3000,
+            size: 8,
+        };
+        let hop = memory_hop(arm, &a64(0xf900_0000), 0x3000, 8, quad, &[]);
+        assert_eq!(hop.inputs, [register("x0", 0, 8)]);
+        let mov = x64(&[0x48, 0x89, 0x00]);
+        let hop = memory_hop(InstructionSet::Amd64, &mov, 0x3000, 8, quad, &[]);
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(hop.inputs, [register("rax", 0, 8)]);
+    }
+
+    #[test]
+    fn only_the_link_register_holds_a_return_address() {
+        // An x86 call writes rsp too, and what it leaves there is the old pointer moved.
+        let call = x64(&[0xe8, 0, 0, 0, 0]);
+        let hop = register_hop(
+            InstructionSet::Amd64,
+            &call,
+            "rsp",
+            0,
+            8,
+            &x64_view("rsp"),
+            &[],
+        );
+        assert_ne!(hop.how, How::ReturnAddress);
+        let bl = a64(0x9400_0000);
+        let hop = register_hop(
+            InstructionSet::Arm64,
+            &bl,
+            "x30",
+            0,
+            8,
+            &arm_view("x30"),
+            &[],
+        );
+        assert_eq!(hop.how, How::ReturnAddress);
     }
 
     #[test]
@@ -2454,6 +2793,74 @@ mod tests {
         let kept = outermost(vec![call(0, 100, 1), call(10, 20, 1), call(10, 20, 2)]);
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[1].unique_thread_id, 2);
+    }
+
+    #[test]
+    fn a_write_that_did_not_succeed_is_listed_and_not_joined() {
+        let write = |text: &str, succeeded| structured::ConsoleWrite {
+            position: "1:0".into(),
+            thread_id: 1,
+            stream: structured::ConsoleStream::Stdout,
+            handle: addr(0x88),
+            function: "kernelbase!WriteFile".into(),
+            length: text.len() as u64,
+            text: text.into(),
+            truncated: false,
+            succeeded,
+            unreadable: None,
+        };
+        let report = structured::ConsoleTranscript {
+            source: Vec::new(),
+            writes: vec![
+                write("printed\n", Some(true)),
+                write("refused\n", Some(false)),
+                write("pending\n", None),
+            ],
+            calls: 3,
+            other_handles: 0,
+            complete: true,
+            halted: None,
+            replay: structured::ReplayLanding {
+                rewound: true,
+                position: Some("1:0".into()),
+                started_at: None,
+            },
+        };
+        let text = render_console(&report);
+        assert!(text.contains("\"refused\\n\" (the call failed)"), "{text}");
+        assert!(
+            text.contains("\"pending\\n\" (the call never returned)"),
+            "{text}"
+        );
+        let joined = text
+            .split("--- stdout ---\n")
+            .nth(1)
+            .expect("a stdout section");
+        assert!(joined.starts_with("printed\nThe replay"), "{text}");
+    }
+
+    #[test]
+    fn a_failure_says_where_it_left_a_replay_it_could_not_put_back() {
+        let at = |steps| TtdPosition { sequence: 2, steps };
+        let stranded = excursion_failed(
+            DbgEngError::NotAReplay,
+            ReplayLanding::NotRewound {
+                from: Some(at(1)),
+                left_at: Some(at(9)),
+            },
+        );
+        assert!(
+            stranded
+                .message
+                .ends_with("could not be put back where it was; it is at 2:9."),
+            "{}",
+            stranded.message
+        );
+        let home = excursion_failed(
+            DbgEngError::NotAReplay,
+            ReplayLanding::Rewound { to: at(1) },
+        );
+        assert_eq!(home.message, ttd_failed(DbgEngError::NotAReplay).message);
     }
 
     #[test]

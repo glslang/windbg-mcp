@@ -153,7 +153,7 @@ every `WriteFile`/`WriteConsole` call at the position it was made and attributes
 by the standard handles the process held then. `ttd_origin` walks a value back writer by writer —
 `PrevMemoryAccess` for memory, `PrevRegisterWrite` under every name that reaches the bytes for a
 register, each writer placed and decoded — until it reaches a constant, a system call or memory
-nothing in the recording wrote. Both move the replay to read, and put it back. For anything else,
+nothing in the recording wrote before then. Both move the replay to read, and put it back. For anything else,
 `dx` evaluates arbitrary data-model/LINQ expressions, e.g.
 `@$cursession.TTD.Calls("ntdll!NtCreateFile").Where(c => c.ReturnValue != 0)`.
 

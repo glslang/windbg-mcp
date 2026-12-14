@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   load or copy that filled the register stored, the computation that produced that — and returns
   the hops as a tree, each with its position, instruction, function and the value written, until
   every branch ends at a constant, a system call, a return address, or memory nothing in the
-  recording wrote. On the TTD tier's fixture it traces a printed flag back through a byte-wise
+  recording wrote before then. On the TTD tier's fixture it traces a printed flag back through a byte-wise
   copy, a `memcpy`, the XOR that decoded it, to the table it was decoded from and the key it was
   XORed with. Two measured limits of TTD's own searches are worked around and stated rather than
   inherited: both `PrevMemoryAccess` and `PrevRegisterWrite` ignore the instruction one step before
@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`ttd_console` reads back what a recorded program printed** (`FOLLOWUPS.md` item 145): every
   `WriteFile`, `WriteConsoleA` and `WriteConsoleW` call, read at the position it was made and
   attributed to standard output or standard error by the handles the process held then, in trace
-  order. Writes to files and pipes are counted and left out unless `all_handles` is set; output
-  made by direct system call is not seen.
+  order. Writes to any other handle are counted and left out unless `all_handles` is set — a
+  redirected stdout is still stdout — and a call that failed or never returned is marked and kept
+  out of the joined streams; output made by direct system call is not seen.
 
 ### Changed
 
