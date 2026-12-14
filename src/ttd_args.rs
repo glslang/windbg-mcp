@@ -14,8 +14,9 @@
 //! only the program's own reads and writes, so a value the kernel wrote is in the recording only
 //! from the program's first read of it. An output that reads back unchanged may therefore be one
 //! the recording never saw written, and [`Argument::unchanged`] says so rather than presenting the
-//! stale value as the answer. It says so only when the comparison covered the whole output, not a
-//! preview of it.
+//! stale value as the answer. It says so only when the comparison covered the whole output: not a
+//! preview of it, and not a structure that shows data through a pointer it holds (`WSABUF`), whose
+//! own bytes can stay the same while that data changes.
 //!
 //! **A declared size or count bounds every read of what it measures.** The metadata names, for a
 //! parameter, the one holding its size in bytes or its count of elements, and every shape the
@@ -599,6 +600,33 @@ impl Table {
         self.structs.get(name)?[layout_index(pointer)].as_ref()
     }
 
+    /// Whether showing a value of `ty` reads memory outside the value's own bytes: a string, or a
+    /// pointer to something with a size, in the value or in one of its fields. `WSABUF`'s bytes are
+    /// a length and an address, and what it shows is the data at the address.
+    fn follows(&self, ty: &Ty, pointer: u64) -> bool {
+        match ty {
+            Ty::WStr | Ty::AStr => true,
+            Ty::Ptr(inner) => self.followed(inner, pointer).is_some(),
+            Ty::Array(_, inner) => self.follows(inner, pointer),
+            Ty::Struct(name) => self.layout(name, pointer).is_some_and(|layout| {
+                layout
+                    .fields
+                    .iter()
+                    .any(|field| self.follows(&parse(&field.ty, pointer), pointer))
+            }),
+            _ => false,
+        }
+    }
+
+    /// How many bytes a pointer to `inner` is followed for when shown, or `None` where only its
+    /// address is: `void`, an opaque type and a function have nothing to read by.
+    fn followed(&self, inner: &Ty, pointer: u64) -> Option<u64> {
+        match inner {
+            Ty::Void | Ty::Opaque | Ty::FnPtr => None,
+            other => self.size(other, pointer).filter(|size| *size > 0),
+        }
+    }
+
     fn size(&self, ty: &Ty, pointer: u64) -> Option<u64> {
         Some(match ty {
             Ty::Void => 0,
@@ -695,19 +723,24 @@ impl Decoder<'_> {
                 }
                 Some(Snapshot { bytes, whole })
             }
+            // An element's or a structure's own bytes are not what it shows when it holds a
+            // pointer the rendering follows, so its snapshot is not whole then.
             (Ty::Ptr(inner), Some(Extent { len, .. })) => {
                 let size = self.table.size(inner, self.pointer)?;
                 let shown = len.min(ARRAY_CAP);
                 let bytes = self.machine.read(word, (shown * size) as usize)?;
                 Some(Snapshot {
                     bytes,
-                    whole: shown == len,
+                    whole: shown == len && !self.table.follows(inner, self.pointer),
                 })
             }
             (Ty::Ptr(inner), None) => {
                 let size = self.table.size(inner, self.pointer)?;
                 let bytes = self.machine.read(word, size as usize)?;
-                Some(Snapshot { bytes, whole: true })
+                Some(Snapshot {
+                    bytes,
+                    whole: !self.table.follows(inner, self.pointer),
+                })
             }
             _ => None,
         }
@@ -766,13 +799,7 @@ impl Decoder<'_> {
     }
 
     fn pointed(&self, inner: &Ty, address: u64, depth: usize) -> String {
-        let size = match inner {
-            Ty::Void | Ty::Opaque | Ty::FnPtr => None,
-            other => self
-                .table
-                .size(other, self.pointer)
-                .filter(|size| *size > 0),
-        };
+        let size = self.table.followed(inner, self.pointer);
         let (Some(size), Some(depth)) = (size, depth.checked_sub(1)) else {
             return format!("{address:#x}");
         };
@@ -1643,6 +1670,34 @@ mod tests {
                 "{before:?} -> {after:?}: {arguments:#?}"
             );
         }
+
+        // A structure that shows data through a pointer is not compared by its own bytes:
+        // `WSAConnect`'s callee data is a `WSABUF`, the same length and address before and after,
+        // with the bytes at the address changed. One that holds no such pointer still is.
+        let connect = signature("ws2_32!WSAConnect").unwrap();
+        let words = [Some(0x80), None, None, None, Some(0x15000)];
+        let mut wsabuf = 3u32.to_le_bytes().to_vec();
+        wsabuf.extend([0; 4]);
+        wsabuf.extend(0x17000u64.to_le_bytes());
+        let before = Fake::default()
+            .bytes(0x15000, wsabuf.clone())
+            .bytes(0x17000, *b"abc");
+        let after = Fake::default()
+            .bytes(0x15000, wsabuf)
+            .bytes(0x17000, *b"xyz");
+        let mut arguments = connect.at_call(&words, 8, &before);
+        connect.at_return(&words, 8, &after, &mut arguments);
+        assert_eq!(arguments[4].at_return.as_deref(), Some("&\"xyz\""));
+        assert!(!arguments[4].unchanged, "{arguments:#?}");
+        let create = signature("ntdll!NtCreateFile").unwrap();
+        let words = [None, None, None, Some(0x15000)];
+        let status = Fake::default().bytes(0x15000, [0u8; 16]);
+        let mut arguments = create.at_call(&words, 8, &status);
+        create.at_return(&words, 8, &status, &mut arguments);
+        assert!(
+            arguments[3].unchanged,
+            "an IO_STATUS_BLOCK shows only its own bytes"
+        );
 
         // Past the preview's 64 bytes: equal previews of a 65-byte output are not the output.
         let read = signature("kernelbase!ReadFile").unwrap();
