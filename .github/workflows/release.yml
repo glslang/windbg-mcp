@@ -56,7 +56,7 @@ jobs:
         # Pinned to a master-history SHA (per the action's README — toolchain
         # branch commits get force-pushed), so the toolchain comes from the
         # input, not the ref.
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
 
