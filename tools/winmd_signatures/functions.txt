@@ -9,6 +9,11 @@
 #
 # Not here because the metadata does not declare them: NtQueryAttributesFile, NtSuspendThread,
 # NtResumeThread, NtProtectVirtualMemory.
+#
+# Not here because a flag decides what a parameter is, which a declared type cannot say:
+# GetModuleHandleExW, whose lpModuleName is an address inside the module, not its name, when
+# dwFlags has GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS. Every function here has to be one whose
+# declared types say what its words are.
 
 # Files
 CreateFileW dwDesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS
@@ -141,7 +146,6 @@ FreeLibrary
 GetProcAddress
 GetModuleHandleW
 GetModuleHandleA
-GetModuleHandleExW
 GetModuleFileNameW
 
 # Pipes and synchronisation
