@@ -1,0 +1,219 @@
+# The APIs whose arguments `ttd_calls` decodes (FOLLOWUPS.md item 143), one name per line, by area.
+# Names are the metadata's; the generator refuses one it cannot find, so this list is exact.
+# Add a name and re-run the generator (README.md beside this file) to extend the table.
+#
+# `Name param=ENUM` names the enumeration for a parameter the metadata types as a bare integer
+# (CreateFileW's access mask is a u32 there); `param=A+B` merges two enumerations' names, for an
+# access mask that takes GENERIC_WRITE as well as FILE_WRITE_DATA. The generator refuses an
+# enumeration or a parameter that does not exist.
+#
+# Not here because the metadata does not declare them: NtQueryAttributesFile, NtSuspendThread,
+# NtResumeThread, NtProtectVirtualMemory.
+
+# Files
+CreateFileW dwDesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS
+CreateFileA dwDesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS
+CreateFile2 dwDesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS
+ReadFile
+WriteFile
+DeleteFileW
+DeleteFileA
+MoveFileW
+MoveFileExW
+CopyFileW
+CopyFileExW
+CreateDirectoryW
+RemoveDirectoryW
+GetFileAttributesW
+GetFileAttributesExW
+SetFileAttributesW
+FindFirstFileW
+FindFirstFileExW
+FindNextFileW
+FindClose
+GetFileSizeEx
+SetFilePointerEx
+SetEndOfFile
+FlushFileBuffers
+CloseHandle
+DeviceIoControl
+CreateFileMappingW
+MapViewOfFile
+MapViewOfFileEx
+UnmapViewOfFile
+GetTempPathW
+GetTempFileNameW
+CreateHardLinkW
+CreateSymbolicLinkW
+GetFinalPathNameByHandleW
+SetFileInformationByHandle
+GetFileInformationByHandleEx
+NtCreateFile DesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS
+NtOpenFile DesiredAccess=FILE_ACCESS_RIGHTS+GENERIC_ACCESS_RIGHTS ShareAccess=FILE_SHARE_MODE OpenOptions=NTCREATEFILE_CREATE_OPTIONS
+NtReadFile
+NtWriteFile
+NtClose
+NtDeleteFile
+NtQueryInformationFile
+NtSetInformationFile
+NtQueryDirectoryFile
+NtDeviceIoControlFile
+NtFsControlFile
+NtCreateSection SectionPageProtection=PAGE_PROTECTION_FLAGS
+NtMapViewOfSection AllocationType=VIRTUAL_ALLOCATION_TYPE Win32Protect=PAGE_PROTECTION_FLAGS
+NtUnmapViewOfSection
+
+# Registry
+RegOpenKeyExW
+RegOpenKeyExA
+RegCreateKeyExW
+RegCreateKeyExA
+RegQueryValueExW
+RegQueryValueExA
+RegSetValueExW
+RegSetValueExA
+RegGetValueW
+RegDeleteValueW
+RegDeleteKeyW
+RegDeleteKeyExW samDesired=REG_SAM_FLAGS
+RegEnumKeyExW
+RegEnumValueW
+RegQueryInfoKeyW
+RegCloseKey
+NtOpenKey DesiredAccess=REG_SAM_FLAGS
+NtOpenKeyEx DesiredAccess=REG_SAM_FLAGS OpenOptions=REG_OPEN_CREATE_OPTIONS
+NtCreateKey DesiredAccess=REG_SAM_FLAGS CreateOptions=REG_OPEN_CREATE_OPTIONS
+NtQueryValueKey
+NtSetValueKey Type=REG_VALUE_TYPE
+NtDeleteKey
+NtDeleteValueKey
+NtEnumerateKey
+NtEnumerateValueKey
+NtQueryKey
+
+# Processes and threads
+CreateProcessW
+CreateProcessA
+CreateProcessAsUserW
+OpenProcess
+TerminateProcess
+ExitProcess
+GetExitCodeProcess
+CreateThread
+CreateRemoteThread dwCreationFlags=THREAD_CREATION_FLAGS
+CreateRemoteThreadEx dwCreationFlags=THREAD_CREATION_FLAGS
+OpenThread
+SuspendThread
+ResumeThread
+QueueUserAPC
+WaitForSingleObject
+WaitForMultipleObjects
+ShellExecuteExW
+WinExec
+NtOpenProcess DesiredAccess=PROCESS_ACCESS_RIGHTS
+NtTerminateProcess
+
+# Memory
+VirtualAlloc
+VirtualAllocEx
+VirtualFree
+VirtualFreeEx
+VirtualProtect
+VirtualProtectEx
+VirtualQuery
+VirtualQueryEx
+ReadProcessMemory
+WriteProcessMemory
+HeapCreate
+HeapAlloc
+HeapReAlloc
+HeapFree
+NtAllocateVirtualMemory AllocationType=VIRTUAL_ALLOCATION_TYPE Protect=PAGE_PROTECTION_FLAGS
+NtFreeVirtualMemory FreeType=VIRTUAL_FREE_TYPE
+NtQueryVirtualMemory
+
+# Modules
+LoadLibraryW
+LoadLibraryA
+LoadLibraryExW
+LoadLibraryExA
+FreeLibrary
+GetProcAddress
+GetModuleHandleW
+GetModuleHandleA
+GetModuleHandleExW
+GetModuleFileNameW
+
+# Pipes and synchronisation
+CreatePipe
+CreateNamedPipeW
+ConnectNamedPipe
+WaitNamedPipeW
+CallNamedPipeW
+PeekNamedPipe
+CreateMutexW
+OpenMutexW
+CreateEventW
+OpenEventW
+CreateSemaphoreW
+
+# Network
+WSAStartup
+socket
+WSASocketW
+connect
+bind
+listen
+accept
+send
+recv
+sendto
+recvfrom
+closesocket
+getaddrinfo
+GetAddrInfoW
+WSAConnect
+WSASend
+WSARecv
+InternetOpenW
+InternetConnectW
+InternetOpenUrlW
+HttpOpenRequestW
+HttpSendRequestW
+InternetReadFile
+WinHttpOpen
+WinHttpConnect
+WinHttpOpenRequest
+WinHttpSendRequest
+WinHttpReceiveResponse
+WinHttpReadData
+URLDownloadToFileW
+
+# Services, tokens and crypto
+OpenSCManagerW
+OpenServiceW
+CreateServiceW
+StartServiceW
+ControlService
+OpenProcessToken
+AdjustTokenPrivileges
+LookupPrivilegeValueW
+CryptAcquireContextW
+CryptEncrypt
+CryptDecrypt
+CryptProtectData
+CryptUnprotectData
+BCryptOpenAlgorithmProvider
+BCryptEncrypt
+BCryptDecrypt
+
+# Environment and the rest
+GetEnvironmentVariableW
+SetEnvironmentVariableW
+ExpandEnvironmentStringsW
+GetComputerNameW
+GetUserNameW
+OutputDebugStringW
+OutputDebugStringA
+MessageBoxW
+MessageBoxA

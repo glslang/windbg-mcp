@@ -2156,6 +2156,10 @@ pub struct TtdCallsArgs {
     /// every call the query found.
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Decode calls to a known API by its signature (default true); false lists the raw words
+    /// only.
+    #[serde(default)]
+    pub decode: Option<bool>,
     /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
     /// session and be refused if its target was replaced or closed.
     #[serde(default)]
@@ -7952,8 +7956,11 @@ impl WindbgServer {
 
     /// TTD: find every call to a function across the whole trace
     /// (`dx @$cursession.TTD.Calls(...)`), in trace order, as values: each call's start and end
-    /// position, thread, caller, argument words and return value. Counts every call found, so a
-    /// `limit` below the total says how many were left out.
+    /// position, thread, caller, argument words and return value. A call to one of about 190
+    /// file, registry, process, memory, module, pipe, network and crypto APIs (Win32 and `Nt*`) is
+    /// also decoded by its signature: strings read, flags and status codes named, outputs read at
+    /// the return. Counts every call found, so a `limit` below the total says how many were left
+    /// out.
     #[rmcp::tool(
         annotations(
             title = "TTD: find calls to a function",
@@ -7985,6 +7992,7 @@ impl WindbgServer {
                         .limit
                         .unwrap_or(DEFAULT_TTD_ROWS)
                         .clamp(1, MAX_TTD_ROWS),
+                    decode: args.decode.unwrap_or(true),
                     patience_ms: 0,
                 },
             )

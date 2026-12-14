@@ -1,12 +1,15 @@
 //! Typed answers about a Time Travel Debugging replay: the call, memory and event queries, what a
-//! recorded program printed (`ttd_console`), and where a value came from (`ttd_origin`).
+//! recorded program printed (`ttd_console`), and where a value came from (`ttd_origin`). A call
+//! listing also decodes each call's arguments by the function's declared signature
+//! (`crate::ttd_args`).
 //!
 //! Every fact here is read from TTD's data model through dbgscope's typed queries
 //! (`dbgscope::dbgeng::ttd`), never parsed out of `dx` text — the three query tools used to
 //! answer with a rendering and no count, which a caller could neither page nor trust to be whole.
 //!
-//! The two analyses are compositions of those queries and move the replay to do it, so both run
-//! inside dbgscope's `ttd_excursion` and report where it put the replay back.
+//! The two analyses, and the argument decoding, are compositions of those queries and move the
+//! replay to do it, so all three run inside dbgscope's `ttd_excursion` and report where it put the
+//! replay back.
 
 use dbgscope::dbgeng::{
     Bounded, DbgEngError, DebugEngine, Effect, Flow, Instruction, InstructionSet, Interruption,
@@ -16,6 +19,7 @@ use dbgscope::dbgeng::{
 
 use crate::proto::{Failed, OriginQuery, Output, TtdAt};
 use crate::structured::{self, ErrorCategory, WalkHalt, addr};
+use crate::ttd_args;
 
 /// The calls a recorded program's console output is read from.
 ///
@@ -104,30 +108,150 @@ fn listing_line(kept: usize, total: u64, complete: bool, halted: Option<WalkHalt
     }
 }
 
-/// `ttd_calls`: every call to the functions `patterns` name, typed.
+/// `ttd_calls`: every call to the functions `patterns` name, typed, and with `decode` each call
+/// to a function with a declared signature decoded by it.
 pub(crate) fn calls(
     e: &DebugEngine,
     budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
     patterns: Vec<String>,
     limit: usize,
+    decode: bool,
 ) -> Result<Output, Failed> {
     let Some(budget_ms) = budget() else {
         return Ok(no_time_for_calls(patterns));
     };
     let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
     let listing = e.ttd_calls(&refs, limit, budget_ms).map_err(ttd_failed)?;
+    let mut calls: Vec<structured::TtdCallRecord> = listing
+        .records
+        .iter()
+        .map(|call| call_record(e, budget, call))
+        .collect();
+    let decode = match decode {
+        true => decode_calls(e, budget, halt, &listing.records, &mut calls)?,
+        false => None,
+    };
     let report = structured::TtdCallList {
         patterns,
-        calls: listing
-            .records
-            .iter()
-            .map(|call| call_record(e, budget, call))
-            .collect(),
+        calls,
         total: listing.total,
         complete: listing.complete,
         halted: listing_halt(&listing),
+        decode,
     };
     Ok(Output::typed(render_calls(&report), report))
+}
+
+/// The target as [`ttd_args`] reads it, at the replay's current position.
+struct ReplayMachine<'a> {
+    e: &'a DebugEngine,
+    budget: &'a dyn Fn() -> Option<u32>,
+}
+
+impl ttd_args::Machine for ReplayMachine<'_> {
+    fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+        self.e.read_memory(address, size).ok()
+    }
+    fn register(&self, name: &str) -> Option<u64> {
+        self.e.integer_register(name).ok()
+    }
+    fn symbol(&self, address: u64) -> Option<String> {
+        symbol_text(self.e, self.budget, address)
+    }
+}
+
+/// Each listed call to a function with a declared signature, decoded by it (`FOLLOWUPS.md` item
+/// 143): the arguments at the call's start, the outputs at its end. `None` when no listed call's
+/// function has one, so a listing of anything else neither moves the replay nor says it did.
+fn decode_calls(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
+    calls: &[TtdCall],
+    records: &mut [structured::TtdCallRecord],
+) -> Result<Option<structured::TtdDecode>, Failed> {
+    let set = e.instruction_set();
+    let (Some(pointer), Some(pc)) = (ttd_args::pointer_width(set), ttd_args::program_counter(set))
+    else {
+        return Ok(None);
+    };
+    let known: Vec<(usize, ttd_args::Signature)> = calls
+        .iter()
+        .enumerate()
+        .filter_map(|(index, call)| Some((index, ttd_args::signature(&call.function)?)))
+        .collect();
+    if known.is_empty() {
+        return Ok(None);
+    }
+    let ((decoded, halted, failed), landing) = e
+        .ttd_excursion(|e| {
+            let machine = ReplayMachine { e, budget };
+            let mut decoded = Vec::new();
+            for (index, signature) in &known {
+                if let Some(why) = halt() {
+                    return (decoded, Some(why), None);
+                }
+                match decode_call(e, &machine, set, pointer, pc, &calls[*index], signature) {
+                    Ok(call) => decoded.push((*index, call)),
+                    Err(error) => return (decoded, None, Some(error.to_string())),
+                }
+            }
+            (decoded, None, None)
+        })
+        .map_err(ttd_failed)?;
+    let count = decoded.len() as u64;
+    for (index, (arguments, returned)) in decoded {
+        records[index].arguments = Some(arguments);
+        records[index].returned = returned;
+    }
+    Ok(Some(structured::TtdDecode {
+        known: known.len() as u64,
+        decoded: count,
+        halted,
+        failed,
+        replay: landing.into(),
+    }))
+}
+
+/// One call: its words read where the calling convention puts them at the start, its inputs
+/// read there, and — when it returned — its outputs and return value read at the end.
+///
+/// The start is checked to be the function's entry before its stack is read, because on x86 and
+/// x64 where the stack arguments sit depends on whether the return address has been pushed.
+fn decode_call(
+    e: &DebugEngine,
+    machine: &ReplayMachine,
+    set: dbgscope::dbgeng::InstructionSet,
+    pointer: u64,
+    pc: &str,
+    call: &TtdCall,
+    signature: &ttd_args::Signature,
+) -> Result<(Vec<structured::TtdArgument>, Option<String>), DbgEngError> {
+    use ttd_args::Machine as _;
+    e.ttd_seek(call.start)?;
+    let at_entry = machine.register(pc) == Some(call.function_address);
+    let words = signature.entry_words(set, at_entry, machine);
+    let mut arguments = signature.at_call(&words, pointer, machine);
+    let mut returned = None;
+    if let Some(raw) = call.return_value {
+        if signature.reads_at_return(pointer) {
+            e.ttd_seek(call.end)?;
+            signature.at_return(&words, pointer, machine, &mut arguments);
+        }
+        returned = signature.returned(raw, pointer, machine);
+    }
+    let arguments = arguments
+        .into_iter()
+        .map(|argument| structured::TtdArgument {
+            name: argument.name,
+            value: argument.word.map(addr),
+            meaning: argument.meaning,
+            at_return: argument.at_return,
+            unchanged: argument.unchanged,
+        })
+        .collect();
+    Ok((arguments, returned))
 }
 
 fn no_time_for_calls(patterns: Vec<String>) -> Output {
@@ -137,6 +261,7 @@ fn no_time_for_calls(patterns: Vec<String>) -> Output {
         total: 0,
         complete: false,
         halted: Some(WalkHalt::Deadline),
+        decode: None,
     };
     Output::typed(render_calls(&report), report)
 }
@@ -153,6 +278,8 @@ fn call_record(
         caller: symbol_text(e, budget, call.return_address),
         return_value: call.return_value.map(addr),
         parameters: call.parameters.iter().copied().map(addr).collect(),
+        arguments: None,
+        returned: None,
         thread_id: call.thread_id,
         unique_thread_id: call.unique_thread_id,
         start: call.start.to_string(),
@@ -172,24 +299,63 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
         )
     );
     for call in &report.calls {
-        let returned = call
-            .return_value
-            .as_deref()
-            .map(|value| format!(" -> {value}"))
-            .unwrap_or_default();
+        let returned = match (call.return_value.as_deref(), call.returned.as_deref()) {
+            (Some(value), Some(meaning)) if !meaning.starts_with("0x") => {
+                format!(" -> {meaning} ({value})")
+            }
+            (Some(value), _) => format!(" -> {value}"),
+            (None, _) => String::new(),
+        };
         let caller = call
             .caller
             .as_deref()
             .map(|caller| format!(" from {caller}"))
             .unwrap_or_default();
+        let arguments = match &call.arguments {
+            Some(arguments) => arguments
+                .iter()
+                .map(|argument| {
+                    let shown = argument
+                        .meaning
+                        .as_deref()
+                        .or(argument.value.as_deref())
+                        .unwrap_or("?");
+                    format!("{}={shown}", argument.name)
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => call.parameters.join(", "),
+        };
         out.push_str(&format!(
-            "{:>12} .. {:<12} tid {:#x}  {}({}){returned}{caller}\n",
-            call.start,
-            call.end,
-            call.thread_id,
-            call.function,
-            call.parameters.join(", "),
+            "{:>12} .. {:<12} tid {:#x}  {}({arguments}){returned}{caller}\n",
+            call.start, call.end, call.thread_id, call.function,
         ));
+        for argument in call.arguments.iter().flatten() {
+            if let Some(at_return) = &argument.at_return {
+                out.push_str(&format!(
+                    "{:>28}{} at return: {at_return}{}\n",
+                    "",
+                    argument.name,
+                    if argument.unchanged {
+                        " (unchanged since the call: the recording may not hold the write)"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+        }
+    }
+    if let Some(decode) = &report.decode {
+        out.push_str(&format!(
+            "Arguments decoded for {} of {} calls to a function with a declared signature",
+            decode.decoded, decode.known
+        ));
+        out.push_str(&match (&decode.failed, decode.halted) {
+            (Some(why), _) => format!("; a read failed: {why}.\n"),
+            (None, Some(halt)) => format!("; the decoding {}.\n", halt.phrase()),
+            (None, None) => ".\n".into(),
+        });
+        out.push_str(&replay_line(&decode.replay));
     }
     out
 }

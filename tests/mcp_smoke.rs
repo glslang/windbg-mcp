@@ -2903,6 +2903,10 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// and `ttd_console` 1,137 B; the other 793 B are `limit` on `ttd_calls`, `ttd_memory` and
 /// `ttd_events` and `mode`'s letters on `ttd_memory`, which is what lets a caller page a listing
 /// that used to come back whole and uncounted. The new ceiling leaves 3,696 B (2.0%).
+///
+/// **Decoded call arguments stay under 189,000** (2026-12-14, `FOLLOWUPS.md` item 143). No new
+/// tool: `ttd_calls` gains 225 B of description and 162 B for its `decode` argument, moving the
+/// surface 185,304 -> 185,691 B. The ceiling retains 3,309 B (1.8%).
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3159,6 +3163,10 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// none (`ttd_calls` 924 -> 3,458 B, `ttd_memory` 1,077 -> 3,740 B, `ttd_events` 697 -> 3,427
 /// B) move the payload 558,002 -> 574,563 B; the other two bytes are array commas. 12,421 B of
 /// it is output schema. The new ceiling leaves 11,437 B (2.0%).
+///
+/// **Decoded call arguments stay under 586,000** (2026-12-14, item 143). `ttd_calls` moves
+/// 3,458 -> 4,783 B, 938 B of it the output schema's decoded fields, and the payload 574,563 ->
+/// 575,888 B. The ceiling retains 10,112 B (1.7%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24379,6 +24387,279 @@ fn ttd_console_reads_back_what_the_recorded_program_printed() {
             .flatten()
             .any(|write| write["stream"] == "other" && write["text"] == "payload"),
         "asked for every handle, the file write is there: {all}"
+    );
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// A `0x`-prefixed hex word, as a listing writes an address or a handle.
+fn hex(text: &str) -> Option<u64> {
+    u64::from_str_radix(text.strip_prefix("0x")?, 16).ok()
+}
+
+/// One decoded argument of a listed call, by the parameter's declared name.
+fn argument<'a>(call: &'a Value, name: &str) -> &'a Value {
+    call["arguments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|argument| argument["name"] == name)
+        .unwrap_or_else(|| panic!("`{name}` is decoded: {call}"))
+}
+
+/// `ttd_calls` for one function, every decoded call printed as the signature reads it, so a
+/// failing run says what the recording held.
+fn decoded_calls(server: &mut Server, session: &str, function: &str) -> Value {
+    let listing = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": session, "function": function }),
+        TARGET_STEP,
+    );
+    println!("{function}: {}", listing["decode"]);
+    for call in listing["calls"].as_array().into_iter().flatten() {
+        let arguments: Vec<String> = call["arguments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| {
+                let at_return = match a["at_return"].as_str() {
+                    Some(after) if a["unchanged"] == true => format!(" -> {after} (unchanged)"),
+                    Some(after) => format!(" -> {after}"),
+                    None => String::new(),
+                };
+                format!(
+                    "{}={}{at_return}",
+                    a["name"].as_str().unwrap_or_default(),
+                    a["meaning"].as_str().or(a["value"].as_str()).unwrap_or("?")
+                )
+            })
+            .collect();
+        println!(
+            "  {} ({} words) -> {}",
+            arguments.join(", "),
+            call["parameters"].as_array().map_or(0, Vec::len),
+            call["returned"]
+        );
+    }
+    listing
+}
+
+/// The listed calls whose `name` argument reads as `meaning`.
+fn calls_where<'a>(listing: &'a Value, name: &str, meaning: &str) -> Vec<&'a Value> {
+    listing["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| {
+            call["arguments"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|a| a["name"] == name && a["meaning"] == meaning)
+        })
+        .collect()
+}
+
+/// `FOLLOWUPS.md` item 143: what a known API was passed and returned, decoded from the recording
+/// alone by the function's declared signature.
+///
+/// Every value asserted is one the fixture passes or the system returns for it: the file it
+/// creates and then reads back, the two registry keys it opens, the page it allocates and makes
+/// executable. Three things are shown that a call record's argument words cannot: the arguments
+/// past the four words TTD's record carries without type information (`CreateFileW` takes
+/// seven), what those words *mean* (a path, `GENERIC_WRITE`, `HKEY_LOCAL_MACHINE`,
+/// `ERROR_FILE_NOT_FOUND`), and an output read where the call left it (the key handle, the old
+/// protection).
+#[test]
+fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "arguments") else {
+        return;
+    };
+
+    let creates = decoded_calls(&mut server, &session, "kernelbase!CreateFileW");
+    let ours = calls_where(&creates, "lpFileName", "\"ttd-fixture-output.txt\"");
+    assert_eq!(ours.len(), 2, "the fixture opens its file twice: {creates}");
+    let (written, read) = (ours[0], ours[1]);
+    let words = written["parameters"].as_array().expect("words is a list");
+    assert_eq!(
+        written["arguments"].as_array().map(Vec::len),
+        Some(7),
+        "every declared argument: {written}"
+    );
+    assert!(
+        words.len() < 7,
+        "the record alone carries fewer words than the call took: {written}"
+    );
+    for (index, word) in words.iter().enumerate() {
+        assert_eq!(
+            written["arguments"][index]["value"], *word,
+            "the convention's word agrees with the record's: {written}"
+        );
+    }
+    for (name, meaning) in [
+        ("dwDesiredAccess", "GENERIC_WRITE"),
+        ("dwShareMode", "FILE_SHARE_NONE"),
+        ("lpSecurityAttributes", "NULL"),
+        ("dwCreationDisposition", "CREATE_ALWAYS"),
+        ("dwFlagsAndAttributes", "FILE_ATTRIBUTE_NORMAL"),
+        ("hTemplateFile", "NULL"),
+    ] {
+        assert_eq!(argument(written, name)["meaning"], meaning, "{written}");
+    }
+    for (name, meaning) in [
+        ("dwDesiredAccess", "GENERIC_READ"),
+        ("dwShareMode", "FILE_SHARE_READ"),
+        ("dwCreationDisposition", "OPEN_EXISTING"),
+    ] {
+        assert_eq!(argument(read, name)["meaning"], meaning, "{read}");
+    }
+    assert!(
+        written["returned"]
+            .as_str()
+            .is_some_and(|h| h.starts_with("0x")),
+        "a handle, not INVALID_HANDLE_VALUE: {written}"
+    );
+    assert_eq!(creates["decode"]["decoded"], creates["decode"]["known"]);
+    assert_eq!(
+        creates["decode"]["replay"]["rewound"], true,
+        "decoding moves the replay, and it is put back: {creates}"
+    );
+
+    // The native call underneath: the path two pointers deep, the arguments past ARM64's eight
+    // registers read from the stack (`CreateOptions` is the ninth), and the handle it wrote back
+    // the same one `CreateFileW` returned.
+    let native = decoded_calls(&mut server, &session, "ntdll!NtCreateFile");
+    let opened: Vec<&Value> = native["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| {
+            argument(call, "ObjectAttributes")["meaning"]
+                .as_str()
+                .is_some_and(|m| m.contains("ObjectName=&\"ttd-fixture-output.txt\""))
+        })
+        .collect();
+    assert_eq!(opened.len(), 2, "{native}");
+    for ((call, create), (disposition, information)) in opened.iter().zip([written, read]).zip([
+        ("FILE_OVERWRITE_IF", "&{Information=2}"),
+        ("FILE_OPEN", "&{Information=1}"),
+    ]) {
+        assert_eq!(argument(call, "CreateDisposition")["meaning"], disposition);
+        assert!(
+            argument(call, "CreateOptions")["meaning"]
+                .as_str()
+                .is_some_and(|m| m.contains("FILE_NON_DIRECTORY_FILE")),
+            "an argument from the stack: {call}"
+        );
+        assert_eq!(
+            argument(call, "FileHandle")["at_return"].as_str(),
+            create["returned"]
+                .as_str()
+                .map(|h| format!("&{h}"))
+                .as_deref(),
+            "the handle the native call wrote is the one the Win32 call returned: {call}"
+        );
+        // The kernel writes the status block, and whether the replay shows what it wrote at the
+        // return is not fixed: on recordings of this one fixture the second call's read back
+        // once as FILE_OPENED and once as the zeros it held before the call. So the claim is the
+        // pair — the value the kernel wrote, or the flag saying the replay may not hold it.
+        let status = argument(call, "IoStatusBlock");
+        assert!(
+            status["at_return"] == information || status["unchanged"] == true,
+            "FILE_CREATED, then FILE_OPENED, or flagged: {call}"
+        );
+        assert_eq!(call["returned"], "STATUS_SUCCESS");
+    }
+
+    // What the kernel wrote into a buffer, as the replay shows it at the return. TTD records the
+    // program's own reads and writes, never the kernel's, so the bytes `ReadFile` filled are in
+    // the recording only once the program reads them, and are not reliably shown at a position
+    // before that read: the buffer this program compares afterwards read back as `"payload"` on
+    // one recording and as its pre-call zeros, flagged, on another. The first buffer is read by
+    // nothing at all, so its bytes cannot be in the recording, and it reads back unchanged on
+    // every one. `lpNumberOfBytesRead` is written in user mode by `ReadFile` itself, so it is
+    // recorded and always reads back.
+    let reads = decoded_calls(&mut server, &session, "kernelbase!ReadFile");
+    let first = calls_where(&reads, "nNumberOfBytesToRead", "4");
+    let second = calls_where(&reads, "nNumberOfBytesToRead", "16");
+    let (first, second) = (
+        first.first().expect("the first read is listed"),
+        second.first().expect("the second read is listed"),
+    );
+    assert_eq!(argument(first, "lpNumberOfBytesRead")["at_return"], "&4");
+    assert_eq!(argument(second, "lpNumberOfBytesRead")["at_return"], "&3");
+    let filled = argument(second, "lpBuffer");
+    assert!(
+        filled["at_return"]
+            .as_str()
+            .is_some_and(|b| b.starts_with("\"oad\\0"))
+            || filled["unchanged"] == true,
+        "what the kernel wrote, or flagged: {filled}"
+    );
+    let unread = argument(first, "lpBuffer");
+    assert_eq!(
+        unread["at_return"], "\"\\0\\0\\0\\0\"",
+        "never `payl`, which nothing read: {unread}"
+    );
+    assert_eq!(unread["unchanged"], true, "{unread}");
+
+    let opens = decoded_calls(&mut server, &session, "advapi32!RegOpenKeyExW");
+    let present = calls_where(
+        &opens,
+        "lpSubKey",
+        "\"SOFTWARE\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\"",
+    );
+    let present = present.first().expect("the present key's open is listed");
+    assert_eq!(argument(present, "hKey")["meaning"], "HKEY_LOCAL_MACHINE");
+    assert_eq!(argument(present, "samDesired")["meaning"], "KEY_READ");
+    assert_eq!(present["returned"], "NO_ERROR", "{present}");
+    let key = argument(present, "phkResult");
+    assert!(
+        key["at_return"].as_str().is_some_and(|k| k != "&NULL") && key["unchanged"].is_null(),
+        "the key the call wrote back, read at its return: {key}"
+    );
+    let absent = calls_where(&opens, "lpSubKey", "\"Software\\\\ttd-fixture-absent\"");
+    let absent = absent.first().expect("the absent key's open is listed");
+    assert_eq!(argument(absent, "hKey")["meaning"], "HKEY_CURRENT_USER");
+    assert_eq!(absent["returned"], "ERROR_FILE_NOT_FOUND", "{absent}");
+
+    // The stub page: allocated read-write, then made executable — the two calls joined by the
+    // address one returned and the other was passed. The old protection is written by the
+    // kernel into a variable this program never reads, so like the unread buffer above it
+    // reads back as it was at the call, and says so.
+    let allocs = decoded_calls(&mut server, &session, "kernelbase!VirtualAlloc");
+    let alloc = calls_where(&allocs, "flAllocationType", "MEM_COMMIT | MEM_RESERVE");
+    let alloc = alloc
+        .iter()
+        .find(|call| argument(call, "flProtect")["meaning"] == "PAGE_READWRITE")
+        .expect("the stub page's allocation is listed");
+    let page = alloc["returned"].as_str().and_then(hex);
+    assert!(page.is_some_and(|p| p != 0), "{alloc}");
+    let protects = decoded_calls(&mut server, &session, "kernelbase!VirtualProtect");
+    let protect = calls_where(&protects, "flNewProtect", "PAGE_EXECUTE_READ")
+        .into_iter()
+        .find(|call| argument(call, "lpAddress")["value"].as_str().and_then(hex) == page)
+        .expect("the stub page's protect is listed, at the page allocated");
+    let old = argument(protect, "lpflOldProtect");
+    assert_eq!(
+        old["at_return"], "&0",
+        "never read, so never recorded: {old}"
+    );
+    assert_eq!(old["unchanged"], true, "{old}");
+
+    let raw = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": session, "function": "kernelbase!CreateFileW", "decode": false }),
+        TARGET_STEP,
+    );
+    assert!(
+        raw["decode"].is_null() && raw["calls"][0]["arguments"].is_null(),
+        "`decode: false` is the listing alone: {raw}"
     );
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);

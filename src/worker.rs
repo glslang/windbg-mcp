@@ -4394,15 +4394,23 @@ fn execute(
             after,
             limit as usize,
         ),
-        // The clock rather than one reading of it: each row's symbol is looked up after the
-        // listing, inside what is left.
+        // The clock rather than one reading of it: each row's symbol is looked up, and each call
+        // decoded, after the listing, inside what is left.
         EngineOp::TtdCalls {
             patterns,
             limit,
+            decode,
             patience_ms,
         } => {
             let clock = WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent());
-            ttd_analysis::calls(e, &|| clock.budget_ms(), patterns, limit as usize)
+            ttd_analysis::calls(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                patterns,
+                limit as usize,
+                decode,
+            )
         }
         EngineOp::TtdMemory {
             start,
