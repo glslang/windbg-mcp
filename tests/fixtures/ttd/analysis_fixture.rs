@@ -10,7 +10,12 @@
 //! * **which file it created**: `ttd-fixture-output.txt`, relative, so it lands in the recorder's
 //!   working directory, written once and closed;
 //! * **where its unpacked code is**: a page allocated read-write, filled with a stub, made
-//!   executable and called.
+//!   executable and called;
+//! * **what its API calls were passed and returned** (`FOLLOWUPS.md` item 143): the file opened
+//!   twice — written, then read back in two `ReadFile`s, the first into a buffer the program
+//!   never reads — and two registry keys opened, one present and one absent, so a decoded
+//!   listing has a path, flag words, a handle written back, a success, a named failure and a
+//!   kernel write the recording never saw to show, all known here.
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -40,16 +45,42 @@ unsafe extern "system" {
         template: Handle,
     ) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
+    fn ReadFile(
+        file: Handle,
+        buffer: *mut u8,
+        len: u32,
+        read: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
     fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
     fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
     fn FlushInstructionCache(process: Handle, address: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> Handle;
 }
 
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(
+        key: Handle,
+        subkey: *const u16,
+        options: u32,
+        access: u32,
+        result: *mut Handle,
+    ) -> u32;
+    fn RegCloseKey(key: Handle) -> u32;
+}
+
 const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
 const STD_ERROR_HANDLE: u32 = -12i32 as u32;
 const GENERIC_WRITE: u32 = 0x4000_0000;
+const GENERIC_READ: u32 = 0x8000_0000;
+const FILE_SHARE_READ: u32 = 1;
 const CREATE_ALWAYS: u32 = 2;
+const OPEN_EXISTING: u32 = 3;
+const KEY_READ: u32 = 0x2_0019;
+/// `(HKEY)(ULONG_PTR)(LONG)0x80000002`: sign-extended, as the SDK header spells it.
+const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
+const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const MEM_COMMIT_AND_RESERVE: u32 = 0x3000;
 const PAGE_READWRITE: u32 = 0x04;
@@ -142,6 +173,79 @@ fn create_output_file() {
     unsafe { CloseHandle(file) };
 }
 
+/// Reads back what [`create_output_file`] wrote, in two reads. The kernel fills both buffers;
+/// the program compares the second after its call returns, which is the first read of those
+/// bytes in user mode, and never reads the first at all.
+#[inline(never)]
+fn read_output_file() -> bool {
+    let name: Vec<u16> = "ttd-fixture-output.txt\0".encode_utf16().collect();
+    let mut unread = [0u8; 4];
+    let mut buffer = [0u8; 16];
+    let (mut first, mut read) = (0u32, 0u32);
+    // SAFETY: `name` is NUL-terminated and outlives the call; both buffers and both counts
+    // outlive the `ReadFile`s, each given its buffer's length; the handle is closed once.
+    unsafe {
+        let file = CreateFileW(
+            name.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        ReadFile(
+            file,
+            unread.as_mut_ptr(),
+            unread.len() as u32,
+            &mut first,
+            std::ptr::null_mut(),
+        );
+        ReadFile(
+            file,
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            &mut read,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(file);
+    }
+    buffer.get(..read as usize) == Some(&b"oad"[..])
+}
+
+/// Opens a key every Windows has and one no Windows has, and closes the one that opened.
+#[inline(never)]
+fn open_registry_keys() -> (u32, u32) {
+    let present: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
+        .encode_utf16()
+        .collect();
+    let absent: Vec<u16> = "Software\\ttd-fixture-absent\0".encode_utf16().collect();
+    let mut key: Handle = std::ptr::null_mut();
+    let mut missing: Handle = std::ptr::null_mut();
+    // SAFETY: both names are NUL-terminated and outlive the calls; each result is written by
+    // the call it is passed to, and only a key that opened is closed.
+    unsafe {
+        let opened = RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE as Handle,
+            present.as_ptr(),
+            0,
+            KEY_READ,
+            &mut key,
+        );
+        if opened == 0 {
+            RegCloseKey(key);
+        }
+        let failed = RegOpenKeyExW(
+            HKEY_CURRENT_USER as Handle,
+            absent.as_ptr(),
+            0,
+            KEY_READ,
+            &mut missing,
+        );
+        (opened, failed)
+    }
+}
+
 /// Allocates a read-write page, writes [`STUB`] into it, makes it executable and calls it.
 #[inline(never)]
 fn run_unpacked_stub() -> u32 {
@@ -184,6 +288,8 @@ fn main() {
     write(stdout, &copied);
 
     create_output_file();
+    std::hint::black_box(read_output_file());
+    std::hint::black_box(open_registry_keys());
 
     let returned = run_unpacked_stub();
     write(stdout, format!("ttd-fixture: stub returned {returned:x}\n").as_bytes());

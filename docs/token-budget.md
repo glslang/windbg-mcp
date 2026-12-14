@@ -359,16 +359,16 @@ None of these is a bug. They are recorded because they were invisible, and
    | `managed` | 3 | 4,160 | 2.2% |
    | `securekernel` | 23 | 35,972 | 19.4% |
    | `exec` | 14 | 22,844 | 12.3% |
-   | `session` | 11 | 18,290 | 9.9% |
+   | `session` | 11 | 18,290 | 9.8% |
    | `inspect` | 22 | 39,655 | 21.4% |
-   | `batch` | 1 | 10,296 | 5.6% |
+   | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 11 | 10,719 | 5.8% |
+   | `ttd` | 11 | 11,106 | 6.0% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 85 | 145,172 |
-   | `all` | 111 | 185,304 |
+   | *(absent)* | 85 | 145,559 |
+   | `all` | 111 | 185,691 |
    | `session,inspect,exec,crash` | 50 | 87,341 |
    | `session,inspect,crash` | 36 | 64,344 |
    | `crash` | 14 | 24,597 |
@@ -554,6 +554,12 @@ None of these is a bug. They are recorded because they were invisible, and
    **558,002 -> 574,563 B**, 12,421 B of it output schema; the wire ceiling moves **570,000 ->
    586,000 B**, leaving 11,437 B (2.0%). The server's instructions name both new tools in their
    TTD sentence and come to **2,044 B** of the 2,048 a client reads.
+
+   Decoded call arguments (item 143) add no tool: `ttd_calls` gains a `decode` argument and a
+   sentence saying which calls it decodes, **225 B** of description and **162 B** of input schema,
+   so the surface moves **185,304 -> 185,691 B**. Neither ceiling moves — 3,309 B (1.8%) are left
+   under the model ceiling — and on the wire the row's decoded fields add 938 B of output schema,
+   moving the payload **574,563 -> 575,888 B** and leaving 10,112 B (1.7%).
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

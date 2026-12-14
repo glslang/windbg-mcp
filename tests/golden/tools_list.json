@@ -3651,6 +3651,7 @@
         "root": "object"
       },
       "params": [
+        "decode: boolean|null",
         "function: string",
         "limit: integer|null/uint32",
         "session_id: string|null"

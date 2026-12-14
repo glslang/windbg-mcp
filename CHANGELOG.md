@@ -28,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order. Writes to any other handle are counted and left out unless `all_handles` is set — a
   redirected stdout is still stdout — and a call that failed or never returned is marked and kept
   out of the joined streams; output made by direct system call is not seen.
+- **`ttd_calls` decodes what a known API was passed and returned** (`FOLLOWUPS.md` item 143). A
+  call to one of 190 file, registry, process, memory, module, pipe, network, service, token and
+  crypto functions — 161 Win32 and 29 `Nt*`, a `Zw` name read as its `Nt` twin — carries
+  `arguments`: every declared parameter by name, read by the calling convention at the call's
+  entry, where the record's own words stop at four when symbols carry no types (`CreateFileW`
+  takes seven, `NtCreateFile` eleven). Strings are read, a native path through its
+  `OBJECT_ATTRIBUTES`; flag words and enumerations are named, and so are pseudo-handles and
+  registry roots; structures are read two levels deep and byte buffers by their declared size.
+  Outputs are read again at the return, and `returned` names the return value (`NO_ERROR`,
+  `STATUS_SUCCESS`, `ERROR_FILE_NOT_FOUND`). The signatures are generated from Microsoft's Win32
+  and WDK metadata by `tools/winmd_signatures` and checked in. TTD records a program's own reads
+  and writes and not the kernel's, so an output only the kernel wrote can read at the return as it
+  was before the call; one that reads the same at both is marked `unchanged`. `decode: false`
+  lists the words alone, and replay is put back where it was. Only ARM64 recordings have been
+  measured; the x64 and x86 conventions are unit-tested.
 
 ### Changed
 

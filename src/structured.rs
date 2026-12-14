@@ -2387,6 +2387,15 @@ pub struct TtdCallRecord {
     /// The argument words by the calling convention: as many as the symbols declare when they
     /// carry types, otherwise TTD's default of four.
     pub parameters: Vec<String>,
+    /// Every argument by the function's declared signature, when the function is one
+    /// `ttd_calls` has a signature for and the call was decoded: one per declared parameter,
+    /// however many [`Self::parameters`] holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Vec<TtdArgument>>,
+    /// [`Self::return_value`] by the declared return type — a status or error code named, a
+    /// failed handle as `INVALID_HANDLE_VALUE` — when the call was decoded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<String>,
     /// The operating system's thread id.
     pub thread_id: u32,
     /// TTD's own thread id, never reused within a recording.
@@ -2395,6 +2404,48 @@ pub struct TtdCallRecord {
     pub start: String,
     /// The return.
     pub end: String,
+}
+
+/// One argument of a call, by the function's declared signature (`ttd_calls`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdArgument {
+    /// The parameter's name, as the API declares it.
+    pub name: String,
+    /// The word passed, read by the calling convention at the function's entry. Absent when it
+    /// could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The word by the parameter's type, read at the call: a string or structure followed, a
+    /// flag word or handle named. Absent for an output, which means nothing until the return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meaning: Option<String>,
+    /// For an output or in-out pointer: what it pointed at when the call returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_return: Option<String>,
+    /// The output held the same bytes at the return as at the call. TTD records only the
+    /// program's own reads and writes, so a value the kernel wrote is in the recording only from
+    /// the program's first read of it: [`Self::at_return`] may then be what the memory held
+    /// before the call rather than what the call put there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+/// How far a call listing's arguments were decoded (`ttd_calls`). Present only when a listed
+/// call's function has a declared signature and decoding was not turned off.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdDecode {
+    /// How many listed calls are to a function with a declared signature.
+    pub known: u64,
+    /// How many of those were decoded. Fewer when the time ran out or a read failed.
+    pub decoded: u64,
+    /// What stopped the decoding, when something did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+    /// The failure that stopped the decoding, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Where the replay was put back to: decoding moves it to each call and its return.
+    pub replay: ReplayLanding,
 }
 
 /// The calls a TTD call query found, and how many there were (`ttd_calls`).
@@ -2413,6 +2464,9 @@ pub struct TtdCallList {
     /// What stopped it, when something did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halted: Option<WalkHalt>,
+    /// How far the calls' arguments were decoded, when any could be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decode: Option<TtdDecode>,
 }
 
 /// What a recorded memory access did.

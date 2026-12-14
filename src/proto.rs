@@ -427,10 +427,12 @@ pub enum EngineOp {
         limit: u32,
         patience_ms: u32,
     },
-    /// Every call to the functions `patterns` name, across a TTD replay, as values.
+    /// Every call to the functions `patterns` name, across a TTD replay, as values; with `decode`,
+    /// each call to a function with a declared signature decoded by it.
     TtdCalls {
         patterns: Vec<String>,
         limit: u32,
+        decode: bool,
         patience_ms: u32,
     },
     /// Every access of the kinds `access` (TTD's `rwec` letters) names to `[start, end)`, across
@@ -1675,6 +1677,7 @@ mod tests {
             EngineOp::TtdCalls {
                 patterns: vec!["kernelbase!WriteFile".into()],
                 limit: 50,
+                decode: true,
                 patience_ms: 0,
             },
             EngineOp::TtdMemory {

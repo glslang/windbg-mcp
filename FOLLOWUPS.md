@@ -91,7 +91,6 @@ reopen it). An unmarked line is simply open.
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
-- [Item 143](#143-windbg-mcp-a-ttd-call-carries-its-argument-words-not-what-they-name) — [windbg-mcp] A TTD call carries its argument words, not what they name
 - [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position) — [windbg-mcp] A trace's handles and memory map are not answerable at a position
 - [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran) — [windbg-mcp] Code a recorded program wrote and then ran
 
@@ -2492,26 +2491,6 @@ written.
 - **Where it picks up:** `src/ttd_analysis.rs` (`trace_one`, `adjacent_register_write`,
   `scan_for_writer`) and dbgscope's `ttd_previous_access`, `ttd_accesses_in`.
 
-## 143. [windbg-mcp] A TTD call carries its argument words, not what they name
-
-**What happens.** A call record's `Parameters` are machine words. `CreateFileW`'s first one is a
-pointer to the path, and reading the path is a second round trip: travel to the call, read the
-string, travel back. For an agent tracing what a program touched — files, registry keys, pipes —
-every interesting argument is behind a pointer, and the out-parameters (a handle written back, a
-size) are only readable at the return.
-
-- **What would close it:** a typed decode of the arguments for the APIs where the meaning is fixed
-  by the ABI — strings read at the call, out-parameters read at the return, flag words named —
-  driven by a signature table this server owns, built from Microsoft's Win32 metadata and the
-  native-API headers rather than from IDA's type libraries or anyone's index files. Two facts to
-  carry from the start: Microsoft TTD records a program's own reads and writes, so a buffer the
-  kernel filled is visible only once the program reads it, and an out-parameter that reads the same
-  at the call and the return may be one the recording never saw written.
-- **Why deferred:** the table is a project of its own (scope, licensing of the sources, how it is
-  generated and checked in). The read-at-a-position half it needs has landed with items 141 and
-  145, on the few APIs whose shapes `ttd_console` hard-codes.
-- **Where it picks up:** the reads `ttd_console` (item 145) makes at a call's start.
-
 ## 144. [windbg-mcp] A trace's handles and memory map are not answerable at a position
 
 **What happens.** `handles` and `virtual_memory` answer about a live process or a dump; a recording
@@ -2531,7 +2510,12 @@ unpacked code is found.
   the result rather than discover later: a query on the `ntdll` stubs does not see a direct or indirect system call made
   from anywhere else, which is common in exactly the programs this is for. The result has to say
   its source is the stubs.
-- **Where it picks up:** the stub counts above, and item 143's read-at-call machinery.
+- **Where it picks up:** the stub counts above, and item 143's decoder (`src/ttd_args.rs`, now in
+  [`DONE.md`](./DONE.md)), which already reads `NtCreateFile`'s object name at the call and the
+  handle it writes back at the return, and names `NtAllocateVirtualMemory`'s and
+  `NtMapViewOfSection`'s protections. Two of the calls a timeline needs are not in Microsoft's
+  metadata and so not in its table: `NtProtectVirtualMemory`, the commonest call in the counts
+  above, and `NtQueryAttributesFile`; they would be declared by hand or read as raw words.
 
 ## 146. [windbg-mcp] Code a recorded program wrote and then ran
 

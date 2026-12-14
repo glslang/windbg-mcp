@@ -26,8 +26,8 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 85 | 145,172 B |
-| `all` | 111 | 185,304 B |
+| *(absent)* — ordinary groups | 85 | 145,559 B |
+| `all` | 111 | 185,691 B |
 | `session,inspect,exec,crash` | 50 | 87,341 B |
 | `session,inspect,crash` | 36 | 64,344 B |
 | `crash` | 14 | 24,597 B |
@@ -148,7 +148,10 @@ position and stop reason, where `execute` answers with debugger text and one app
 `@$cursession.TTD.{Calls,Memory}` (every call to a function / every access to an address range) and
 `@$curprocess.TTD.Events` (the module/thread/exception timeline). Each answers with records as
 values, in trace order, and with `total` — every record the query found — beside the `limit` it
-returned, so a cut list says what it left out. Two tools are built on them. `ttd_console` reads
+returned, so a cut list says what it left out. `ttd_calls` also decodes a call to any function in
+`src/ttd_signatures.json` — generated from Microsoft's Win32 and WDK metadata by
+`tools/winmd_signatures` and checked in — reading its arguments by the calling convention at the
+call and its outputs again at the return (`src/ttd_args.rs`). Two tools are built on them. `ttd_console` reads
 every `WriteFile`/`WriteConsole` call at the position it was made and attributes it to a stream
 by the standard handles the process held then. `ttd_origin` walks a value back writer by writer —
 `PrevMemoryAccess` for memory, `PrevRegisterWrite` under every name that reaches the bytes for a

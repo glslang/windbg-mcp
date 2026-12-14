@@ -52,7 +52,14 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   `ttd_calls { "function": "kernelbase!CreateFileW" }` — each call as values, in trace order:
   start and end position, thread, caller, argument words, return value. `total` counts every call
   the query found, so a `limit` (default 50) below it says how many you did not get. Wildcards work
-  (`"ntdll!Nt*"`). To filter or project, use `dx` LINQ:
+  (`"ntdll!Nt*"`). A call to one of about 190 known Win32 and `Nt*` APIs — files, registry,
+  processes, memory, modules, pipes, network, crypto — also comes back decoded: every argument by
+  name, strings read, flags named, outputs read again at the return, the return value named
+  (`NO_ERROR`, `STATUS_OBJECT_NAME_NOT_FOUND`). An output marked `unchanged` read the same at the
+  return as at the call; for a buffer the kernel filled that usually means the recording does not
+  hold the write, not that nothing was written — `ttd_memory` with `mode: "r"` on the buffer finds
+  where the program first read it, and what it read. `decode: false` gives the words alone.
+  To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
 - **Accesses to a memory range:**
   `ttd_memory { "address": "0x...", "size": 14, "mode": "w" }` — each access with its kind,
