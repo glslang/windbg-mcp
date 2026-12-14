@@ -12270,7 +12270,9 @@ functions the list wanted — `NtQueryAttributesFile`, `NtSuspendThread`, `NtRes
 `NtProtectVirtualMemory` — and the generator refuses a name it cannot find, so those four are named
 in `functions.txt`'s header rather than declared by hand. One more is left out on purpose and named
 there: `GetModuleHandleExW`, whose `lpModuleName` is an address inside the module rather than its
-name when `dwFlags` says so, which a declared type cannot express.
+name when `dwFlags` says so, which a declared type cannot express. For the same reason the generator
+keeps `SECURITY_DESCRIPTOR` opaque, so it shows as its address: its own `Control` says whether its
+`Owner`, `Group`, `Sacl` and `Dacl` are pointers or offsets into it.
 
 **A call is decoded only in a module that exports the function, and which modules do was
 measured.** A program's own `CreateFileW` is not the API, so the table records the module the

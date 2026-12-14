@@ -28,6 +28,12 @@ use windows_metadata::{FieldAttributes, Type, TypeName, Value};
 /// structure that one points at (`OBJECT_ATTRIBUTES` to its `UNICODE_STRING`).
 const STRUCT_DEPTH: usize = 2;
 
+/// Structures kept opaque on purpose, so a pointer to one shows its address only: a field of their
+/// own decides what their other fields are, which a layout cannot say. `SECURITY_DESCRIPTOR`'s
+/// `Control` has `SE_SELF_RELATIVE` set when `Owner`, `Group`, `Sacl` and `Dacl` are offsets into
+/// the descriptor rather than pointers, which is the form a descriptor is usually passed in.
+const OPAQUE: &[&str] = &["SECURITY_DESCRIPTOR"];
+
 /// `SupportedArchitectureAttribute`'s bits. A definition carrying none is for every architecture.
 const X86: i32 = 1;
 const X64: i32 = 2;
@@ -165,6 +171,7 @@ impl<'a> Table<'a> {
                 return "status:NTSTATUS".into();
             }
             "HRESULT" => return "status:HRESULT".into(),
+            _ if OPAQUE.contains(&simple) => return format!("opaque:{simple}"),
             _ => {}
         }
         let Some(ty) = self.find(name) else {
