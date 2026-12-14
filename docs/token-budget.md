@@ -348,8 +348,8 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-14** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g5ee69b0b-dirty.486abef8` — the typed-TTD branch before it was committed; they move with
-   any edit to a description. The `managed` and `securekernel`
+   `0.25.0+g8ce882e5-dirty.7a3ba0c1` — the `ttd_calls` list fix before it was committed; they move
+   with any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
@@ -360,15 +360,15 @@ None of these is a bug. They are recorded because they were invisible, and
    | `securekernel` | 23 | 35,972 | 19.4% |
    | `exec` | 14 | 22,844 | 12.3% |
    | `session` | 11 | 18,290 | 9.8% |
-   | `inspect` | 22 | 39,655 | 21.4% |
+   | `inspect` | 22 | 39,655 | 21.3% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 11 | 11,106 | 6.0% |
+   | `ttd` | 11 | 11,217 | 6.0% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 85 | 145,559 |
-   | `all` | 111 | 185,691 |
+   | *(absent)* | 85 | 145,670 |
+   | `all` | 111 | 185,802 |
    | `session,inspect,exec,crash` | 50 | 87,341 |
    | `session,inspect,crash` | 36 | 64,344 |
    | `crash` | 14 | 24,597 |
@@ -563,6 +563,13 @@ None of these is a bug. They are recorded because they were invisible, and
    (1.7%). These figures are `tests/golden/tool_budget.json` as re-recorded on **2026-12-14** by
    the executable reporting `initialize.serverInfo.version` as `0.25.0+g48d38d5a-dirty.ea6438e8`
    — item 143's second review round before it was committed.
+
+   Splitting a list of functions on `ttd_calls` costs **111 B** of `function`'s description,
+   saying a comma-separated list is listed together and that a name matching no symbol fails the
+   whole query: the surface moves **185,691 -> 185,802 B** and the payload
+   **575,907 -> 576,018 B**, leaving 3,198 B and 9,982 B (1.7% each). These are
+   `tests/golden/tool_budget.json` as re-recorded on **2026-12-14** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+g8ce882e5-dirty.7a3ba0c1`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

@@ -243,6 +243,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ttd_calls` lists every function a comma-separated `function` names.** The list was handed to
+  TTD as one pattern, and TTD does not split it: measured on ARM64, `kernelbase!CreateFileW,
+  kernelbase!WriteFile` returned the two `CreateFileW` calls alone under a `patterns` naming both.
+  Each name is now its own pattern, and TTD lists the calls to all of them in trace order. Every
+  comma splits, including one inside a template's `<>`, because a list such as `app!pair<*,app!g`
+  leaves a `<` open before a comma that does separate two names, and TTD given that as one pattern
+  listed `g`'s calls and none of `pair`'s. A template instance whose name has a comma is named by
+  a wildcard instead (`app!pair<u64*`); given whole, its halves match no symbol and the query
+  fails.
 - **The dbgscope pin follows the dependency update that contains the scoped process/thread APIs,**
   rather than the pre-rebase commit from its merged feature branch. That update also moves
   dbgscope's coordinated `windows` / `windows-core` pair to 0.101.0. The newer COM implementation

@@ -2150,7 +2150,8 @@ pub struct RecordArgs {
 #[serde(deny_unknown_fields)]
 pub struct TtdCallsArgs {
     /// Function symbol or wildcard pattern to find calls to, e.g.
-    /// "kernelbase!CreateFileW" or "ntdll!Nt*".
+    /// "kernelbase!CreateFileW" or "ntdll!Nt*"; several, separated by commas, list their calls
+    /// together. If any one matches no symbol, the whole query fails.
     pub function: String,
     /// Most calls to return, in trace order (default 50, maximum 1000). The answer still counts
     /// every call the query found.
@@ -3498,6 +3499,33 @@ fn parse_ttd_position(text: &str) -> Result<crate::proto::TtdAt, String> {
             "`{text}` is not a TTD position: expected `Sequence:Steps` in hex, as `36:202B`"
         )),
     }
+}
+
+/// The patterns a `ttd_calls` `function` names: split at every comma, each trimmed, empty ones
+/// dropped, so no pattern TTD is given has a comma in it.
+///
+/// The list has to be split here because TTD does not split it, and says nothing when it is not.
+/// Measured on ARM64: given `kernelbase!CreateFileW,kernelbase!WriteFile` as one pattern,
+/// `TTD.Calls` returned the two `CreateFileW` calls alone, and the listing's `patterns` then named
+/// both functions; given the two as separate patterns it returned all eight calls in trace order,
+/// whichever came first.
+///
+/// **Every comma, including one inside a template's `<>`**, which costs naming such an instance
+/// exactly and is the price of never sending TTD a comma between two names. TTD does read a
+/// template's own comma: in a program calling `probe::pair<i32,u8>` once and `probe::pair<u64,i16>`
+/// twice, each name given whole found exactly its calls. But a split that kept a comma inside `<>`
+/// would keep one after any `<` left open, and a wildcard leaves one open: as one pattern,
+/// `probe!probe::pair<*,probe!probe::single` returned `single`'s one call and none of `pair`'s
+/// three, which as two patterns it returned. Split, a template's name fails loudly instead —
+/// `probe::pair<i32` and `u8>` found no symbol — and a wildcard names the instance:
+/// `probe!probe::pair<u64*` returned the two `pair<u64,i16>` calls and nothing else.
+fn ttd_call_patterns(function: &str) -> Vec<String> {
+    function
+        .split(',')
+        .map(str::trim)
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The access kinds a `ttd_memory` mode asks for, in TTD's letters. A blank mode is every access
@@ -7975,8 +8003,8 @@ impl WindbgServer {
         &self,
         Parameters(args): Parameters<TtdCallsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
-        let function = args.function.trim();
-        if function.is_empty() {
+        let patterns = ttd_call_patterns(&args.function);
+        if patterns.is_empty() {
             return typed_error(
                 ErrorCategory::InvalidArgument,
                 "`function` must name a function or a pattern, as `kernelbase!CreateFileW`".into(),
@@ -7987,7 +8015,7 @@ impl WindbgServer {
             .run(
                 args.session_id.as_deref(),
                 EngineOp::TtdCalls {
-                    patterns: vec![function.to_string()],
+                    patterns,
                     limit: args
                         .limit
                         .unwrap_or(DEFAULT_TTD_ROWS)
@@ -12174,6 +12202,34 @@ mod tests {
                 "`{expression}` is an ordinary query and must keep the handle"
             );
         }
+    }
+
+    #[test]
+    fn a_function_list_is_split_at_its_commas_and_a_name_is_not() {
+        assert_eq!(
+            ttd_call_patterns(" kernelbase!CreateFileW , kernelbase!WriteFile,ntdll!Nt* "),
+            [
+                "kernelbase!CreateFileW",
+                "kernelbase!WriteFile",
+                "ntdll!Nt*"
+            ]
+        );
+        assert_eq!(ttd_call_patterns("ntdll!NtClose"), ["ntdll!NtClose"]);
+        // A wildcard leaves a `<` open, and the comma after it still separates two names: as one
+        // pattern TTD returned `single`'s call and none of `pair`'s.
+        assert_eq!(
+            ttd_call_patterns("probe!probe::pair<*,probe!probe::single"),
+            ["probe!probe::pair<*", "probe!probe::single"]
+        );
+        // So a template's own comma splits too, and its halves match no symbol, which fails the
+        // query rather than answering it wrongly.
+        assert_eq!(
+            ttd_call_patterns("probe!probe::pair<u64,i16>"),
+            ["probe!probe::pair<u64", "i16>"]
+        );
+        // Nothing to ask for is refused rather than sent as an empty pattern.
+        assert!(ttd_call_patterns(" , ,").is_empty());
+        assert!(ttd_call_patterns("").is_empty());
     }
 
     #[test]

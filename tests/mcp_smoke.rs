@@ -2907,6 +2907,11 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// **Decoded call arguments stay under 189,000** (2026-12-14, `FOLLOWUPS.md` item 143). No new
 /// tool: `ttd_calls` gains 225 B of description and 162 B for its `decode` argument, moving the
 /// surface 185,304 -> 185,691 B. The ceiling retains 3,309 B (1.8%).
+///
+/// **A list of functions on `ttd_calls` stays under 189,000** (2026-12-14). `function`'s
+/// description gains 111 B saying a comma-separated list is listed together and that one name
+/// matching no symbol fails the whole query, moving the surface 185,691 -> 185,802 B. The ceiling
+/// retains 3,198 B (1.7%).
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3167,6 +3172,9 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// **Decoded call arguments stay under 586,000** (2026-12-14, item 143). `ttd_calls` moves
 /// 3,458 -> 4,802 B, 957 B of it the output schema's decoded fields, and the payload 574,563 ->
 /// 575,907 B. The ceiling retains 10,093 B (1.7%).
+///
+/// **The same 111 B on the wire** (2026-12-14): no output field moves, so the payload moves
+/// 575,907 -> 576,018 B and the ceiling retains 9,982 B (1.7%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24336,6 +24344,60 @@ fn ttd_console_reads_back_what_the_recorded_program_printed() {
     assert_eq!(listed.len(), 2, "`limit` keeps the first two: {calls}");
     assert_eq!(calls["total"], 6, "and the count is of all six: {calls}");
     assert_eq!(calls["complete"], true, "{calls}");
+
+    // Two functions as a list: each is its own pattern, so every call to either is listed, in
+    // trace order. Handed to TTD as one pattern, the list returned the opens alone.
+    let both = server.tool_data(
+        "ttd_calls",
+        json!({
+            "session_id": session,
+            "function": "kernelbase!CreateFileW, kernelbase!WriteFile",
+            "decode": false,
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(
+        both["patterns"],
+        json!(["kernelbase!CreateFileW", "kernelbase!WriteFile"]),
+        "{both}"
+    );
+    assert_eq!(
+        both["total"], 8,
+        "the file's two opens and all six writes: {both}"
+    );
+    let named = |function: &str| {
+        both["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|call| {
+                call["function"]
+                    .as_str()
+                    .is_some_and(|f| f.eq_ignore_ascii_case(function))
+            })
+            .count()
+    };
+    assert_eq!(named("kernelbase!CreateFileW"), 2, "{both}");
+    assert_eq!(named("kernelbase!WriteFile"), 6, "{both}");
+    let starts: Vec<(u64, u64)> = both["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|call| {
+            let start = call["start"].as_str().unwrap_or_default();
+            let parsed = start.split_once(':').and_then(|(sequence, steps)| {
+                Some((
+                    u64::from_str_radix(sequence, 16).ok()?,
+                    u64::from_str_radix(steps, 16).ok()?,
+                ))
+            });
+            parsed.unwrap_or_else(|| panic!("`{start}` is a position: {both}"))
+        })
+        .collect();
+    assert!(
+        starts.windows(2).all(|pair| pair[0] <= pair[1]),
+        "in trace order, not grouped by function: {both}"
+    );
     // `WriteFile(handle, buffer, length, ...)`: the first write is "ttd-fixture: hello\n".
     assert_eq!(
         address_of(&listed[0]["parameters"][2]),
