@@ -3165,8 +3165,8 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// it is output schema. The new ceiling leaves 11,437 B (2.0%).
 ///
 /// **Decoded call arguments stay under 586,000** (2026-12-14, item 143). `ttd_calls` moves
-/// 3,458 -> 4,783 B, 938 B of it the output schema's decoded fields, and the payload 574,563 ->
-/// 575,888 B. The ceiling retains 10,112 B (1.7%).
+/// 3,458 -> 4,802 B, 957 B of it the output schema's decoded fields, and the payload 574,563 ->
+/// 575,907 B. The ceiling retains 10,093 B (1.7%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24652,15 +24652,46 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
     );
     assert_eq!(old["unchanged"], true, "{old}");
 
+    // A call made on another thread is read on that thread's registers; the main thread's, at
+    // this call's position, would name some other string or none. dbgscope leaves the thread a
+    // seek lands on to the model, so decoding selects the call's own. Measured on ARM64, the
+    // model already lands there for every call this fixture makes: this passes with the
+    // selection backed out, and is the end-to-end claim, not a pin on the selection.
+    let variables = decoded_calls(&mut server, &session, "kernelbase!GetEnvironmentVariableW");
+    let threaded = calls_where(&variables, "lpName", "\"TTD_FIXTURE_ON_A_THREAD\"");
+    let threaded = threaded
+        .first()
+        .expect("the variable asked for on a thread is listed, decoded on its thread");
+    assert_ne!(
+        threaded["thread_id"], written["thread_id"],
+        "a second thread: {threaded}"
+    );
+    assert_eq!(argument(threaded, "nSize")["meaning"], "8", "{threaded}");
+    assert_eq!(threaded["returned"], "0", "nobody sets it: {threaded}");
+
+    // `decode: false` is the same listing, call for call and word for word, with nothing
+    // decoded on any row.
     let raw = server.tool_data(
         "ttd_calls",
         json!({ "session_id": session, "function": "kernelbase!CreateFileW", "decode": false }),
         TARGET_STEP,
     );
-    assert!(
-        raw["decode"].is_null() && raw["calls"][0]["arguments"].is_null(),
-        "`decode: false` is the listing alone: {raw}"
-    );
+    let rows = |listing: &Value| -> Vec<(Value, Value)> {
+        listing["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|call| (call["start"].clone(), call["parameters"].clone()))
+            .collect()
+    };
+    assert_eq!(rows(&raw), rows(&creates), "the same calls: {raw}");
+    assert!(raw["decode"].is_null(), "{raw}");
+    for call in raw["calls"].as_array().into_iter().flatten() {
+        assert!(
+            call["arguments"].is_null() && call["returned"].is_null(),
+            "nothing decoded: {call}"
+        );
+    }
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);

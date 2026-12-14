@@ -558,8 +558,8 @@ None of these is a bug. They are recorded because they were invisible, and
    Decoded call arguments (item 143) add no tool: `ttd_calls` gains a `decode` argument and a
    sentence saying which calls it decodes, **225 B** of description and **162 B** of input schema,
    so the surface moves **185,304 -> 185,691 B**. Neither ceiling moves — 3,309 B (1.8%) are left
-   under the model ceiling — and on the wire the row's decoded fields add 938 B of output schema,
-   moving the payload **574,563 -> 575,888 B** and leaving 10,112 B (1.7%).
+   under the model ceiling — and on the wire the row's decoded fields add 957 B of output schema,
+   moving the payload **574,563 -> 575,907 B** and leaving 10,093 B (1.7%).
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

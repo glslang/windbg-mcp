@@ -184,41 +184,86 @@ fn decode_calls(
     if known.is_empty() {
         return Ok(None);
     }
-    let ((decoded, halted, failed), landing) = e
-        .ttd_excursion(|e| {
-            let machine = ReplayMachine { e, budget };
-            let mut decoded = Vec::new();
-            for (index, signature) in &known {
-                if let Some(why) = halt() {
-                    return (decoded, Some(why), None);
-                }
-                match decode_call(e, &machine, set, pointer, pc, &calls[*index], signature) {
-                    Ok(call) => decoded.push((*index, call)),
-                    Err(error) => return (decoded, None, Some(error.to_string())),
+    let excursion = e.ttd_excursion(|e| {
+        // Decoding selects each call's thread; the excursion's rewind confirms the thread it
+        // started on as well as the position, so that thread is put back first.
+        let home = e.current_thread_system_id().ok();
+        let machine = ReplayMachine { e, budget };
+        let mut decoded = Vec::new();
+        let mut stopped = (None, None);
+        for (index, signature) in &known {
+            if let Some(why) = halt() {
+                stopped = (Some(why), None);
+                break;
+            }
+            match decode_call(e, &machine, set, pointer, pc, &calls[*index], signature) {
+                Ok(Some(call)) => decoded.push((*index, call)),
+                Ok(None) => {}
+                Err(error) => {
+                    stopped = (None, Some(format!("a read failed: {error}")));
+                    break;
                 }
             }
-            (decoded, None, None)
-        })
-        .map_err(ttd_failed)?;
-    let count = decoded.len() as u64;
-    for (index, (arguments, returned)) in decoded {
+        }
+        if let Some(home) = home {
+            let _ = select_thread(e, home);
+        }
+        (decoded, stopped)
+    });
+    // dbgscope refuses an excursion before moving the replay when it cannot mark where it is, and
+    // the listing is already in hand: it is returned undecoded, saying why, and nothing is said
+    // about a replay that never moved.
+    let ((decoded, (halted, failed)), landing) = match excursion {
+        Ok(done) => done,
+        Err(error) => {
+            return Ok(Some(structured::TtdDecode {
+                known: known.len() as u64,
+                decoded: 0,
+                halted: None,
+                failed: Some(format!("decoding did not start: {error}")),
+                replay: None,
+            }));
+        }
+    };
+    let mut whole = 0;
+    for (index, (arguments, returned, complete)) in decoded {
+        whole += u64::from(complete);
         records[index].arguments = Some(arguments);
         records[index].returned = returned;
     }
     Ok(Some(structured::TtdDecode {
         known: known.len() as u64,
-        decoded: count,
+        decoded: whole,
         halted,
         failed,
-        replay: landing.into(),
+        replay: Some(landing.into()),
     }))
 }
 
+/// Makes the thread whose system id is `system` the current one, since a position's registers
+/// are the current thread's and a seek does not choose it. `false` when the session has no such
+/// thread.
+fn select_thread(e: &DebugEngine, system: u32) -> Result<bool, DbgEngError> {
+    if e.current_thread_system_id()? == system {
+        return Ok(true);
+    }
+    let Some(engine) = e
+        .session_threads()?
+        .into_iter()
+        .find(|(_, id)| *id == system)
+        .map(|(engine, _)| engine)
+    else {
+        return Ok(false);
+    };
+    e.set_current_thread_engine_id(engine)?;
+    Ok(true)
+}
+
 /// One call: its words read where the calling convention puts them at the start, its inputs
-/// read there, and — when it returned — its outputs and return value read at the end.
-///
-/// The start is checked to be the function's entry before its stack is read, because on x86 and
-/// x64 where the stack arguments sit depends on whether the return address has been pushed.
+/// read there, and — when it returned — its outputs and return value read at the end. `None` for
+/// a call the replay cannot be placed at the entry of, on the call's own thread: the convention
+/// says where the arguments are only there, and another thread's registers are not this call's.
+/// The flag says whether every argument's word was read.
 fn decode_call(
     e: &DebugEngine,
     machine: &ReplayMachine,
@@ -227,17 +272,22 @@ fn decode_call(
     pc: &str,
     call: &TtdCall,
     signature: &ttd_args::Signature,
-) -> Result<(Vec<structured::TtdArgument>, Option<String>), DbgEngError> {
+) -> Result<Option<DecodedCall>, DbgEngError> {
     use ttd_args::Machine as _;
     e.ttd_seek(call.start)?;
-    let at_entry = machine.register(pc) == Some(call.function_address);
-    let words = signature.entry_words(set, at_entry, machine);
+    if !select_thread(e, call.thread_id)? || machine.register(pc) != Some(call.function_address) {
+        return Ok(None);
+    }
+    let words = signature.entry_words(set, machine);
+    let complete = words.iter().all(Option::is_some);
     let mut arguments = signature.at_call(&words, pointer, machine);
     let mut returned = None;
     if let Some(raw) = call.return_value {
         if signature.reads_at_return(pointer) {
             e.ttd_seek(call.end)?;
-            signature.at_return(&words, pointer, machine, &mut arguments);
+            if select_thread(e, call.thread_id)? {
+                signature.at_return(&words, pointer, machine, &mut arguments);
+            }
         }
         returned = signature.returned(raw, pointer, machine);
     }
@@ -251,8 +301,11 @@ fn decode_call(
             unchanged: argument.unchanged,
         })
         .collect();
-    Ok((arguments, returned))
+    Ok(Some((arguments, returned, complete)))
 }
+
+/// A decoded call: its arguments, its return value named, and whether every word was read.
+type DecodedCall = (Vec<structured::TtdArgument>, Option<String>, bool);
 
 fn no_time_for_calls(patterns: Vec<String>) -> Output {
     let report = structured::TtdCallList {
@@ -350,12 +403,28 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
             "Arguments decoded for {} of {} calls to a function with a declared signature",
             decode.decoded, decode.known
         ));
+        let part = report
+            .calls
+            .iter()
+            .filter(|call| {
+                call.arguments
+                    .as_ref()
+                    .is_some_and(|arguments| arguments.iter().any(|a| a.value.is_none()))
+            })
+            .count();
+        if part > 0 {
+            out.push_str(&format!(
+                "; {part} more in part, an argument the replay could not read"
+            ));
+        }
         out.push_str(&match (&decode.failed, decode.halted) {
-            (Some(why), _) => format!("; a read failed: {why}.\n"),
+            (Some(why), _) => format!("; {why}.\n"),
             (None, Some(halt)) => format!("; the decoding {}.\n", halt.phrase()),
             (None, None) => ".\n".into(),
         });
-        out.push_str(&replay_line(&decode.replay));
+        if let Some(replay) = &decode.replay {
+            out.push_str(&replay_line(replay));
+        }
     }
     out
 }
@@ -1720,19 +1789,11 @@ fn place(e: &DebugEngine, position: TtdPosition) -> Result<Option<u64>, Stop> {
         // nothing to check the thread against.
         return Ok(None);
     };
-    if e.current_thread_system_id()? != execute.thread_id {
-        let engine_id = e
-            .session_threads()?
-            .into_iter()
-            .find(|(_, system)| *system == execute.thread_id)
-            .map(|(engine, _)| engine)
-            .ok_or_else(|| {
-                Stop::Failed(format!(
-                    "thread {:#x} ran the instruction at {position} and is not in the session",
-                    execute.thread_id
-                ))
-            })?;
-        e.set_current_thread_engine_id(engine_id)?;
+    if !select_thread(e, execute.thread_id)? {
+        return Err(Stop::Failed(format!(
+            "thread {:#x} ran the instruction at {position} and is not in the session",
+            execute.thread_id
+        )));
     }
     let pc = e.instruction_pointer()?;
     if pc != execute.instruction {

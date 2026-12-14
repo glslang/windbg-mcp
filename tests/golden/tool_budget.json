@@ -906,8 +906,8 @@
       "inputSchema": 894,
       "modelVisible": 1557,
       "name": "ttd_calls",
-      "outputSchema": 3067,
-      "wire": 4783
+      "outputSchema": 3086,
+      "wire": 4802
     },
     {
       "annotations": 128,
@@ -1006,10 +1006,10 @@
     "inputSchema": 118367,
     "instructions": 2044,
     "modelVisible": 185691,
-    "outputSchema": 374184,
-    "payload": 575888,
+    "outputSchema": 374203,
+    "payload": 575907,
     "tools": 111,
-    "wire": 575766,
+    "wire": 575785,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

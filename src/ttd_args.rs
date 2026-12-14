@@ -14,7 +14,31 @@
 //! only the program's own reads and writes, so a value the kernel wrote is in the recording only
 //! from the program's first read of it. An output that reads back unchanged may therefore be one
 //! the recording never saw written, and [`Argument::unchanged`] says so rather than presenting the
-//! stale value as the answer.
+//! stale value as the answer. It says so only when the comparison covered the whole output, not a
+//! preview of it.
+//!
+//! **A declared size or count bounds every read of what it measures.** The metadata names, for a
+//! parameter, the one holding its size in bytes or its count of elements, and every shape the
+//! table uses is one of these:
+//!
+//! - a byte buffer (`void*`, `BYTE*`, and a socket's `char*`) is read for its size, NUL or not,
+//!   and shown as text or hex;
+//! - a string with a count (`GetEnvironmentVariableW`'s buffer) is read to its NUL or its count,
+//!   whichever comes first;
+//! - an array (`WaitForMultipleObjects`' handles) is read element by element, up to
+//!   [`ARRAY_CAP`];
+//! - a structure is read by its layout, whatever size the caller's buffer is, and a pointer to a
+//!   pointer (`NtAllocateVirtualMemory`'s base) as the pointer it is.
+//!
+//! The size or count is a value or, for an output, the address of one (`RegQueryValueExW`'s
+//! `lpcbData`): then it is the capacity at the call and what was written at the return, and the
+//! output is read for the lesser. Two structures are this pair inside a structure — a length and
+//! then a pointer (`WSABUF`, `CRYPT_INTEGER_BLOB`) — and are read the same way, as is
+//! `UNICODE_STRING`.
+//!
+//! **A call is decoded only in the module that declares it, or one that exports the same
+//! function.** A program can have a `CreateFileW` of its own, and the table's prototype would
+//! read its words as a path and an access mask.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -23,10 +47,31 @@ use dbgscope::dbgeng::InstructionSet;
 use serde::Deserialize;
 
 /// The longest string read, in characters.
-const STRING_CAP: usize = 512;
+const STRING_CAP: u64 = 512;
 
 /// The most bytes of a sized buffer shown.
-const BUFFER_CAP: usize = 64;
+const BUFFER_CAP: u64 = 64;
+
+/// The most elements of a counted array shown.
+const ARRAY_CAP: u64 = 8;
+
+/// The other modules exporting a declaring module's functions under the same names, so a call
+/// recorded in one of them is the declared function: the API's own stub in the module the
+/// metadata names, and the implementation behind it. Measured with `GetProcAddress` against each
+/// candidate on Windows 26100 (ARM64), for every function in the table: of `kernel32`'s 94, 91
+/// are exported by `kernelbase` as well; of `advapi32`'s 29, 18 by `kernelbase` (all the registry
+/// functions but `RegDeleteKeyW`, and three process and token ones) and 17 of those by `kernel32`,
+/// the services by `sechost` and CryptoAPI by `cryptsp`; `shell32`'s by `windows.storage`. Every
+/// other module's functions are exported by that module alone. Module names are DbgEng's, which
+/// writes a `.` in a module name as `_`.
+const ALSO_EXPORTED_BY: &[(&str, &[&str])] = &[
+    ("kernel32", &["kernelbase"]),
+    (
+        "advapi32",
+        &["kernel32", "kernelbase", "sechost", "cryptsp"],
+    ),
+    ("shell32", &["windows_storage"]),
+];
 
 /// How many pointers a decode follows from an argument: into a structure, and from it into one
 /// more (`OBJECT_ATTRIBUTES` to its `UNICODE_STRING`, then to the characters).
@@ -42,11 +87,15 @@ const CHUNK: u64 = 128;
 struct Table {
     functions: HashMap<String, Function>,
     names: HashMap<String, Names>,
-    structs: HashMap<String, Struct>,
+    /// Each structure's layout for 64-bit targets and for 32-bit ones, from the definition for
+    /// that width; `None` at a width the metadata has no single definition for.
+    structs: HashMap<String, [Option<Struct>; 2]>,
 }
 
 #[derive(Deserialize)]
 struct Function {
+    /// The module the metadata imports the function from, `kernel32` for `KERNEL32.dll`.
+    dll: String,
     returns: String,
     params: Vec<Param>,
 }
@@ -57,8 +106,12 @@ struct Param {
     #[serde(rename = "type")]
     ty: String,
     dir: Direction,
+    /// The parameter holding this one's size in bytes.
     #[serde(default)]
     bytes_param: Option<usize>,
+    /// The parameter holding this one's count of elements or characters.
+    #[serde(default)]
+    count_param: Option<usize>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,7 +132,7 @@ struct Names {
 
 #[derive(Deserialize)]
 struct Struct {
-    size: [u64; 2],
+    size: u64,
     fields: Vec<Field>,
 }
 
@@ -88,7 +141,7 @@ struct Field {
     name: String,
     #[serde(rename = "type")]
     ty: String,
-    at: [u64; 2],
+    at: u64,
 }
 
 /// The table, parsed once. `None` only if the checked-in file does not parse, which
@@ -206,19 +259,26 @@ pub(crate) struct Signature {
     table: &'static Table,
 }
 
-/// The signature for `module!name`, or `None` for a function the table does not list.
+/// The signature for `module!name`, or `None` for a function the table does not list or a module
+/// that does not export it.
 ///
-/// The module is not part of the match: `kernel32!CreateFileW` forwards to
-/// `kernelbase!CreateFileW` and both are recorded. A `Zw` name finds its `Nt` twin, since the two
-/// are one routine in user mode.
+/// The module has to be the one the metadata declares the function in, or one of
+/// [`ALSO_EXPORTED_BY`] for it: `kernel32!CreateFileW` is a stub calling
+/// `kernelbase!CreateFileW`, and both are recorded, while a program's own `CreateFileW` is not
+/// the API. A `Zw` name finds its `Nt` twin, since the two are one routine in user mode.
 pub(crate) fn signature(function: &str) -> Option<Signature> {
     let table = TABLE.as_ref()?;
-    let name = function.rsplit_once('!').map_or(function, |(_, name)| name);
+    let (module, name) = function.rsplit_once('!')?;
     let found = table.functions.get(name).or_else(|| {
         let rest = name.strip_prefix("Zw")?;
         table.functions.get(&format!("Nt{rest}"))
     })?;
-    Some(Signature {
+    let module = module.to_ascii_lowercase();
+    let exported = module == found.dll
+        || ALSO_EXPORTED_BY
+            .iter()
+            .any(|(declared, others)| *declared == found.dll && others.contains(&module.as_str()));
+    exported.then_some(Signature {
         function: found,
         table,
     })
@@ -253,10 +313,38 @@ pub(crate) struct Argument {
     pub meaning: Option<String>,
     /// What an output pointed at when the call returned.
     pub at_return: Option<String>,
-    /// The output held the same bytes at the return as at the call.
+    /// The output held the same bytes at the return as at the call, compared over all of it.
     pub unchanged: bool,
     /// What an output pointed at when the call was made, kept to compare with the return.
-    before: Option<Vec<u8>>,
+    before: Option<Snapshot>,
+    /// The size or count the argument's parameter declares, as it read at the call.
+    extent: Option<Extent>,
+}
+
+/// What a declared size or count measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unit {
+    /// A buffer's bytes, shown as text or hex.
+    Bytes,
+    /// A string's characters, read to its NUL or the count.
+    Chars,
+    /// An array's elements, each by its type.
+    Elements,
+}
+
+/// How far an argument's data runs, by the parameter the metadata names for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Extent {
+    unit: Unit,
+    len: u64,
+}
+
+/// What an output held, kept to compare across the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    bytes: Vec<u8>,
+    /// The bytes are all of the output, not a preview cut at a cap or by memory that did not read.
+    whole: bool,
 }
 
 impl Signature {
@@ -273,15 +361,16 @@ impl Signature {
     /// The integer registers first — `x0`–`x7` on ARM64, `rcx`/`rdx`/`r8`/`r9` on x64 — then the
     /// stack: from `sp` on ARM64, from `rsp+0x28` on x64 (past the return address and the
     /// caller's 32-byte home space) and from `esp+4` on x86, where an 8-byte parameter takes two
-    /// 4-byte slots. Stack words are read only `at_entry`: on x86 and x64 where they sit depends on
-    /// whether the return address has been pushed yet.
+    /// 4-byte slots. Only true at the function's first instruction, on the call's own thread: on
+    /// x86 and x64 where the stack words sit depends on whether the return address has been pushed
+    /// yet, and past the entry the registers are the callee's. The caller places the replay there
+    /// and does not decode a call it cannot.
     ///
     /// A parameter wider than eight bytes ends the list, because where the ones after it are
     /// depends on rules this does not model; the table's functions pass none.
     pub(crate) fn entry_words(
         &self,
         set: InstructionSet,
-        at_entry: bool,
         machine: &dyn Machine,
     ) -> Vec<Option<u64>> {
         let count = self.function.params.len();
@@ -296,11 +385,7 @@ impl Signature {
             InstructionSet::X86 => (&[], "esp", 4, 4),
             _ => return vec![None; count],
         };
-        let stack = if at_entry {
-            machine.register(stack_pointer)
-        } else {
-            None
-        };
+        let stack = machine.register(stack_pointer);
         let mut offset = first;
         let mut out = Vec::with_capacity(count);
         let mut lost = false;
@@ -366,21 +451,23 @@ impl Signature {
                     at_return: None,
                     unchanged: false,
                     before: None,
+                    extent: None,
                 };
                 let Some(word) = word else {
                     return argument;
                 };
-                let buffer = self.buffer_size(param, ty, words, pointer);
+                let extent = self.extent(param, ty, words, pointer, machine);
+                argument.extent = extent;
                 match (param.dir, ty) {
                     // What a string or buffer the callee fills held before it did, kept to compare.
                     (Direction::Out, _) => {
-                        argument.before = decoder.pointee(ty, word, buffer);
+                        argument.before = decoder.pointee(ty, word, extent);
                     }
                     (Direction::Inout, Ty::Ptr(_)) => {
-                        argument.before = decoder.pointee(ty, word, buffer);
-                        argument.meaning = Some(decoder.argument(ty, word, buffer));
+                        argument.before = decoder.pointee(ty, word, extent);
+                        argument.meaning = Some(decoder.argument(ty, word, extent));
                     }
-                    _ => argument.meaning = Some(decoder.argument(ty, word, buffer)),
+                    _ => argument.meaning = Some(decoder.argument(ty, word, extent)),
                 }
                 argument
             })
@@ -410,10 +497,26 @@ impl Signature {
             let Some(word) = argument.word.filter(|word| *word != 0) else {
                 continue;
             };
-            let buffer = self.buffer_size(param, ty, words, pointer);
-            let after = decoder.pointee(ty, word, buffer);
-            argument.at_return = Some(decoder.argument(ty, word, buffer));
-            argument.unchanged = after.is_some() && after == argument.before;
+            // A length passed by address is the capacity at the call and what was written at the
+            // return: the output is the lesser.
+            let extent = match (
+                argument.extent,
+                self.extent(param, ty, words, pointer, machine),
+            ) {
+                (Some(call), Some(now)) => Some(Extent {
+                    len: call.len.min(now.len),
+                    ..call
+                }),
+                (call, now) => call.or(now),
+            };
+            let after = decoder.pointee(ty, word, extent);
+            argument.at_return = Some(decoder.argument(ty, word, extent));
+            argument.unchanged = match (&argument.before, &after) {
+                (Some(before), Some(after)) => {
+                    after.whole && before.bytes.get(..after.bytes.len()) == Some(&after.bytes[..])
+                }
+                _ => false,
+            };
         }
     }
 
@@ -437,37 +540,61 @@ impl Signature {
         ))
     }
 
-    /// The declared size of a byte buffer, from the parameter the metadata names for it.
-    fn buffer_size(
+    /// How far an argument's data runs, from the size or count the metadata names a parameter for,
+    /// at the replay's current position; `None` for a shape a size does not bound (see the module
+    /// documentation).
+    fn extent(
         &self,
         param: &Param,
         ty: &Ty,
         words: &[Option<u64>],
         pointer: u64,
-    ) -> Option<u64> {
-        let Ty::Ptr(inner) = ty else {
-            return None;
+        machine: &dyn Machine,
+    ) -> Option<Extent> {
+        let (index, in_bytes) = match (param.bytes_param, param.count_param) {
+            (Some(index), _) => (index, true),
+            (None, Some(index)) => (index, false),
+            (None, None) => return None,
         };
-        if !matches!(**inner, Ty::Void | Ty::Int { size: 1, .. }) {
-            return None;
-        }
-        let index = param.bytes_param?;
-        let sized = parse(&self.function.params.get(index)?.ty, pointer);
-        let Ty::Int { size, .. } = sized else {
-            return None;
+        let unit = match ty {
+            Ty::AStr | Ty::WStr if in_bytes => Unit::Bytes,
+            Ty::AStr | Ty::WStr => Unit::Chars,
+            Ty::Ptr(inner) if in_bytes => match **inner {
+                Ty::Void | Ty::Int { size: 1, .. } => Unit::Bytes,
+                _ => return None,
+            },
+            Ty::Ptr(inner) if self.table.size(inner, pointer).is_some_and(|size| size > 0) => {
+                Unit::Elements
+            }
+            _ => return None,
         };
-        Some(words.get(index).copied().flatten()? & mask(size))
+        let word = words.get(index).copied().flatten()?;
+        let len = match parse(&self.function.params.get(index)?.ty, pointer) {
+            Ty::Int { size, .. } => word & mask(size),
+            Ty::Ptr(inner) => match *inner {
+                Ty::Int { size, .. } if word != 0 => {
+                    le(&machine.read(word, size as usize)?) & mask(size)
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some(Extent { unit, len })
     }
 }
 
 impl Table {
+    fn layout(&self, name: &str, pointer: u64) -> Option<&Struct> {
+        self.structs.get(name)?[layout_index(pointer)].as_ref()
+    }
+
     fn size(&self, ty: &Ty, pointer: u64) -> Option<u64> {
         Some(match ty {
             Ty::Void => 0,
             Ty::Bool(size) | Ty::Float(size) | Ty::Int { size, .. } => *size,
             Ty::Status(_) => 4,
             Ty::Enum(name) => self.names.get(*name).and_then(|n| n.size).unwrap_or(4),
-            Ty::Struct(name) => self.structs.get(*name)?.size[layout_index(pointer)],
+            Ty::Struct(name) => self.layout(name, pointer)?.size,
             Ty::Array(count, inner) => count * self.size(inner, pointer)?,
             Ty::WStr | Ty::AStr | Ty::Handle(_) | Ty::Ptr(_) | Ty::FnPtr | Ty::Opaque => pointer,
         })
@@ -490,13 +617,23 @@ struct Decoder<'a> {
 }
 
 impl Decoder<'_> {
-    /// An argument by its type: a scalar from the word, a pointer followed.
-    fn argument(&self, ty: &Ty, word: u64, buffer: Option<u64>) -> String {
-        if let (Some(size), Ty::Ptr(_)) = (buffer, ty) {
-            if word == 0 {
-                return "NULL".into();
+    /// An argument by its type: a scalar from the word, a pointer followed, as far as `extent`
+    /// says its data runs.
+    fn argument(&self, ty: &Ty, word: u64, extent: Option<Extent>) -> String {
+        match (ty, extent) {
+            (_, Some(_)) if word == 0 => return "NULL".into(),
+            (
+                _,
+                Some(Extent {
+                    unit: Unit::Bytes,
+                    len,
+                }),
+            ) => return self.bytes_at(word, len),
+            (Ty::WStr | Ty::AStr, Some(Extent { len, .. })) => {
+                return self.string_at(word, matches!(ty, Ty::WStr), Some(len));
             }
-            return self.bytes_at(word, size);
+            (Ty::Ptr(inner), Some(Extent { len, .. })) => return self.elements(inner, word, len),
+            _ => {}
         }
         let size = self
             .table
@@ -511,25 +648,79 @@ impl Decoder<'_> {
         )
     }
 
-    /// The bytes an output points at, to compare across the call: a string's characters, a
-    /// buffer's declared bytes, or the pointee by its type's size.
-    fn pointee(&self, ty: &Ty, word: u64, buffer: Option<u64>) -> Option<Vec<u8>> {
+    /// The bytes an output points at, to compare across the call: a buffer's declared bytes, a
+    /// string's characters, an array's elements, or the pointee by its type's size — each only as
+    /// far as [`BUFFER_CAP`], [`STRING_CAP`] or [`ARRAY_CAP`], and marked whole when that was all of
+    /// it.
+    fn pointee(&self, ty: &Ty, word: u64, extent: Option<Extent>) -> Option<Snapshot> {
         if word == 0 {
             return None;
         }
-        match ty {
-            Ty::WStr | Ty::AStr => {
-                let (text, _) = self.string(word, matches!(ty, Ty::WStr))?;
-                Some(text.into_bytes())
+        match (ty, extent) {
+            (
+                _,
+                Some(Extent {
+                    unit: Unit::Bytes,
+                    len,
+                }),
+            ) => {
+                let (bytes, _) = self.read_chunked(word, len.min(BUFFER_CAP), false, false)?;
+                let whole = bytes.len() as u64 == len;
+                Some(Snapshot { bytes, whole })
             }
-            Ty::Ptr(inner) => {
-                let size = buffer
-                    .map(|size| size.min(BUFFER_CAP as u64))
-                    .or_else(|| self.table.size(inner, self.pointer))?;
-                self.machine.read(word, size as usize)
+            (Ty::WStr | Ty::AStr, _) => {
+                let wide = matches!(ty, Ty::WStr);
+                let unit = if wide { 2 } else { 1 };
+                let count = extent.map(|extent| extent.len);
+                let limit = count.unwrap_or(STRING_CAP).min(STRING_CAP);
+                let (bytes, ended) = self.read_chunked(word, limit * unit, true, wide)?;
+                let whole = ended
+                    || count.is_some_and(|count| {
+                        count <= STRING_CAP && bytes.len() as u64 == count * unit
+                    });
+                Some(Snapshot { bytes, whole })
+            }
+            (Ty::Ptr(inner), Some(Extent { len, .. })) => {
+                let size = self.table.size(inner, self.pointer)?;
+                let shown = len.min(ARRAY_CAP);
+                let bytes = self.machine.read(word, (shown * size) as usize)?;
+                Some(Snapshot {
+                    bytes,
+                    whole: shown == len,
+                })
+            }
+            (Ty::Ptr(inner), None) => {
+                let size = self.table.size(inner, self.pointer)?;
+                let bytes = self.machine.read(word, size as usize)?;
+                Some(Snapshot { bytes, whole: true })
             }
             _ => None,
         }
+    }
+
+    /// The first [`ARRAY_CAP`] of `count` elements at `address`, each by its type.
+    fn elements(&self, inner: &Ty, address: u64, count: u64) -> String {
+        let Some(size) = self
+            .table
+            .size(inner, self.pointer)
+            .filter(|size| *size > 0)
+        else {
+            return format!("{address:#x}");
+        };
+        let shown = count.min(ARRAY_CAP);
+        let Some(bytes) = self.machine.read(address, (shown * size) as usize) else {
+            return format!("{address:#x} (unreadable)");
+        };
+        let items: Vec<String> = bytes
+            .chunks_exact(size as usize)
+            .map(|element| self.value(inner, element, DEPTH - 1, Role::Argument))
+            .collect();
+        let cut = if shown < count {
+            format!(" (first {shown} of {count})")
+        } else {
+            String::new()
+        };
+        format!("[{}]{cut}", items.join(", "))
     }
 
     /// A value from its bytes, by its type; pointers followed `depth` more times.
@@ -551,7 +742,7 @@ impl Decoder<'_> {
                 .machine
                 .symbol(raw)
                 .unwrap_or_else(|| format!("{raw:#x}")),
-            Ty::WStr | Ty::AStr => self.string_at(raw, matches!(ty, Ty::WStr)),
+            Ty::WStr | Ty::AStr => self.string_at(raw, matches!(ty, Ty::WStr), None),
             Ty::Ptr(_) if raw == 0 => "NULL".into(),
             Ty::Ptr(inner) => self.pointed(inner, raw, depth),
             Ty::Struct(name) => self.structure(name, bytes, depth),
@@ -628,11 +819,10 @@ impl Decoder<'_> {
     }
 
     fn structure(&self, name: &str, bytes: &[u8], depth: usize) -> String {
-        let Some(layout) = self.table.structs.get(name) else {
+        let Some(layout) = self.table.layout(name, self.pointer) else {
             return bytes.iter().map(|b| format!("{b:02x}")).collect();
         };
-        let at = layout_index(self.pointer);
-        if let Some(text) = self.counted_string(layout, bytes) {
+        if let Some(text) = self.counted(layout, bytes) {
             return text;
         }
         let fields: Vec<String> = layout
@@ -641,7 +831,7 @@ impl Decoder<'_> {
             .filter_map(|field| {
                 let ty = parse(&field.ty, self.pointer);
                 let size = self.table.size(&ty, self.pointer)?;
-                let start = field.at[at] as usize;
+                let start = field.at as usize;
                 let slice = bytes.get(start..start + size as usize)?;
                 if slice.iter().all(|b| *b == 0) {
                     return None;
@@ -656,9 +846,28 @@ impl Decoder<'_> {
         format!("{{{}}}", fields.join(", "))
     }
 
-    /// `UNICODE_STRING` and `STRING`, by their shape: a byte length, a capacity and a buffer that
-    /// need not end in NUL, so it is read for the length and no further.
-    fn counted_string(&self, layout: &Struct, bytes: &[u8]) -> Option<String> {
+    /// A structure that is a length and the data it measures, read for the length and no further,
+    /// by its shape. `UNICODE_STRING` and `STRING` are a byte length, a capacity and a string that
+    /// need not end in NUL; `WSABUF` and `CRYPT_INTEGER_BLOB` are a byte length and a buffer.
+    fn counted(&self, layout: &Struct, bytes: &[u8]) -> Option<String> {
+        let read = |field: &Field, size: usize| {
+            let start = field.at as usize;
+            Some(le(bytes.get(start..start + size)?))
+        };
+        if let [length, buffer] = layout.fields.as_slice() {
+            let Ty::Int { size, .. } = parse(&length.ty, self.pointer) else {
+                return None;
+            };
+            if !matches!(buffer.ty.as_str(), "astr" | "ptr:u8" | "ptr:void") {
+                return None;
+            }
+            let len = read(length, size as usize)?;
+            let address = read(buffer, self.pointer as usize)?;
+            if address == 0 {
+                return Some("NULL".into());
+            }
+            return Some(self.bytes_at(address, len));
+        }
         let [length, capacity, buffer] = layout.fields.as_slice() else {
             return None;
         };
@@ -670,14 +879,12 @@ impl Decoder<'_> {
         if length.ty != "u16" || capacity.ty != "u16" {
             return None;
         }
-        let at = layout_index(self.pointer);
-        let len = le(bytes.get(length.at[at] as usize..length.at[at] as usize + 2)?);
-        let start = buffer.at[at] as usize;
-        let address = le(bytes.get(start..start + self.pointer as usize)?);
+        let len = read(length, 2)?;
+        let address = read(buffer, self.pointer as usize)?;
         if address == 0 {
             return Some("NULL".into());
         }
-        let cap = if wide { STRING_CAP * 2 } else { STRING_CAP } as u64;
+        let cap = if wide { STRING_CAP * 2 } else { STRING_CAP };
         let read = self.read_chunked(address, len.min(cap), false, wide);
         Some(match read {
             Some((data, _)) => {
@@ -688,7 +895,8 @@ impl Decoder<'_> {
         })
     }
 
-    fn string_at(&self, address: u64, wide: bool) -> String {
+    /// A string, read to its NUL or `count` characters, whichever is first.
+    fn string_at(&self, address: u64, wide: bool, count: Option<u64>) -> String {
         if address == 0 {
             return "NULL".into();
         }
@@ -697,17 +905,16 @@ impl Decoder<'_> {
         if address < 0x1_0000 {
             return format!("#{address}");
         }
-        match self.string(address, wide) {
-            Some((text, cut)) => format!("{text:?}{}", if cut { " (cut)" } else { "" }),
+        let unit = if wide { 2 } else { 1 };
+        let limit = count.unwrap_or(STRING_CAP).min(STRING_CAP);
+        match self.read_chunked(address, limit * unit, true, wide) {
+            Some((data, ended)) => {
+                let counted = count.is_some_and(|count| data.len() as u64 == count * unit);
+                let cut = if ended || counted { "" } else { " (cut)" };
+                format!("{:?}{cut}", decode(&data, wide))
+            }
             None => format!("{address:#x} (unreadable)"),
         }
-    }
-
-    /// A NUL-terminated string, and whether it was cut at [`STRING_CAP`].
-    fn string(&self, address: u64, wide: bool) -> Option<(String, bool)> {
-        let unit = if wide { 2 } else { 1 };
-        let (data, ended) = self.read_chunked(address, (STRING_CAP * unit) as u64, true, wide)?;
-        Some((decode(&data, wide), !ended))
     }
 
     /// Up to `limit` bytes from `address`, stopping at a NUL when `to_nul`; with whether one was
@@ -753,7 +960,7 @@ impl Decoder<'_> {
 
     /// A buffer's first bytes: as text when they are, otherwise as hex.
     fn bytes_at(&self, address: u64, size: u64) -> String {
-        let wanted = size.min(BUFFER_CAP as u64);
+        let wanted = size.min(BUFFER_CAP);
         let Some((bytes, _)) = self.read_chunked(address, wanted, false, false) else {
             return format!("{address:#x} (unreadable)");
         };
@@ -885,7 +1092,7 @@ mod tests {
 
     fn decoded(function: &str, fake: &Fake) -> (Signature, Vec<Option<u64>>, Vec<Argument>) {
         let signature = signature(function).expect("a listed function");
-        let words = signature.entry_words(InstructionSet::Arm64, true, fake);
+        let words = signature.entry_words(InstructionSet::Arm64, fake);
         let arguments = signature.at_call(&words, 8, fake);
         (signature, words, arguments)
     }
@@ -922,7 +1129,7 @@ mod tests {
                     Ty::Ptr(inner) => check(inner, &at),
                     other => check(other, &at),
                 }
-                if let Some(index) = param.bytes_param {
+                for index in [param.bytes_param, param.count_param].into_iter().flatten() {
                     assert!(
                         index < function.params.len(),
                         "{at}: size parameter {index}"
@@ -930,17 +1137,33 @@ mod tests {
                 }
             }
             check(&parse(&function.returns, 8), name);
+            assert!(!function.dll.is_empty(), "{name} names its module");
         }
-        for (name, layout) in &table.structs {
-            assert!(
-                layout.size[0] >= layout.size[1],
-                "{name}: {:?}",
-                layout.size
-            );
-            for field in &layout.fields {
-                assert!(field.at[0] < layout.size[0], "{name}.{}", field.name);
+        for (name, layouts) in &table.structs {
+            for layout in layouts.iter().flatten() {
+                for field in &layout.fields {
+                    assert!(field.at < layout.size, "{name}.{}", field.name);
+                }
             }
         }
+        // Two structures the headers define apart for 32-bit targets, laid out from that
+        // definition: `MEMORY_BASIC_INFORMATION` has no `PartitionId` there, and `WSADATA` puts
+        // its strings before its counts.
+        let at = |name: &str, width: usize, field: &str| {
+            let layout = table.structs[name][width].as_ref().unwrap();
+            layout.fields.iter().find(|f| f.name == field).map(|f| f.at)
+        };
+        let basic = table.structs["MEMORY_BASIC_INFORMATION"][1]
+            .as_ref()
+            .unwrap();
+        assert_eq!(basic.size, 28);
+        assert_eq!(at("MEMORY_BASIC_INFORMATION", 1, "PartitionId"), None);
+        assert_eq!(at("MEMORY_BASIC_INFORMATION", 1, "RegionSize"), Some(12));
+        assert_eq!(at("MEMORY_BASIC_INFORMATION", 1, "Type"), Some(24));
+        assert_eq!(at("MEMORY_BASIC_INFORMATION", 0, "RegionSize"), Some(24));
+        assert_eq!(at("WSADATA", 1, "szDescription"), Some(4));
+        assert_eq!(at("WSADATA", 1, "iMaxSockets"), Some(390));
+        assert_eq!(at("WSADATA", 0, "iMaxSockets"), Some(4));
         assert!(table.names["NTSTATUS"].values.len() > 1000);
         assert!(table.names["WIN32_ERROR"].values.len() > 1000);
     }
@@ -987,8 +1210,7 @@ mod tests {
     /// Past the registers the arguments are on the stack, and where depends on the platform.
     /// `NtCreateFile` takes eleven: three past ARM64's eight registers, seven past x64's four
     /// (above the return address and the 32-byte home space), and on x86 all of them, where an
-    /// 8-byte one would take two slots. Where the call's start is not the function's entry, the
-    /// stack words are not read at all rather than read from a guessed place.
+    /// 8-byte one would take two slots.
     #[test]
     fn the_arguments_past_the_registers_come_from_the_stack() {
         let signature = signature("ntdll!NtCreateFile").unwrap();
@@ -999,7 +1221,7 @@ mod tests {
         let arm64 = Fake::arm64(&[1, 2, 3, 4, 5, 6, 7, 8])
             .reg("sp", 0x19000)
             .bytes(0x19000, stacked.clone());
-        let words = signature.entry_words(InstructionSet::Arm64, true, &arm64);
+        let words = signature.entry_words(InstructionSet::Arm64, &arm64);
         assert_eq!(
             words,
             [1, 2, 3, 4, 5, 6, 7, 8, 0x111, 0x222, 0x333].map(Some),
@@ -1018,16 +1240,10 @@ mod tests {
             .reg("r9", 4)
             .reg("rsp", 0x19000)
             .bytes(0x19000, x64_stack);
-        let words = signature.entry_words(InstructionSet::Amd64, true, &x64);
+        let words = signature.entry_words(InstructionSet::Amd64, &x64);
         assert_eq!(
             words,
             [1, 2, 3, 4, 5, 6, 7, 8, 0x111, 0x222, 0x333].map(Some),
-        );
-        let words = signature.entry_words(InstructionSet::Amd64, false, &x64);
-        assert_eq!(
-            words[..5],
-            [Some(1), Some(2), Some(3), Some(4), None],
-            "off the entry the registers still hold, the stack is not guessed: {words:?}"
         );
 
         // `SetFilePointerEx(handle, LARGE_INTEGER distance, out, method)`: the distance is eight
@@ -1041,7 +1257,7 @@ mod tests {
         let x86 = Fake::default()
             .reg("esp", 0x19000)
             .bytes(0x19000, x86_stack);
-        let words = set.entry_words(InstructionSet::X86, true, &x86);
+        let words = set.entry_words(InstructionSet::X86, &x86);
         assert_eq!(
             words,
             [Some(0x44), Some(0x1_0000_0002), Some(0x17000), Some(2)]
@@ -1110,7 +1326,7 @@ mod tests {
     /// reading back as it was is flagged rather than presented as the answer.
     #[test]
     fn an_output_is_read_at_the_return_and_flagged_when_unchanged() {
-        let signature = signature("RegOpenKeyExW").unwrap();
+        let signature = signature("advapi32!RegOpenKeyExW").unwrap();
         let words = [
             Some(0xffff_ffff_8000_0001),
             Some(0),
@@ -1134,7 +1350,7 @@ mod tests {
             Some("ERROR_FILE_NOT_FOUND")
         );
 
-        let nt = super::signature("ZwCreateFile").expect("a Zw name finds its Nt signature");
+        let nt = super::signature("ntdll!ZwCreateFile").expect("a Zw name finds its Nt signature");
         let words = [Some(0x16000)];
         let mut arguments = nt.at_call(&words, 8, &at_call);
         nt.at_return(&words, 8, &at_call, &mut arguments);
@@ -1155,7 +1371,7 @@ mod tests {
     /// recording holds the bytes as they were before the call.
     #[test]
     fn a_byte_buffer_is_shown_by_its_declared_size() {
-        let write = signature("WriteFile").unwrap();
+        let write = signature("kernelbase!WriteFile").unwrap();
         let fake = Fake::default().bytes(0x15000, *b"payload and more");
         let arguments = write.at_call(&[Some(0x44), Some(0x15000), Some(7)], 8, &fake);
         assert_eq!(meaning(&arguments, "lpBuffer"), "\"payload\"");
@@ -1166,7 +1382,7 @@ mod tests {
             "what reads of a buffer longer than the recording holds, and how much that is"
         );
 
-        let read = signature("ReadFile").unwrap();
+        let read = signature("kernelbase!ReadFile").unwrap();
         let words = [Some(0x44), Some(0x15000), Some(7), Some(0)];
         let before = Fake::default().bytes(0x15000, [0u8; 16]);
         let mut arguments = read.at_call(&words, 8, &before);
@@ -1240,12 +1456,166 @@ mod tests {
         assert_eq!(flags(0, protection, u64::from(u32::MAX)), "0");
     }
 
+    /// A function is the table's only in a module that exports it: the declaring one, or one
+    /// exporting the same function under the same name. A program's own `CreateFileW` is not the
+    /// API, and neither is a name with no module.
+    #[test]
+    fn a_call_is_decoded_only_in_a_module_that_exports_the_function() {
+        for exported in [
+            "kernel32!CreateFileW",
+            "KERNELBASE!CreateFileW",
+            "advapi32!RegOpenKeyExW",
+            "KERNELBASE!RegOpenKeyExW",
+            "sechost!OpenSCManagerW",
+            "ntdll!NtCreateFile",
+            "ntdll!ZwCreateFile",
+            "ws2_32!send",
+        ] {
+            assert!(signature(exported).is_some(), "{exported}");
+        }
+        for foreign in [
+            "fixture!CreateFileW",
+            "CreateFileW",
+            "fixture!ZwCreateFile",
+            "kernelbase!NtCreateFile",
+            "kernelbase!send",
+        ] {
+            assert!(signature(foreign).is_none(), "{foreign}");
+        }
+    }
+
+    /// A declared size bounds what a buffer is read for, NUL or not, and a declared count what a
+    /// string or an array is: a socket's payload is its length's bytes, a counted output stops at
+    /// its count, and an array shows its elements, as many as were passed.
+    #[test]
+    fn a_declared_size_or_count_bounds_the_read() {
+        let send = signature("ws2_32!send").unwrap();
+        let fake = Fake::default().bytes(0x15000, *b"AB\0CD\0\0\0");
+        let one = send.at_call(&[Some(0x80), Some(0x15000), Some(1), Some(0)], 8, &fake);
+        assert_eq!(meaning(&one, "buf"), "\"A\"", "its length, not its NUL");
+        let five = send.at_call(&[Some(0x80), Some(0x15000), Some(5), Some(0)], 8, &fake);
+        assert_eq!(meaning(&five, "buf"), "\"AB\\0CD\"", "past an embedded NUL");
+
+        let wait = signature("kernelbase!WaitForMultipleObjects").unwrap();
+        let handles: Vec<u8> = (1..=20u64).flat_map(|h| (h * 4).to_le_bytes()).collect();
+        let fake = Fake::default().bytes(0x15000, handles);
+        let two = wait.at_call(&[Some(2), Some(0x15000), Some(1), Some(0)], 8, &fake);
+        assert_eq!(meaning(&two, "lpHandles"), "[0x4, 0x8]");
+        let one = wait.at_call(&[Some(1), Some(0x15000), Some(1), Some(0)], 8, &fake);
+        assert_eq!(meaning(&one, "lpHandles"), "[0x4]");
+        let many = wait.at_call(&[Some(20), Some(0x15000), Some(1), Some(0)], 8, &fake);
+        assert!(
+            meaning(&many, "lpHandles").ends_with("0x20] (first 8 of 20)"),
+            "{}",
+            meaning(&many, "lpHandles")
+        );
+
+        // A one-character buffer holding no NUL: the output is that character, not the text
+        // after it in memory.
+        let get = signature("kernelbase!GetEnvironmentVariableW").unwrap();
+        let words = [Some(0x16000), Some(0x15000), Some(1)];
+        let fake = Fake::default().wide(0x16000, "PATH").bytes(
+            0x15000,
+            "XYZ"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        let mut arguments = get.at_call(&words, 8, &fake);
+        get.at_return(&words, 8, &fake, &mut arguments);
+        assert_eq!(arguments[1].at_return.as_deref(), Some("\"X\""));
+        assert!(
+            arguments[1].unchanged,
+            "read to its count is all of it, so the same character compares whole"
+        );
+
+        // `WSASend`'s buffers: each a length and a pointer, read for the length.
+        let wsa = signature("ws2_32!WSASend").unwrap();
+        let mut wsabuf = 3u32.to_le_bytes().to_vec();
+        wsabuf.extend([0; 4]);
+        wsabuf.extend(0x17000u64.to_le_bytes());
+        let fake = Fake::default()
+            .bytes(0x15000, wsabuf)
+            .bytes(0x17000, *b"abc\0zzz");
+        let sent = wsa.at_call(&[Some(0x80), Some(0x15000), Some(1)], 8, &fake);
+        assert_eq!(meaning(&sent, "lpBuffers"), "[\"abc\"]");
+    }
+
+    /// A length passed by address is the capacity at the call and what was written at the
+    /// return, and the output is read for the lesser. An output is flagged `unchanged` only when
+    /// the comparison covered all of it: a preview that matches says nothing about the bytes past
+    /// it.
+    #[test]
+    fn an_output_is_compared_over_all_of_it_or_not_flagged() {
+        let query = signature("advapi32!RegQueryValueExW").unwrap();
+        // hKey, lpValueName, lpReserved, lpType, lpData, lpcbData
+        let words = [
+            Some(0x80),
+            Some(0x16000),
+            Some(0),
+            Some(0),
+            Some(0x15000),
+            Some(0x18000),
+        ];
+        let before = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [0u8; 16])
+            .bytes(0x18000, 16u32.to_le_bytes());
+        let mut arguments = query.at_call(&words, 8, &before);
+        let after = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            .bytes(0x18000, 4u32.to_le_bytes());
+        query.at_return(&words, 8, &after, &mut arguments);
+        assert_eq!(
+            arguments[4].at_return.as_deref(),
+            Some("00010203"),
+            "four bytes written, of sixteen of room"
+        );
+        assert!(!arguments[4].unchanged, "the bytes after the first differ");
+        let mut arguments = query.at_call(&words, 8, &before);
+        let stale = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [0u8; 16])
+            .bytes(0x18000, 4u32.to_le_bytes());
+        query.at_return(&words, 8, &stale, &mut arguments);
+        assert!(arguments[4].unchanged, "four bytes, all as they were");
+        // Room for four, and the call answers with the sixteen it needed: the output is still
+        // the four bytes the buffer has.
+        let small = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [7u8; 16])
+            .bytes(0x18000, 4u32.to_le_bytes());
+        let mut arguments = query.at_call(&words, 8, &small);
+        let needed = Fake::default()
+            .wide(0x16000, "Value")
+            .bytes(0x15000, [7u8; 16])
+            .bytes(0x18000, 16u32.to_le_bytes());
+        query.at_return(&words, 8, &needed, &mut arguments);
+        assert_eq!(arguments[4].at_return.as_deref(), Some("07070707"));
+
+        // Past the preview's 64 bytes: equal previews of a 65-byte output are not the output.
+        let read = signature("kernelbase!ReadFile").unwrap();
+        let words = [Some(0x44), Some(0x15000), Some(65), Some(0)];
+        let before = Fake::default().bytes(0x15000, [0u8; 65]);
+        let mut changed = [0u8; 65];
+        changed[64] = 1;
+        let after = Fake::default().bytes(0x15000, changed);
+        let mut arguments = read.at_call(&words, 8, &before);
+        read.at_return(&words, 8, &after, &mut arguments);
+        assert!(!arguments[1].unchanged, "{arguments:#?}");
+        let words = [Some(0x44), Some(0x15000), Some(4), Some(0)];
+        let mut arguments = read.at_call(&words, 8, &before);
+        read.at_return(&words, 8, &before, &mut arguments);
+        assert!(arguments[1].unchanged, "four bytes compared whole");
+    }
+
     /// A string runs to its NUL, and no further than [`STRING_CAP`] characters. One that runs
     /// into memory the recording cannot read keeps what it read, and one that cannot be read at
     /// all says so.
     #[test]
     fn a_string_is_read_to_its_end_and_no_further() {
-        let long = "a".repeat(STRING_CAP + 10);
+        let long = "a".repeat(STRING_CAP as usize + 10);
         let fake = Fake::default()
             .wide(0x10000, &long)
             .bytes(0x20ff0, *b"page-crossing-ab")
@@ -1255,15 +1625,24 @@ mod tests {
             pointer: 8,
             machine: &fake,
         };
-        let cut = decoder.string_at(0x10000, true);
+        let cut = decoder.string_at(0x10000, true, None);
         assert!(cut.ends_with("\" (cut)"), "{}", &cut[cut.len() - 20..]);
-        assert_eq!(cut.matches('a').count(), STRING_CAP);
+        assert_eq!(cut.matches('a').count() as u64, STRING_CAP);
         assert_eq!(
-            decoder.string_at(0x20ff0, false),
+            decoder.string_at(0x20ff0, false, None),
             "\"page-crossing-ab\" (cut)",
             "the page past it is unreadable, and the string has no end"
         );
-        assert_eq!(decoder.string_at(0x30000, true), "\"short\"");
-        assert_eq!(decoder.string_at(0x40000, true), "0x40000 (unreadable)");
+        assert_eq!(decoder.string_at(0x30000, true, None), "\"short\"");
+        assert_eq!(
+            decoder.string_at(0x40000, true, None),
+            "0x40000 (unreadable)"
+        );
+        assert_eq!(
+            decoder.string_at(0x10000, true, Some(3)),
+            "\"aaa\"",
+            "a count ends a string with no NUL in it, and is not a cut"
+        );
+        assert_eq!(decoder.string_at(0x30000, true, Some(64)), "\"short\"");
     }
 }

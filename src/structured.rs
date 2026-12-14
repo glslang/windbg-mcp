@@ -2436,16 +2436,20 @@ pub struct TtdArgument {
 pub struct TtdDecode {
     /// How many listed calls are to a function with a declared signature.
     pub known: u64,
-    /// How many of those were decoded. Fewer when the time ran out or a read failed.
+    /// How many of those were decoded in full, every argument's word read. A call decoded in
+    /// part carries its arguments with `value` absent where the word could not be read; one the
+    /// replay could not be placed at the entry of, on its own thread, carries none.
     pub decoded: u64,
     /// What stopped the decoding, when something did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub halted: Option<WalkHalt>,
-    /// The failure that stopped the decoding, when one did.
+    /// The failure that stopped the decoding, or kept it from starting, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
-    /// Where the replay was put back to: decoding moves it to each call and its return.
-    pub replay: ReplayLanding,
+    /// Where the replay was put back to: decoding moves it to each call and its return. Absent
+    /// when decoding did not start, which leaves the replay where it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ReplayLanding>,
 }
 
 /// The calls a TTD call query found, and how many there were (`ttd_calls`).
