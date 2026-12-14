@@ -427,6 +427,42 @@ pub enum EngineOp {
         limit: u32,
         patience_ms: u32,
     },
+    /// Every call to the functions `patterns` name, across a TTD replay, as values.
+    TtdCalls {
+        patterns: Vec<String>,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// Every access of the kinds `access` (TTD's `rwec` letters) names to `[start, end)`, across
+    /// a TTD replay, as values.
+    TtdMemory {
+        start: u64,
+        end: u64,
+        access: String,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// A TTD replay's timeline: modules loaded and unloaded, threads created and ended,
+    /// exceptions.
+    TtdEvents {
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// What a recorded program wrote to its standard streams — or, with `all_handles`, to every
+    /// handle — read from the write calls' own buffers.
+    TtdConsole {
+        all_handles: bool,
+        limit: u32,
+        patience_ms: u32,
+    },
+    /// Where the value of a location in a TTD replay came from, traced back writer by writer.
+    TtdOrigin {
+        #[serde(default)]
+        at: Option<TtdAt>,
+        location: OriginQuery,
+        max_steps: u32,
+        patience_ms: u32,
+    },
     /// The target's registers, as text (`r`) *and* as values.
     ///
     /// `all` is the caller's choice between the integer registers — which is what `r` prints, and
@@ -998,6 +1034,21 @@ pub struct SymbolPathSetting {
     pub append: bool,
 }
 
+/// A TTD position on the wire: `Sequence:Steps`, as two numbers rather than TTD's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtdAt {
+    pub sequence: u64,
+    pub steps: u64,
+}
+
+/// What `ttd_origin` traces: bytes of memory, or a register.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OriginQuery {
+    Memory { address: u64, size: u32 },
+    Register { name: String },
+}
+
 impl EngineOp {
     /// The `patience_ms` this op carries, for the supervisor's pump to fill in as it writes the
     /// request — or `None` for an op that derives no deadline from its caller's.
@@ -1031,6 +1082,11 @@ impl EngineOp {
             | Self::VirtualMemory { patience_ms, .. }
             | Self::SearchMemory { patience_ms, .. }
             | Self::Handles { patience_ms, .. }
+            | Self::TtdCalls { patience_ms, .. }
+            | Self::TtdMemory { patience_ms, .. }
+            | Self::TtdEvents { patience_ms, .. }
+            | Self::TtdConsole { patience_ms, .. }
+            | Self::TtdOrigin { patience_ms, .. }
             | Self::Walk(WalkOp { patience_ms, .. })
             | Self::Reachability(ReachabilityOp { patience_ms, .. })
             | Self::DriverHazards { patience_ms, .. }
@@ -1614,6 +1670,45 @@ mod tests {
                 handle: None,
                 after: None,
                 limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::TtdCalls {
+                patterns: vec!["kernelbase!WriteFile".into()],
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::TtdMemory {
+                start: 0x1000,
+                end: 0x1008,
+                access: "rw".into(),
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::TtdEvents {
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::TtdConsole {
+                all_handles: false,
+                limit: 200,
+                patience_ms: 0,
+            },
+            EngineOp::TtdOrigin {
+                at: Some(TtdAt {
+                    sequence: 0x36,
+                    steps: 0x202b,
+                }),
+                location: OriginQuery::Memory {
+                    address: 0x1000,
+                    size: 1,
+                },
+                max_steps: 32,
+                patience_ms: 0,
+            },
+            EngineOp::TtdOrigin {
+                at: None,
+                location: OriginQuery::Register { name: "w8".into() },
+                max_steps: 32,
                 patience_ms: 0,
             },
             EngineOp::SkCallTraceArm {

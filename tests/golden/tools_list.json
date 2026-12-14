@@ -2,7 +2,7 @@
   "schemaDialects": [
     "https://json-schema.org/draft/2020-12/schema"
   ],
-  "toolCount": 109,
+  "toolCount": 111,
   "tools": [
     {
       "hints": {
@@ -3624,15 +3624,35 @@
     },
     {
       "hints": {
-        "destructive": null,
-        "idempotent": null,
+        "destructive": false,
+        "idempotent": true,
         "openWorld": true,
         "readOnly": true
       },
       "name": "ttd_calls",
-      "output": null,
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/TtdCallList",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
       "params": [
         "function: string",
+        "limit: integer|null/uint32",
         "session_id: string|null"
       ],
       "required": [
@@ -3642,14 +3662,70 @@
     },
     {
       "hints": {
-        "destructive": null,
-        "idempotent": null,
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "ttd_console",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/ConsoleTranscript",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "all_handles: boolean|null",
+        "limit: integer|null/uint32",
+        "session_id: string|null"
+      ],
+      "required": [],
+      "title": "TTD: what the program printed"
+    },
+    {
+      "hints": {
+        "destructive": false,
+        "idempotent": true,
         "openWorld": true,
         "readOnly": true
       },
       "name": "ttd_events",
-      "output": null,
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/TtdEventList",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
       "params": [
+        "limit: integer|null/uint32",
         "session_id: string|null"
       ],
       "required": [],
@@ -3657,15 +3733,35 @@
     },
     {
       "hints": {
-        "destructive": null,
-        "idempotent": null,
+        "destructive": false,
+        "idempotent": true,
         "openWorld": true,
         "readOnly": true
       },
       "name": "ttd_memory",
-      "output": null,
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/TtdMemoryList",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
       "params": [
         "address: string",
+        "limit: integer|null/uint32",
         "mode: string|null",
         "session_id: string|null",
         "size: integer/uint32"
@@ -3675,6 +3771,45 @@
         "size"
       ],
       "title": "TTD: find accesses to a memory range"
+    },
+    {
+      "hints": {
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "ttd_origin",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/OriginTrace",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "address: string|null",
+        "max_steps: integer|null/uint32",
+        "position: string|null",
+        "register: string|null",
+        "session_id: string|null",
+        "size: integer|null/uint32"
+      ],
+      "required": [],
+      "title": "TTD: trace where a value came from"
     },
     {
       "hints": {

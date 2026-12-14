@@ -90,6 +90,10 @@ reopen it). An unmarked line is simply open.
 - [Item 137](#137-windbg-mcp--dbgscope-stack-lineage-temporal-evidence-and-ttd-replay-profile) — [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
+- [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
+- [Item 143](#143-windbg-mcp-a-ttd-call-carries-its-argument-words-not-what-they-name) — [windbg-mcp] A TTD call carries its argument words, not what they name
+- [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position) — [windbg-mcp] A trace's handles and memory map are not answerable at a position
+- [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran) — [windbg-mcp] Code a recorded program wrote and then ran
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -332,6 +336,9 @@ iframe host.
   text — they are the ones whose structure is a graph or a tree rather than a record, which is the
   same reason they were the candidates for Apps. The plumbing they would need now exists
   (`src/structured.rs`, `proto::Output`), so the remaining work is their shapes, not the seam.
+  `ttd_calls` and `ttd_memory` have since been given theirs (item 141), as lists of records on the
+  trace's position axis; `reachable_from_dispatch` and `driver_object`/`device_object` are still
+  text.
 
 ## 15. [windbg-mcp] Make handle inheritance a property of the spawn, not of the process
 
@@ -2424,6 +2431,120 @@ them.
 kernel context APIs, the live-kernel smoke tier, and a separate design next to
 [`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
 
+## 142. [windbg-mcp + dbgscope] Where a value in a trace came from
+
+**What happens.** "Where did this byte come from" is the question a trace exists to answer, and
+answering it was a loop the caller drove: `ttd_memory` for the writes, `goto_position`,
+`disassemble`, `registers`, `step_back` until the source register changed, and again — dozens of
+round trips per hop, each one a chance to lose the thread.
+
+**What landed** is `ttd_origin`: memory or a register, traced back from a position writer by
+writer, each writer placed on its own thread and checked against the instruction TTD recorded
+there, decoded, and followed through whatever it read — a store to its data register, a load to
+the bytes TTD recorded it reading (no effective address is computed), a computation to every
+register and memory input, a register under every name whose write reaches the bytes followed.
+Branches end at a constant, a return address, a system call, `no_earlier_write` or `unresolved`
+with a note. The tier's `ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from`
+asserts the flag the fixture prints, through both of its copies, back through the XOR in `decode`
+to `analysis_fixture::ENCODED`, which TTD's own record shows read seventeen times and never
+written.
+
+**Two of TTD's own answers had to be corrected, and both were measured on 2026-12-14** (TTD
+1.11.610.0, ARM64 bench):
+
+- **Both searches back ignore the instruction one step before the position they are asked from.**
+  `PrevMemoryAccess` missed four writes out of four from the step after each and found every one
+  from two steps after; from `37:E3B`, `PrevRegisterWrite("w8")` skipped the `ldrb w8,[x8]` at
+  `37:E3A` and answered the older `ldr x8,[sp]`. That step is where a load-then-store and a
+  store-then-reload leave their writer, so a walk trusting the searches followed stale writers —
+  the first run of the tier's test went from `read_volatile`'s reload to an unrelated stack store
+  in `index_mut` and never reached `decode`. dbgscope's `ttd_previous_access` now reads that step
+  with an address-filtered `MemoryForPositionRange` before asking the model; the walk decodes the
+  instruction there for registers, since no range query names a register's writer. Taking the
+  register half out again fails the test (`docs/smoke-test.md` has both mutants).
+- **The register search refuses vector registers by name** (`q0`, `v0`: "invalid register name"),
+  and `memcpy` moves bytes through them: on this bench the runtime's `memcpy_unaligned` copies the
+  flag with `ldr q0,[x1]` two steps before `str q0,[x0]`. So for a register every name of which TTD
+  refuses, the walk reads the execute accesses of the 64 steps before the position on the same
+  thread and sequence, decodes them, and takes the latest whose decoded writes reach the bytes.
+  Without that the `memcpy` copy's walk stops at the store with one `unresolved` step, and the
+  test fails; with it, the walk goes `str q0` → `ldr q0` → `decode`'s store, and on to the table
+  and the key exactly as the byte-wise copy's does.
+
+**What is left.**
+
+- **x64 and x86 are unmeasured, and this bench cannot measure them.** TTD here records ARM64
+  programs only: an x64 build of the fixture is refused with "Tracing of ARM64EC processes is not
+  supported on ARM64" (`0x80070032`). Unknown there: whether `PrevRegisterWrite` takes `xmm0` (if
+  it refuses it, the scan takes over); whether the x86 decoder lists an SSE load's destination
+  among the registers it writes, which is what the scan matches on (if not, a `memcpy` hop ends
+  `unresolved` naming the register); whether the one-step blind spot is there at all; and
+  `ttd_console`'s 32-bit process-parameters offsets (item 145). **What would close it:** the TTD
+  tier run on an x64 Windows host, and on a 32-bit build of the fixture there, with what it shows
+  fixed or written into the results.
+- **Limits that are design, and say so in a result rather than being lost.** A vector register
+  written more than 64 instructions back, or in an earlier sequence, ends `unresolved` with a note
+  saying how many instructions were read. A register's writer one step back from a sequence's
+  first step is not checked for the blind spot: the previous instruction is in an earlier
+  sequence at a step this cannot name, and whether TTD misses it there is unmeasured. A SIMD lane
+  form the decoder renders as an `Other` operand ends `unresolved` ("written without being named
+  as an operand"). An input register this does not trace is named in the computing step's note.
+- **Where it picks up:** `src/ttd_analysis.rs` (`trace_one`, `adjacent_register_write`,
+  `scan_for_writer`) and dbgscope's `ttd_previous_access`, `ttd_accesses_in`.
+
+## 143. [windbg-mcp] A TTD call carries its argument words, not what they name
+
+**What happens.** A call record's `Parameters` are machine words. `CreateFileW`'s first one is a
+pointer to the path, and reading the path is a second round trip: travel to the call, read the
+string, travel back. For an agent tracing what a program touched — files, registry keys, pipes —
+every interesting argument is behind a pointer, and the out-parameters (a handle written back, a
+size) are only readable at the return.
+
+- **What would close it:** a typed decode of the arguments for the APIs where the meaning is fixed
+  by the ABI — strings read at the call, out-parameters read at the return, flag words named —
+  driven by a signature table this server owns, built from Microsoft's Win32 metadata and the
+  native-API headers rather than from IDA's type libraries or anyone's index files. Two facts to
+  carry from the start: Microsoft TTD records a program's own reads and writes, so a buffer the
+  kernel filled is visible only once the program reads it, and an out-parameter that reads the same
+  at the call and the return may be one the recording never saw written.
+- **Why deferred:** the table is a project of its own (scope, licensing of the sources, how it is
+  generated and checked in). The read-at-a-position half it needs has landed with items 141 and
+  145, on the few APIs whose shapes `ttd_console` hard-codes.
+- **Where it picks up:** the reads `ttd_console` (item 145) makes at a call's start.
+
+## 144. [windbg-mcp] A trace's handles and memory map are not answerable at a position
+
+**What happens.** `handles` and `virtual_memory` answer about a live process or a dump; a recording
+holds neither a handle table nor a region list, so on a trace they have nothing to read. What a
+recording does hold is every system call that built both: measured 2026-12-14 on the fixture as it
+was before its `memcpy` copy was added, `TTD.Calls` on the `ntdll` stubs finds `NtCreateFile` once,
+`NtWriteFile` five times,
+`NtAllocateVirtualMemory` twice, `NtProtectVirtualMemory` twenty times and `NtClose` nine times.
+Replaying those as a timeline answers "which files did it open, and were they closed" and "where
+is executable memory outside every image, and when was it allocated" — the second being how
+unpacked code is found.
+
+- **What would close it:** a handle timeline (create, open, duplicate, close, with the object name
+  read from the `OBJECT_ATTRIBUTES` at the call) and a memory-map timeline (allocate, protect, map,
+  unmap, free) folded to any position, both built on item 141's typed calls.
+- **Why deferred:** behind items 141 and 145, which have landed, and with one limit to state in
+  the result rather than discover later: a query on the `ntdll` stubs does not see a direct or indirect system call made
+  from anywhere else, which is common in exactly the programs this is for. The result has to say
+  its source is the stubs.
+- **Where it picks up:** the stub counts above, and item 143's read-at-call machinery.
+
+## 146. [windbg-mcp] Code a recorded program wrote and then ran
+
+**What happens.** Self-modifying and unpacked code is found today by guessing a range and asking
+`ttd_memory` twice — once for writes, once for executes — then lining the two up by hand.
+
+- **What would close it:** for a range, the writes that preceded an execute of the same bytes —
+  writer position and instruction, first execute after it — so "this stub was written at A by B
+  and first ran at C" is one answer. With item 144's memory map it can be pointed at every
+  executable region outside an image instead of at a range the caller has to know.
+- **Why deferred:** item 141's typed accesses have landed; the unguided form is behind item 144.
+- **Where it picks up:** item 141's typed `ttd_memory`, filtered by access kind.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2432,6 +2553,11 @@ filed against is most of why the items left in it are worded the way they are.
 
 Items 137-139 come from stack-lineage M7's explicit deferral of temporal/TTD,
 non-x64 and kernel evidence profiles (2026-11-07).
+
+Items 141-146 come from comparing this server's TTD workflow with an IDA Pro plugin that drives
+TTD recordings (HullaBrian/ida-ttd) and measuring which of its analyses the data model can answer
+here (2026-12-14). The comparison chose the questions; nothing was taken from that project's code,
+data or text.
 
 Item 140 — now in [`DONE.md`](./DONE.md) — came from checking M6's claim against the mechanism it named: the
 existing one-return contradiction is valuable, but it is not a multi-frame

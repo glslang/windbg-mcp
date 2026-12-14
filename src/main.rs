@@ -90,6 +90,7 @@ mod target;
 mod toolset;
 mod triage;
 mod ttd;
+mod ttd_analysis;
 mod walk;
 mod worker;
 mod xrefs;

@@ -2897,7 +2897,13 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// 179,902 B across 105 -> 108 tools. Their 4,160 B split into 1,684 B, 1,194 B and 1,282 B and
 /// carry the bounded inputs plus the prose that distinguishes unavailable CLR pages from an empty
 /// result. No existing tool row moves. The new ceiling leaves 4,098 B (2.3%).
-const MODEL_VISIBLE_CEILING: usize = 184_000;
+///
+/// **184,000 -> 189,000 for typed TTD analysis** (2026-12-14, `FOLLOWUPS.md` items 141, 142 and
+/// 145). The surface moves 181,675 -> 185,304 B across 109 -> 111 tools. `ttd_origin` is 1,699 B
+/// and `ttd_console` 1,137 B; the other 793 B are `limit` on `ttd_calls`, `ttd_memory` and
+/// `ttd_events` and `mode`'s letters on `ttd_memory`, which is what lets a caller page a listing
+/// that used to come back whole and uncounted. The new ceiling leaves 3,696 B (2.0%).
+const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3147,7 +3153,13 @@ const MODEL_VISIBLE_CEILING: usize = 184_000;
 /// definition plus the array comma moves the payload 547,576 -> 558,002 B. The new ceiling leaves
 /// 11,998 B (2.1%). Its model-visible definition adds 1,773 B, taking the full surface to 181,675
 /// B under the unchanged 184,000 B ceiling.
-const WIRE_CEILING: usize = 570_000;
+///
+/// **570,000 -> 586,000 for typed TTD analysis** (2026-12-14). The two new rows, `ttd_origin`
+/// at 4,812 B and `ttd_console` at 3,820 B, and output schemas on the three listings that had
+/// none (`ttd_calls` 924 -> 3,458 B, `ttd_memory` 1,077 -> 3,740 B, `ttd_events` 697 -> 3,427
+/// B) move the payload 558,002 -> 574,563 B; the other two bytes are array commas. 12,421 B of
+/// it is output schema. The new ceiling leaves 11,437 B (2.0%).
+const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
@@ -4271,6 +4283,24 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
             "error",
         ),
         ("handles", json!({ "handle": "0x4" }), "error"),
+        // The TTD queries are well formed here, so each reaches the common session refusal.
+        (
+            "ttd_calls",
+            json!({ "function": "kernelbase!WriteFile" }),
+            "error",
+        ),
+        (
+            "ttd_memory",
+            json!({ "address": "0x1000", "size": 8 }),
+            "error",
+        ),
+        ("ttd_events", json!({}), "error"),
+        ("ttd_console", json!({}), "error"),
+        (
+            "ttd_origin",
+            json!({ "register": "x8", "position": "1:0" }),
+            "error",
+        ),
         ("registers", json!({}), "error"),
         ("event_filters", json!({}), "error"),
         ("current_location", json!({}), "error"),
@@ -5614,7 +5644,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 14 of 109 tools (session, crash)"),
+        log.contains("serving 14 of 111 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5636,7 +5666,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 14 of 109 tools (session, crash)",
+            "except bench serves 14 of 111 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5700,7 +5730,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 33 of 109 tools (session, inspect) — except bench serves 14 of 109 tools \
+            "serving 33 of 111 tools (session, inspect) — except bench serves 14 of 111 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -24124,15 +24154,13 @@ fn opened_trace(
 /// `dx` renders one level unless asked for more, and these queries return containers of records,
 /// so the tools answered with the right number of rows and nothing in any of them. There is no
 /// error in that — three blank rows read as "three calls, details unavailable" — which is why it
-/// survived from the initial commit in two of the three query tools.
+/// survived from the initial commit in two of the three query tools. The queries are typed now
+/// (`FOLLOWUPS.md` item 141) and no rendering depth is involved, so what this asserts is the
+/// fields themselves, as values, and a count that is not the number of rows returned.
 ///
 /// Driven through `ttd_memory` and `ttd_events`, the two that need **no symbols**: the fields are
 /// then a property of the query rather than of what this host can resolve, so the tier does not
-/// stand down on a machine with no symbol server. `ttd_events` is not redundant beside it — it is
-/// the one of the three that always carried the depth, which makes the pair diagnostic. Measured
-/// by putting each defect back: setting the shared `TTD_QUERY_DEPTH` to `-r1` blanks **both**, and
-/// this assertion is the one that fires; `ttd_memory` alone going blank is instead the original
-/// #231 shape, one query written differently from its siblings and off the constant they share.
+/// stand down on a machine with no symbol server.
 #[test]
 fn ttd_queries_answer_with_the_fields_they_promise() {
     if !ttd_tier() {
@@ -24147,17 +24175,33 @@ fn ttd_queries_answer_with_the_fields_they_promise() {
         return;
     };
 
-    // Events first. Module loads are in every trace, and this is the query that always rendered
-    // its fields, so a failure here is about the trace rather than about the depth.
-    let events = server.tool_text("ttd_events", json!({ "session_id": session }), TARGET_STEP);
+    // Module loads are in every trace, and the first event is the program's own image.
+    let events = server.tool_data(
+        "ttd_events",
+        json!({ "session_id": session, "limit": 3 }),
+        TARGET_STEP,
+    );
+    let listed = events["events"].as_array().expect("events is a list");
+    assert_eq!(listed.len(), 3, "`limit` should cut the list: {events}");
     assert!(
-        events.contains("ModuleLoaded") && events.contains("Position"),
-        "`ttd_events` should render each event's own fields:\n{events}"
+        events["total"].as_u64().is_some_and(|total| total > 3) && events["complete"] == true,
+        "the count is of every event, not of the three returned: {events}"
+    );
+    let loaded = listed
+        .iter()
+        .find(|event| event["type"] == "module_loaded")
+        .unwrap_or_else(|| panic!("a trace starts by loading modules: {events}"));
+    assert!(
+        loaded["position"].as_str().is_some_and(|p| p.contains(':'))
+            && loaded["module"]["path"]
+                .as_str()
+                .is_some_and(|p| !p.is_empty())
+            && address_of(&loaded["module"]["base"]) != 0,
+        "a module event carries its position, path and base: {loaded}"
     );
 
-    // And then the one the issue was about. An image base is read every time it is mapped — the
-    // `MZ` of the PE header — so it is an address certain to have been accessed, and naming it
-    // needs no symbol.
+    // An image base is read every time it is mapped — the `MZ` of the PE header — so it is an
+    // address certain to have been accessed, and naming it needs no symbol.
     let modules = server.tool_data(
         "modules",
         json!({ "session_id": session, "limit": 2000 }),
@@ -24171,16 +24215,293 @@ fn ttd_queries_answer_with_the_fields_they_promise() {
         .find(|&start| start != 0)
         .unwrap_or_else(|| panic!("the trace should have a module with a base: {modules}"));
 
-    let memory = server.tool_text(
+    let memory = server.tool_data(
         "ttd_memory",
-        json!({ "session_id": session, "address": format!("0x{base:x}"), "size": 8 }),
+        json!({ "session_id": session, "address": format!("0x{base:x}"), "size": 8, "mode": "r" }),
+        TARGET_STEP,
+    );
+    let accesses = memory["accesses"].as_array().expect("accesses is a list");
+    let first = accesses
+        .first()
+        .unwrap_or_else(|| panic!("an image header is read: {memory}"));
+    assert_eq!(first["kind"], "read", "`mode: r` returns reads: {memory}");
+    assert!(
+        address_of(&first["address"]) >= base
+            && first["size"].as_u64().is_some_and(|size| size > 0)
+            && first["position"].as_str().is_some_and(|p| p.contains(':'))
+            && first["value"].is_string(),
+        "an access carries where, how much, when and what: {first}"
+    );
+    assert!(
+        memory["total"].as_u64() >= Some(accesses.len() as u64) && memory["complete"] == true,
+        "{memory}"
+    );
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// Builds the TTD analysis fixture into `dir` with the toolchain building this test, so the
+/// recorded program — and therefore every answer the tests below expect of it — is source in this
+/// repository rather than a binary nobody can read.
+fn built_analysis_fixture(dir: &std::path::Path) -> std::path::PathBuf {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("ttd")
+        .join("analysis_fixture.rs");
+    let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc.exe");
+    let exe = dir.join("fixture.exe");
+    let output = std::process::Command::new(&rustc)
+        .args([
+            "--edition",
+            "2024",
+            "-C",
+            "debuginfo=2",
+            "-C",
+            "opt-level=0",
+            "-o",
+        ])
+        .arg(&exe)
+        .arg(&source)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|e| panic!("run {}: {e}", rustc.display()));
+    assert!(
+        output.status.success(),
+        "the fixture should build:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    exe
+}
+
+/// Records the analysis fixture and opens the recording, or `None` having printed why this host
+/// stood down.
+///
+/// One directory holds the build, the file the fixture writes and the recording, so the one
+/// removal at the end of a test takes all of it.
+fn recorded_fixture(server: &mut Server, what: &str) -> Option<(String, std::path::PathBuf)> {
+    let out_dir = recording_dir(what);
+    let exe = built_analysis_fixture(&out_dir);
+    recorded(
+        server,
+        &out_dir,
+        json!({
+            "target": exe.to_string_lossy(),
+            "working_dir": out_dir.to_string_lossy(),
+        }),
+    )?;
+    let trace = recorded_trace(&out_dir);
+    assert!(
+        trace_name(&trace).starts_with("fixture"),
+        "`{}` is not a recording of the fixture",
+        trace.display()
+    );
+    let session = opened_trace(server, &trace, &out_dir)?;
+    Some((session, out_dir))
+}
+
+/// `FOLLOWUPS.md` items 141 and 145: what the recorded program printed, read back from the
+/// recording alone.
+///
+/// The fixture makes six `WriteFile` calls — four to standard output, one to standard error and
+/// one to a file it created — so the transcript is known before the recording is opened, and a
+/// stream attributed by the wrong handle, a write read at the wrong moment, or a file write
+/// mistaken for output each changes a string below. `ttd_calls` is asserted beside it because the
+/// console is built from those calls: its count is the number of calls the transcript read.
+#[test]
+fn ttd_console_reads_back_what_the_recorded_program_printed() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "console") else {
+        return;
+    };
+
+    let calls = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": session, "function": "kernelbase!WriteFile", "limit": 2 }),
+        TARGET_STEP,
+    );
+    let listed = calls["calls"].as_array().expect("calls is a list");
+    assert_eq!(listed.len(), 2, "`limit` keeps the first two: {calls}");
+    assert_eq!(calls["total"], 6, "and the count is of all six: {calls}");
+    assert_eq!(calls["complete"], true, "{calls}");
+    // `WriteFile(handle, buffer, length, ...)`: the first write is "ttd-fixture: hello\n".
+    assert_eq!(
+        address_of(&listed[0]["parameters"][2]),
+        0x13,
+        "the length argument, as a value: {calls}"
+    );
+    assert!(
+        listed[0]["start"].as_str() < listed[1]["start"].as_str(),
+        "calls come back in trace order: {calls}"
+    );
+
+    let console = server.tool_data("ttd_console", json!({ "session_id": session }), TARGET_STEP);
+    let joined = |stream: &str| -> String {
+        console["writes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|write| write["stream"] == stream)
+            .filter_map(|write| write["text"].as_str())
+            .collect()
+    };
+    assert_eq!(
+        joined("stdout"),
+        "ttd-fixture: hello\nFLAG{time-travel}\nFLAG{time-travel}\nttd-fixture: stub returned \
+         1337\n",
+        "{console}"
+    );
+    assert_eq!(joined("stderr"), "ttd-fixture: warning\n", "{console}");
+    assert_eq!(console["calls"], 6, "{console}");
+    assert_eq!(
+        console["other_handles"], 1,
+        "the file write is counted and left out: {console}"
+    );
+    assert_eq!(console["complete"], true, "{console}");
+    assert_eq!(
+        console["replay"]["rewound"], true,
+        "reading the writes moves the replay, and it is put back: {console}"
+    );
+
+    let all = server.tool_data(
+        "ttd_console",
+        json!({ "session_id": session, "all_handles": true }),
         TARGET_STEP,
     );
     assert!(
-        memory.contains("AccessType") && memory.contains("Value"),
-        "`ttd_memory` should render each access as a record — the defect was a column of bare \
-         indices with the right count and no payload:\n{memory}"
+        all["writes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|write| write["stream"] == "other" && write["text"] == "payload"),
+        "asked for every handle, the file write is there: {all}"
     );
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// The origin of one printed byte, as `ttd_origin` reports it: the steps, each with its `how`
+/// and the function it ran in.
+fn origin_of(server: &mut Server, session: &str, call: &Value) -> Value {
+    server.tool_data(
+        "ttd_origin",
+        json!({
+            "session_id": session,
+            "address": call["parameters"][1],
+            "size": 1,
+            "position": call["start"],
+        }),
+        TARGET_STEP,
+    )
+}
+
+fn origin_steps(origin: &Value) -> Vec<(String, String)> {
+    origin["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            (
+                step["how"].as_str().unwrap_or_default().to_string(),
+                step["symbol"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// `FOLLOWUPS.md` item 142: the printed flag is traced back to the table it was decoded from —
+/// through a byte-at-a-time copy, and through `memcpy`.
+///
+/// The flag is in no image: the fixture XORs a table with a key and copies the result to the heap
+/// twice before writing each copy. So the walk has to cross a store, a load, the computation that
+/// made the plain text, and end at memory nothing in the recording wrote — the table. That ending
+/// is the answer a reverser wants, and it is asserted by name.
+///
+/// **The second copy is the one that matters.** A byte-wise volatile copy is a load and a store a
+/// walk can hardly miss; `memcpy` is how real code copies, and on ARM64 it moves the bytes through
+/// a vector register that TTD's register search refuses by name (measured: `q0` and `v0` are
+/// "invalid register name"). The walk finds that register's writer among the instructions the
+/// thread ran just before the store; if it stopped there instead, this would fail at `computed`
+/// rather than pass on the easy copy alone.
+#[test]
+fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "origin") else {
+        return;
+    };
+    let calls = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": session, "function": "kernelbase!WriteFile" }),
+        TARGET_STEP,
+    );
+    let calls = calls["calls"].as_array().expect("calls is a list").clone();
+    assert_eq!(calls.len(), 6, "{calls:?}");
+
+    for (call, copy) in [(&calls[2], "write_volatile"), (&calls[3], "memcpy")] {
+        let origin = origin_of(&mut server, &session, call);
+        let steps = origin_steps(&origin);
+        println!("the {copy} copy's first byte, traced back:");
+        for step in origin["steps"].as_array().into_iter().flatten() {
+            println!(
+                "  {:<16} {:<12} {:<28} {}",
+                step["how"].as_str().unwrap_or_default(),
+                step["position"].as_str().unwrap_or("-"),
+                step["instruction"].as_str().unwrap_or("-"),
+                step["symbol"].as_str().unwrap_or_default()
+            );
+        }
+        let (how, symbol) = &steps[0];
+        assert!(
+            how == "stored" && symbol.contains(copy),
+            "the first step is the {copy} store that put the byte in the buffer: {origin}"
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|(how, symbol)| how == "computed" && symbol.contains("decode")),
+            "the walk crosses the XOR in `decode` that made the plain text: {origin}"
+        );
+        assert!(
+            steps
+                .iter()
+                .any(|(how, symbol)| how == "no_earlier_write" && symbol.contains("ENCODED")),
+            "and ends at the table nothing in the recording wrote: {origin}"
+        );
+        assert_eq!(origin["complete"], true, "{origin}");
+        assert_eq!(origin["replay"]["rewound"], true, "{origin}");
+    }
+
+    // And the ending is checked against TTD's own record of the table, from the address the walk
+    // named: `decode` reads each of its seventeen bytes once, and nothing writes any of them.
+    let origin = origin_of(&mut server, &session, &calls[2]);
+    let table = origin["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|step| step["how"] == "no_earlier_write")
+        .map(|step| address_of(&step["location"]["address"]))
+        .unwrap_or_else(|| panic!("{origin}"));
+    for (mode, total) in [("w", 0), ("r", 17)] {
+        let accesses = server.tool_data(
+            "ttd_memory",
+            json!({
+                "session_id": session,
+                "address": format!("0x{table:x}"),
+                "size": 17,
+                "mode": mode,
+            }),
+            TARGET_STEP,
+        );
+        assert_eq!(accesses["total"], total, "mode {mode}: {accesses}");
+    }
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);

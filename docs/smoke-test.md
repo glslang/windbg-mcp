@@ -2298,14 +2298,14 @@ the primary failure before rerunning.
 $env:WINDBG_MCP_SMOKE_TTD = "1"; cargo test --test mcp_smoke -- --nocapture ttd
 ```
 
-**Run it from PowerShell, or from any shell whose `hostname.exe` is System32's.** Three of the five
+**Run it from PowerShell, or from any shell whose `hostname.exe` is System32's.** Three of the seven
 record `hostname.exe` by bare name, and Git Bash's PATH resolves that to Git's MSYS copy, which
 exits through `NtTerminateProcess` and never passes `ntdll!RtlExitUserProcess` — so the break-in
 test's control, an unbounded `go` to that export, runs to the end of the trace instead. Measured
 2026-10-13 on two recordings; `FOLLOWUPS.md` item 128 is the fix, which the relative-target test
 below already has for its own fixture.
 
-Five tests. Four of them are why the tier exists: **all three of the defects they cover
+Seven tests. Four of them are why the tier exists: **all three of the defects they cover
 shipped** — `ttd_calls` and `ttd_memory` had returned blank rows since the initial commit, and
 `record_trace` could neither pass an argument nor report a short recording as anything but a
 failure. Nothing caught any of it, for a reason that is structural rather than an oversight: a
@@ -2336,18 +2336,20 @@ such sentence, and a misconfigured bundle should be loud.
 | `ttd_records_a_target_that_finishes_inside_the_startup_watch_as_complete` | #233 — `hostname.exe` finishes in ~150ms against a 2.5s watch, so it exits *inside* the window, and that is a complete recording rather than a failed start | the message says "recording complete", **and** a non-empty `.run` is in the output directory — two sources for the one fact, because the old bug was a message that contradicted the disk |
 | `ttd_records_the_program_a_target_with_arguments_names` | #232 — `cmd.exe /c dir …` records, instead of TTD looking for a file with that whole name | recording at all (the old behaviour could not), plus the trace being named `cmd*`, since TTD names a trace after the program it launched |
 | `ttd_resolves_a_relative_target_against_the_recorders_working_directory` | the [#235](https://github.com/glslang/windbg-mcp/pull/235) review finding — a relative target is probed where the *recorder* runs, not where the server does | a fixture copied to `<work_dir>\a program.exe` and recorded as `.\a program.exe`; the trace must be named `a program*`, because the defect recorded **`a.exe`** and reported success |
-| `ttd_queries_answer_with_the_fields_they_promise` | #231 — a query returns records, not a column of bare indices | `ttd_events` and `ttd_memory` must render field names (`ModuleLoaded`, `AccessType`, `Value`); the address is a module base, read every time an image is mapped |
+| `ttd_queries_answer_with_the_fields_they_promise` | #231 — a query returns records, not a column of bare indices; since `FOLLOWUPS.md` item 141, records as values with a count | `ttd_events` cut to three of more events, one of them a `module_loaded` with a position, path and base; `ttd_memory` with `mode: r` on a module base — read every time an image is mapped — whose first access is a read with an address, size, position and value, under a `total` no smaller than the rows |
+| `ttd_console_reads_back_what_the_recorded_program_printed` | items 141 and 145 — what a recorded program printed, from the recording alone | records `tests/fixtures/ttd/analysis_fixture.rs`, built with the test's own toolchain; `ttd_calls` keeps two of its six `WriteFile` calls with the first's length argument `0x13`, and `ttd_console` reads standard output and standard error back as exactly the strings the fixture writes, six calls, one other handle — and with `all_handles`, the file's `payload` |
+| `ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from` | item 142 — a printed value traced to where it was made | the same fixture: the flag's first byte, from each of the two write calls that print it, must start at the store of its copy (`write_volatile`, then `memcpy`), cross a `computed` step in `decode` and end at a `no_earlier_write` step in `ENCODED`; and `ttd_memory` on the address that step names must count no writes and seventeen reads. Prints both walks under `--nocapture` |
 | `ttd_a_replay_broken_in_at_its_bound_says_so_and_leaves_the_session_usable` | `FOLLOWUPS.md` item 47 — a replay that reaches its bound is broken in, says so, and leaves the session answering and moving; `run_to_address` answers `timeout` on one | `continue_async` with a 1 ms bound on `hostname.exe`'s trace, then `registers`, `go` and `reverse_go`; `run_to_address` aimed at the image's header, which nothing executes. Item 125: both cut-short runs are **put back** where they started — `replay.rewound` on the stop and on the verdict, the instruction pointer read before the run, and a `go` from there that reaches the breakpoint the unbounded control stops at, which TTD's own landing usually skipped |
 
-**The queries are the two that need no symbols**, on purpose: the fields are then a property of the
-query rather than of what the host can resolve, so the tier does not stand down on a machine with
-no symbol server. That leaves `ttd_calls` — the tool the issue was reported against — asserted
-only by `src/server.rs`'s unit tests on the command it builds, and by hand. It is the deliberate
-gap in this tier, and the [manual checklist](#manual-checklist) carries it.
+**The fields test uses the two queries that need no symbols**, on purpose: the fields are then a
+property of the query rather than of what the host can resolve, so it does not stand down on a
+machine with no symbol server. `ttd_calls` is asserted by the console test instead, on
+`kernelbase!WriteFile`, which is an export; the origin test's `decode` and `ENCODED` come from the
+fixture's own PDB, built beside it.
 
 **Each of the four was checked by putting its defect back**, which is the only evidence that a
 green tier means anything: `-r1` for the depth (both queries blank, and `ttd_events` is the
-assertion that fires), the unconditional early-exit failure, `.arg(target)` for the whole command
+assertion that fires — a defect that cannot recur now that the queries are typed), the unconditional early-exit failure, `.arg(target)` for the whole command
 line, and the probe against this process's directory — which fails with `` `a01.run` is not a
 recording of `a program.exe` ``, the wrong-program recording exactly as it was first measured.
 The fifth was checked the same way: with dbgscope's `settle` pumping a finite wait again — the
@@ -2355,6 +2357,17 @@ shape [#226](https://github.com/glslang/windbg-mcp/issues/226) replaced — it f
 `timed_out`. Not because the session wedged: in that one run the wait ignored its bound, running
 151 ms against 1 ms and answering `S_OK` at the breakpoint, so the old code did not bound the
 replay at all.
+
+**The origin test was checked against two mutants and one real defect**, measured 2026-12-14 on
+the ARM64 bench. Its first run failed on the defect: TTD's searches back ignore the instruction one
+step before the position they are asked from, and the walk went from `read_volatile`'s reload to an
+unrelated stack store in `index_mut` and never reached `decode` (`FOLLOWUPS.md` item 142 has the
+measurement). With dbgscope's `ttd_previous_access` correcting the memory half and the walk
+decoding that step for registers, it passes. Taking the register half out again (`no-adjacent`)
+fails it — the walk follows `ldr x8,[sp]`, the pointer, instead of the `ldrb w8,[x8]` that loaded
+the byte, and runs out of steps in the allocator. Taking the vector-register scan out (`no-scan`)
+fails it on the `memcpy` copy, whose walk stops at `str q0,[x0]` with one `unresolved` step: the
+byte-wise copy alone would have passed, which is why the fixture copies twice.
 
 ## The user-mode fault fixtures
 
@@ -2647,14 +2660,15 @@ does not reach.
   `examples/drive_kernel_test.ps1 -Connection "net:port=<n>,key=<w.x.y.z>"`: attach,
   `bp nt!NtCreateFile`, `go` to it, resume, detach. See the KDNET gotchas in `.claude/skills/live-kernel/SKILL.md` before
   diagnosing a hang.
-- **TTD** — recording, the two queries and a bounded replay are the [TTD tier](#the-ttd-tier) now,
+- **TTD** — recording, the typed queries, the console and origin walks, and a bounded replay are
+  the [TTD tier](#the-ttd-tier) now,
   which is where to start; it needs a WinDbg engine payload next to the binary to replay what it
   records (System32's rejects a `.run` with `0x80070057`, and the tier stands that half down rather
   than failing). What is left by hand is what the tier does not reach: **reverse stepping**
   (`step_back`, `step_over_back`) on a trace — `reverse_go` and `goto_position` are driven by the
   bound test, but only far enough to show the session still moves — and `ttd_calls` against
-  **resolved symbols**, which the tier avoids deliberately, so that it does not stand down on a host
-  with no symbol server. The worked example is
+  **system symbols from a symbol server**, which the tier avoids deliberately (it uses an export
+  and the fixture's own PDB), so that it does not stand down on a host with no symbol server. The worked example is
   [`docs/flareauthenticator-ttd-walkthrough.md`](flareauthenticator-ttd-walkthrough.md). **Read a
   row, do not count them**: issue #231 was two of these tools rendering the right number of rows
   with nothing in any of them, which a count cannot tell from a query that matched.

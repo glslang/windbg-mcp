@@ -6,10 +6,10 @@ how much of that surface a run serves, and four behaviours the table has no room
 ## Serving fewer tools (`--tools`)
 
 The default serves every ordinary group and omits the `managed` and `securekernel` extras. Explicit
-`--tools all` serves all 109 tools. Their definitions are paid before the model has asked anything, once
+`--tools all` serves all 111 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
-figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-05 by the executable
-reporting `initialize.serverInfo.version` as `0.24.0+g42cdf718`, rather than
+figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-14 by the executable
+reporting `initialize.serverInfo.version` as `0.25.0+g5ee69b0b-dirty.486abef8`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -26,8 +26,8 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 83 | 141,543 B |
-| `all` | 109 | 181,675 B |
+| *(absent)* — ordinary groups | 85 | 145,172 B |
+| `all` | 111 | 185,304 B |
 | `session,inspect,exec,crash` | 50 | 87,341 B |
 | `session,inspect,crash` | 36 | 64,344 B |
 | `crash` | 14 | 24,597 B |
@@ -144,10 +144,17 @@ state rather than on the command's text, so it covers `bp X; g`, an alias, and a
 reaches execution without announcing it. Prefer the typed tools anyway: they answer with a typed
 position and stop reason, where `execute` answers with debugger text and one appended line.
 
-`ttd_calls`/`ttd_memory`/`ttd_events` are convenience wrappers over the TTD data model: `ttd_calls`
-and `ttd_memory` query `@$cursession.TTD.{Calls,Memory}` (every call to a function / every access to
-an address range), and `ttd_events` queries `@$curprocess.TTD.Events` (the module/thread/exception
-timeline). For anything else, `dx` evaluates arbitrary data-model/LINQ expressions, e.g.
+`ttd_calls`/`ttd_memory`/`ttd_events` read the TTD data model through dbgscope's typed queries:
+`@$cursession.TTD.{Calls,Memory}` (every call to a function / every access to an address range) and
+`@$curprocess.TTD.Events` (the module/thread/exception timeline). Each answers with records as
+values, in trace order, and with `total` — every record the query found — beside the `limit` it
+returned, so a cut list says what it left out. Two tools are built on them. `ttd_console` reads
+every `WriteFile`/`WriteConsole` call at the position it was made and attributes it to a stream
+by the standard handles the process held then. `ttd_origin` walks a value back writer by writer —
+`PrevMemoryAccess` for memory, `PrevRegisterWrite` under every name that reaches the bytes for a
+register, each writer placed and decoded — until it reaches a constant, a system call or memory
+nothing in the recording wrote. Both move the replay to read, and put it back. For anything else,
+`dx` evaluates arbitrary data-model/LINQ expressions, e.g.
 `@$cursession.TTD.Calls("ntdll!NtCreateFile").Where(c => c.ReturnValue != 0)`.
 
 `current_location` belongs to `inspect`. The optional identity-guarded `coordinate` input

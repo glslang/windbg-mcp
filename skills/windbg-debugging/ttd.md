@@ -49,20 +49,33 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
 ## 3. Analyze with the data model
 
 - **Calls to a function (across the whole trace):**
-  `ttd_calls { "function": "ucrtbase!__stdio_common_vfprintf" }` — each result carries
-  time, thread, parameters, and return value. Wrap with `dx` LINQ to filter or project:
+  `ttd_calls { "function": "kernelbase!CreateFileW" }` — each call as values, in trace order:
+  start and end position, thread, caller, argument words, return value. `total` counts every call
+  the query found, so a `limit` (default 50) below it says how many you did not get. Wildcards work
+  (`"ntdll!Nt*"`). To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
-  Wildcards work: `ttd_calls { "function": "ntdll!Nt*" }`.
 - **Accesses to a memory range:**
-  `ttd_memory { "address": "0x...", "size": 14, "mode": "r" }` — every read/write/execute
-  (`mode` = any combination of `r`/`w`/`e`/`c`; omit for all). Reports position, IP, and
-  access type for each.
-- **Event timeline (modules / threads / exceptions):** `ttd_events {}`
-  (`dx -r2 @$curprocess.TTD.Events`). Note: `Events` and `Threads` hang off
-  `@$curprocess.TTD`; `Calls` and `Memory` hang off `@$cursession.TTD`.
+  `ttd_memory { "address": "0x...", "size": 14, "mode": "w" }` — each access with its kind,
+  position, instruction and function, thread, and the bytes read or written (`mode` = any of
+  `r`/`w`/`e`/`c`; omit for all). A `total` of 0 writes is an answer: nothing in the recording
+  wrote that range.
+- **Event timeline (modules / threads / exceptions):** `ttd_events {}`.
+- **What the program printed:** `ttd_console {}` — its `WriteFile`/`WriteConsole` output read
+  back out of the recording, split into stdout and stderr by the handles the process held at each
+  call, with a position per write. Writes to files and pipes are counted and left out unless you
+  pass `all_handles: true`. Output made by direct system call is not seen.
+- **Where a value came from:** `ttd_origin { "address": "0x...", "size": 1, "position": "36:202B" }`
+  (or `"register": "x8"` instead of the address). It walks back writer by writer — the store, the
+  load or copy that filled the register stored, the computation that produced that — and gives
+  each hop's position, instruction and function. A branch ends at a constant, a system call, or
+  `no_earlier_write`: memory nothing in the recording wrote, which is image data or bytes that
+  came from before the recording or from the kernel. An `unresolved` step's note says where and
+  why the walk lost the value. The usual start is a call found with `ttd_calls` — a `WriteFile`,
+  a `send` — tracing its buffer argument from the call's `start`.
 - **Anything else:** raw `dx { "expression": "..." }`, e.g.
   `-g @$curprocess.TTD.Threads` or
-  `-g @$curprocess.TTD.Events.Where(e => e.Type == "ModuleLoaded")`.
+  `-g @$curprocess.TTD.Events.Where(e => e.Type == "ModuleLoaded")`. `Events` and `Threads` hang
+  off `@$curprocess.TTD`; `Calls` and `Memory` off `@$cursession.TTD`.
 
 ## 4. Calls with symbols (the part that needs PDBs)
 

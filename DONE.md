@@ -204,6 +204,8 @@ reads — so the entry records the split as it was measured.
 - [Item 133](#133-windbg-mcp-the-live-vtl1-driver-and-its-providers-live-outside-this-repository--done-2026-11-01) — [windbg-mcp] The live VTL1 driver and its providers live outside this repository — done (2026-11-01)
 - [Item 125](#125-windbg-mcp--dbgscope-an-interrupted-replay-is-left-where-ttd-puts-it-not-where-it-had-got-to--done-2026-11-06-dbgscope202) — [windbg-mcp + dbgscope] A replay broken in is put back where its run started — done (2026-11-06, dbgscope#202)
 - [Item 140](#140-windbg-mcp-demonstrate-stack-lineage-against-a-genuine-moonwalk-derived-stack--done-2026-12-05) — [windbg-mcp] Demonstrate stack lineage against a genuine Moonwalk-derived stack — done (2026-12-05)
+- [Item 141](#141-dbgscope--windbg-mcp-the-ttd-query-tools-answer-in-prose-with-no-count--done-2026-12-14) — [dbgscope + windbg-mcp] The TTD query tools answer in prose with no count — done (2026-12-14)
+- [Item 145](#145-windbg-mcp-what-a-recorded-program-printed--done-2026-12-14) — [windbg-mcp] What a recorded program printed — done (2026-12-14)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12119,3 +12121,100 @@ control-flow attack can produce the same contradiction. CET-off SilentMoonwalk
 is a measured V1 blind spot, not a successful detection. Item 137 remains open
 for the separate temporal/provenance question after restoration or across TTD
 positions.
+
+## 141. [dbgscope + windbg-mcp] The TTD query tools answer in prose with no count — **done** (2026-12-14)
+
+**What happens.** `ttd_calls`, `ttd_memory` and `ttd_events` build a `dx -r2` expression in
+`src/server.rs` and return the debugger's rendering of it: no output schema, no row limit, and no
+total. A caller handed thirty rows cannot tell thirty calls from the first thirty of thirty
+thousand, and a structured client — which forwards `structuredContent` and drops the text — gets
+nothing typed at all. Item 137 already needs the same thing for its last-writer rule: typed access
+records rather than text.
+
+**What the data model offers, measured 2026-12-14** on the ARM64 bench (engine 10.0.29617.1000,
+TTD 1.11.610.0) against a purpose-built recording (`tests/fixtures/ttd/analysis_fixture.rs`). A
+call record carries `ThreadId`, `UniqueThreadId`, `TimeStart`/`TimeEnd` (position objects with
+`Sequence`, `Steps` and `SeekTo`), `Function` (a string), `FunctionAddress`, `ReturnAddress`,
+`ReturnValue`/`RawReturnValue` and `Parameters`/`RawParameters` (four words by default —
+`DefaultParameterCount`). A memory record carries `AccessType` (a string), `IP`, `Address`,
+`Size`, `Value` and the same position pair. An event is `Type` (`ModuleLoaded`, `ModuleUnloaded`,
+`ThreadCreated`, `ThreadTerminated`, `Exception`) and `Position`, with a `Module` or `Thread` record
+beside them. `Calls` takes several patterns at once and wildcards (`kernelbase!Virtual*`), and
+`kernel32!WriteFile` and `kernelbase!WriteFile` both count the fixture's five writes. There is no
+`TTD.Data` or `TTD.Utility` in this build, so heap-activity queries are not available to build on.
+
+- **What would close it:** typed dbgscope methods over those three collections — the patterns and
+  the range passed to the model **as method arguments**, never spliced into an expression — that
+  keep the first `limit` records and count the rest; and the three tools moved onto them, with an
+  output schema each, a `limit`, a `total` and a flag saying when the count is only a floor (the
+  query was stopped before it finished).
+
+**What landed.** dbgscope's `ttd_calls`, `ttd_memory` and `ttd_events` read the three collections
+through the data model, every pattern, address and access mask passed as a method argument. Each
+keeps the first `limit` records, counts the rest without reading them, and stops at its clock with
+the count it had: `TtdListing { records, total, complete, cut_short }`. The three tools moved onto
+them with an output schema each, `limit` (default 50, at most 1000), `total`, `complete` and
+`halted`, and `ttd_memory`'s `mode` is checked against TTD's four letters before any query runs.
+`TTD_QUERY_DEPTH` and the two `dx` builders are gone, and #231's failure mode with them: no
+rendering depth is involved any more.
+
+**What building it disproved**, each measured on the bench against the fixture's recording:
+
+- **A void function's call record cannot be read whole.** `RawReturnValue` fails to read for a
+  function whose symbols say it returns nothing (Rust's `()`), and because the failure surfaced from
+  inside the iteration, `fixture!analysis_fixture::decode` came back as a bare `E_FAIL` for the
+  whole query while `dx` counted one call. `return_value` is optional, and absent there.
+- **A typed function's `RawParameters` has its declared count**, not the four words this entry
+  quoted: `decode` has one.
+- **The model's error text is on the error object, not the `HRESULT`.** Without reading it through
+  `IStringDisplayableConcept`, a misspelled module was an anonymous `E_INVALIDARG`; read, it is
+  "No symbols found that match the specified pattern(s)."
+- **A pattern with quotes in it is only a pattern.** `kernelbase!WriteFile").Count(); .kill; ("`
+  reached the model as one string argument, matched the write calls and ran nothing.
+- **A memory record's `Value` carries bytes past its `Size`**: a four-byte read answered
+  `0x1253a54800000046`. The value is masked to the size.
+- **A one-millisecond bound cuts a query cleanly.** `ntdll!*` under 1 ms answered no records,
+  `complete: false` and a deadline, and the session went on answering.
+
+**Tests.** dbgscope's unit tests on the listing collector (limit, count, stop before each item,
+failures mid-iteration, value masking). In this repository the TTD tier's
+`ttd_queries_answer_with_the_fields_they_promise` asserts the typed fields and a count above the
+rows returned, and `ttd_console_reads_back_what_the_recorded_program_printed` asserts `ttd_calls`
+keeping two of the fixture's six write calls with the first's length argument as a value.
+
+## 145. [windbg-mcp] What a recorded program printed — **done** (2026-12-14)
+
+**What happens.** Nothing answers "what had this program written to its console by now" short of
+finding each write call, travelling to it and reading its buffer by hand. For a crackme or a CLI
+tool that is often the first question, and the answer is already in the recording: the buffer
+every `WriteFile` and `WriteConsole*` was handed.
+
+- **What would close it:** a `ttd_console` tool that finds those calls with item 141's typed query,
+  reads each buffer at the call, and returns the writes in order — stream, position, text — plus
+  the text joined, optionally only up to the current position. Which stream a handle is comes from
+  the process parameters' standard handles, read at the call; a write to any other handle is not
+  console output and is left out.
+
+**What landed.** `ttd_console` finds every `kernelbase!WriteFile`, `WriteConsoleA` and
+`WriteConsoleW` call with item 141's typed query, drops a call nested inside another on the same
+thread (so a write that goes through a second one is read once), seeks to each call, reads the
+process parameters' standard handles and the buffer there, and returns the writes in trace order
+with their stream, position, handle, length and text, `WriteConsoleW`'s decoded from UTF-16. A
+write to any other handle is counted in `other_handles` and returned only with `all_handles`. The
+replay is put back where it was.
+
+Measured on the TTD tier's recording of the fixture, through the tool: standard output read back
+as exactly `ttd-fixture: hello`, the flag twice and `ttd-fixture: stub returned 1337`, standard
+error as `ttd-fixture: warning`, six calls, one other handle — the file — and, with
+`all_handles`, that file's `payload`. The program's two standard handles were distinct values in
+that recording — one handle serving both would have read back as `stdout_and_stderr` and failed
+the assertions — so the test does tell the streams apart by handle. Where those handles led is not
+something the recording says, and nothing here depends on it.
+
+**Not built: the "only up to the current position" option.** Every write carries its position, so
+a caller cuts the list wherever it likes; a parameter would be a second way to say the same thing.
+
+**Unmeasured: the 32-bit offsets.** The standard handles are read at `ProcessParameters` +0x20,
++0x28 and +0x30 behind the PEB's +0x20, measured on 64-bit. The 32-bit offsets (+0x10, then +0x18,
++0x1c, +0x20) are the structure's published layout and have not been run: this bench records only
+ARM64 programs (item 142 has the refusal).

@@ -167,7 +167,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 
 ## Tools
 
-109 tools in ten `--tools` groups; the rows below split some of those groups by theme. The
+111 tools in ten `--tools` groups; the rows below split some of those groups by theme. The
 `--tools` column is the name that selects one — see
 [Serving fewer tools](docs/tool-surface.md#serving-fewer-tools---tools).
 
@@ -181,7 +181,7 @@ native analysis of it works and always has — and says so in the opener's `limi
 | Async control | `exec` | `continue_async` (resume and return a handle), `wait_for_stop` (collect the stop; running out of the wait is a poll, not a failure), `break_in` |
 | Transaction | `batch` | `debug_batch` — an ordered sequence with assertions and a rollback the engine process runs on every path where it can still identify the target it would aim at |
 | TTD nav | `ttd` | `step_back` (`t-`), `step_over_back` (`p-`), `reverse_go` (`g-`), `goto_position` (`!tt`) |
-| TTD analysis | `ttd` | `ttd_calls`, `ttd_memory`, `ttd_events`, `index_trace`, `record_trace` |
+| TTD analysis | `ttd` | `ttd_calls`, `ttd_memory`, `ttd_events`, `ttd_console`, `ttd_origin`, `index_trace`, `record_trace` |
 | Driver IOCTL | `ioctl` | `decode_ioctl`, `driver_object`, `device_object`, `irp_stack`, `ioctl_trace`, `reachable_from_dispatch`, `driver_hazards`, `ioctl_map` — the control codes a dispatch routine accepts, recovered from its own code and decoded; `xrefs_to` — which sites in an image call or branch to one address, read off decoded control flow, with module+RVA and section on each; `device_security` — who may open a device: its descriptor as principals and access masks, `FILE_DEVICE_SECURE_OPEN`, and the symbolic links that reach it; `driver_surface` — one driver in one call: its dispatch table, its devices with the gate on each (no symbolic links), `ioctl_map`'s answer and `driver_hazards`', each section reporting its own status |
 | Kernel pool | `allocator` | `pool_find_tag`, `pool_chunk`, `pool_census`, `pool_diagnostics`; `pool_trace` — one driver's pool allocations recorded as a live kernel runs, from breakpoints on that driver's own call sites, so no other caller of the allocator stops the target; `pool_trace_read` — what it recorded: size, tag, flags or pool type, the address returned and the thread |
 | User Segment Heap | `allocator` | `heap_list`, `heap_allocations`, `heap_chunk`, `heap_census`, `heap_diagnostics` |

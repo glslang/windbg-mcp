@@ -2363,6 +2363,312 @@ pub struct HandleList {
     pub restoration: ContextRestoration,
 }
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
+/// One call a TTD call query found (`ttd_calls`).
+///
+/// Built from dbgscope's `TtdCall`, which reads the data model's call record as values rather
+/// than rendering it — the tool used to answer with `dx -r2` text and no count.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdCallRecord {
+    /// The function as TTD names it, `module!name`.
+    pub function: String,
+    pub function_address: String,
+    /// Where the call returns to: the caller's next instruction.
+    pub return_address: String,
+    /// What [`Self::return_address`] resolves to, when it resolves — the caller, named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// The raw return register. Absent when the function's symbols say it returns nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_value: Option<String>,
+    /// The argument words by the calling convention: as many as the symbols declare when they
+    /// carry types, otherwise TTD's default of four.
+    pub parameters: Vec<String>,
+    /// The operating system's thread id.
+    pub thread_id: u32,
+    /// TTD's own thread id, never reused within a recording.
+    pub unique_thread_id: u32,
+    /// The call, as `Sequence:Steps` in hex — the form TTD prints a position in and travels to.
+    pub start: String,
+    /// The return.
+    pub end: String,
+}
+
+/// The calls a TTD call query found, and how many there were (`ttd_calls`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdCallList {
+    /// The function patterns asked about.
+    pub patterns: Vec<String>,
+    /// The first calls in position order, at most the `limit` asked for.
+    pub calls: Vec<TtdCallRecord>,
+    /// How many calls the query produced. A floor rather than the answer when
+    /// [`Self::complete`] is false.
+    pub total: u64,
+    /// Whether the query ran to its end. `calls.len() < total` with `complete` true means the
+    /// limit left the rest out; `complete` false means the query itself was stopped.
+    pub complete: bool,
+    /// What stopped it, when something did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+}
+
+/// What a recorded memory access did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TtdAccessKind {
+    Read,
+    Write,
+    Execute,
+    CodeFetch,
+    /// A kind this build does not name; [`TtdMemoryAccessRecord::kind_name`] carries TTD's word.
+    Other,
+}
+
+/// One access a TTD memory query found (`ttd_memory`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdMemoryAccessRecord {
+    pub kind: TtdAccessKind,
+    /// TTD's word for the kind, given only when [`Self::kind`] is `other`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind_name: Option<String>,
+    pub address: String,
+    pub size: u64,
+    /// The bytes read or written, as a little-endian integer of `size` bytes (the first eight,
+    /// for a wider access).
+    pub value: String,
+    /// The instruction that made the access.
+    pub instruction: String,
+    /// What [`Self::instruction`] resolves to, when it resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub thread_id: u32,
+    pub unique_thread_id: u32,
+    /// Where the access happened, as `Sequence:Steps` in hex.
+    pub position: String,
+}
+
+/// The accesses a TTD memory query found, and how many there were (`ttd_memory`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdMemoryList {
+    pub start: String,
+    /// One past the last byte of the range.
+    pub end: String,
+    /// The kinds asked for, in TTD's letters: `r`ead, `w`rite, `e`xecute, `c`ode fetch.
+    pub access: String,
+    pub accesses: Vec<TtdMemoryAccessRecord>,
+    pub total: u64,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+}
+
+/// What a TTD timeline event recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TtdEventType {
+    ModuleLoaded,
+    ModuleUnloaded,
+    ThreadCreated,
+    ThreadTerminated,
+    Exception,
+    /// A type this build does not name; [`TtdEventRecord::type_name`] carries TTD's word.
+    Other,
+}
+
+/// A module as a TTD event names it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdEventModule {
+    /// The image's full path as recorded.
+    pub path: String,
+    pub base: String,
+    pub size: u64,
+    pub checksum: u64,
+    pub timestamp: u64,
+}
+
+/// A thread as a TTD event names it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdEventThread {
+    pub unique_id: u32,
+    pub id: u32,
+}
+
+/// One event of a recording's timeline (`ttd_events`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdEventRecord {
+    /// Where it happened. A module still loaded when the recording ended is reported unloaded at
+    /// `FFFFFFFFFFFFFFFE:0`, TTD's own position for "after the end", and that is passed through.
+    pub position: String,
+    #[serde(rename = "type")]
+    pub event_type: TtdEventType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<TtdEventModule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<TtdEventThread>,
+}
+
+/// A recording's timeline, and how many events it holds (`ttd_events`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdEventList {
+    pub events: Vec<TtdEventRecord>,
+    pub total: u64,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+}
+
+/// Which standard stream a write went to, as the process's own parameters named its handles at
+/// the moment of the write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ConsoleStream {
+    Stdout,
+    Stderr,
+    /// Standard output and standard error were the same handle — a `2>&1` redirection — so the
+    /// write cannot be attributed to one of them.
+    StdoutAndStderr,
+    Stdin,
+    /// None of the three: a file, a pipe or a device the program opened itself.
+    Other,
+}
+
+/// One write a recorded program made (`ttd_console`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConsoleWrite {
+    /// The call, as `Sequence:Steps` in hex.
+    pub position: String,
+    pub thread_id: u32,
+    pub stream: ConsoleStream,
+    pub handle: String,
+    /// The API the program called, `module!name`.
+    pub function: String,
+    /// How many bytes the program asked to write.
+    pub length: u64,
+    /// What it asked to write: UTF-16 for a wide console call, bytes read as UTF-8 otherwise,
+    /// with anything that is not valid replaced.
+    pub text: String,
+    /// Whether [`Self::text`] stops short of [`Self::length`], at the per-write cap.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Whether the call reported success. Absent when it had not returned when the recording
+    /// ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub succeeded: Option<bool>,
+    /// Why the buffer could not be read, when it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unreadable: Option<String>,
+}
+
+/// What a recorded program wrote to its standard streams (`ttd_console`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ConsoleTranscript {
+    /// The calls the writes were read from. A program that writes some other way — a direct
+    /// system call, or a runtime that bypasses these — is not seen.
+    pub source: Vec<String>,
+    pub writes: Vec<ConsoleWrite>,
+    /// How many write calls the query found, of every handle.
+    pub calls: u64,
+    /// How many of those were left out because they went to no standard stream — only when
+    /// other handles were not asked for.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub other_handles: u64,
+    /// Whether every call found was read. False when the call query or the reads were stopped,
+    /// or when the calls exceeded the limit.
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+    /// Where the replay was put back to: reading each write moves it.
+    pub replay: ReplayLanding,
+}
+
+/// What a location in a trace was traced back through (`ttd_origin`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OriginLocation {
+    Memory { address: String, size: u64 },
+    Register { name: String },
+}
+
+/// How one location got its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginHow {
+    /// A store wrote the bytes from a register; the register is traced next.
+    Stored,
+    /// A load filled the register from memory; the memory is traced next.
+    Loaded,
+    /// A register was copied from another register, or memory from other memory.
+    Copied,
+    /// An operation computed the value from its inputs, which are each traced.
+    Computed,
+    /// An instruction wrote a value encoded in itself.
+    Constant,
+    /// A call wrote its return address.
+    ReturnAddress,
+    /// A system call wrote it: the kernel is not recorded, so this is where the trail ends.
+    SystemCall,
+    /// Nothing recorded wrote this location before the position asked about: the bytes were in
+    /// the image, were there before recording began, or came from the kernel or another process.
+    NoEarlierWrite,
+    /// The writer was found and its effect could not be followed; the note says why.
+    Unresolved,
+}
+
+/// One hop of a value's history, newest first.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OriginStep {
+    /// The step whose input this location is; absent for the location asked about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<usize>,
+    /// What was traced.
+    pub location: OriginLocation,
+    /// The position it was traced back from.
+    pub before: String,
+    pub how: OriginHow,
+    /// Where the writing instruction ran, before it ran — travel there to see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction_address: Option<String>,
+    /// The writing instruction, as the debugger renders it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    /// What [`Self::instruction_address`] resolves to — or, for `no_earlier_write`, what the
+    /// traced address does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    /// The value written, when it is known and fits in eight bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Where a value in a trace came from: its writers, traced back hop by hop (`ttd_origin`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OriginTrace {
+    /// The position the location was asked about at.
+    pub at: String,
+    /// Every hop, in the order they were found; [`OriginStep::parent`] links an input to the
+    /// step that consumed it.
+    pub steps: Vec<OriginStep>,
+    /// Whether every branch reached an end. False when the step limit or the clock stopped the
+    /// trace with inputs still to follow.
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+    /// How many inputs were still to follow when the trace stopped.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unexplored: u64,
+    /// Where the replay was put back to: tracing moves it.
+    pub replay: ReplayLanding,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSet {
     pub registers: Vec<RegisterInfo>,
