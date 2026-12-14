@@ -24445,7 +24445,17 @@ fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
     let calls = calls["calls"].as_array().expect("calls is a list").clone();
     assert_eq!(calls.len(), 6, "{calls:?}");
 
-    for (call, copy) in [(&calls[2], "write_volatile"), (&calls[3], "memcpy")] {
+    // The byte-wise copy stores in `write_volatile` where the compiler calls it and in
+    // `copy_to_heap` where it inlines it: rustc 1.100.1 inlines it at `opt-level=0`, and the
+    // release this bench had before it did not. Either is that copy's store.
+    for (call, copy, stores) in [
+        (
+            &calls[2],
+            "byte-wise",
+            &["write_volatile", "copy_to_heap"][..],
+        ),
+        (&calls[3], "memcpy", &["memcpy"][..]),
+    ] {
         let origin = origin_of(&mut server, &session, call);
         let steps = origin_steps(&origin);
         println!("the {copy} copy's first byte, traced back:");
@@ -24460,8 +24470,8 @@ fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
         }
         let (how, symbol) = &steps[0];
         assert!(
-            how == "stored" && symbol.contains(copy),
-            "the first step is the {copy} store that put the byte in the buffer: {origin}"
+            how == "stored" && stores.iter().any(|store| symbol.contains(store)),
+            "the first step is the {copy} copy's store that put the byte in the buffer: {origin}"
         );
         assert!(
             steps
