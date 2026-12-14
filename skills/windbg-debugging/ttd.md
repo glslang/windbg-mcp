@@ -57,19 +57,22 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
 - **Accesses to a memory range:**
   `ttd_memory { "address": "0x...", "size": 14, "mode": "w" }` — each access with its kind,
   position, instruction and function, thread, and the bytes read or written (`mode` = any of
-  `r`/`w`/`e`/`c`; omit for all). A `total` of 0 writes is an answer: nothing in the recording
-  wrote that range.
+  `r`/`w`/`e`/`c`; omit for all). A `total` of 0 writes with `complete: true` is an answer:
+  nothing in the recording wrote that range. An unfinished query's zero is not.
 - **Event timeline (modules / threads / exceptions):** `ttd_events {}`.
 - **What the program printed:** `ttd_console {}` — its `WriteFile`/`WriteConsole` output read
   back out of the recording, split into stdout and stderr by the handles the process held at each
-  call, with a position per write. Writes to files and pipes are counted and left out unless you
-  pass `all_handles: true`. Output made by direct system call is not seen.
+  call, with a position per write. A write goes by the handle it used, so a redirected stdout is
+  still stdout; writes to any other handle are counted and left out unless you pass
+  `all_handles: true`. Each write's text is what the call asked to write, and one whose call failed
+  or never returned is marked and kept out of the joined streams. Output made by direct system
+  call is not seen.
 - **Where a value came from:** `ttd_origin { "address": "0x...", "size": 1, "position": "36:202B" }`
   (or `"register": "x8"` instead of the address). It walks back writer by writer — the store, the
   load or copy that filled the register stored, the computation that produced that — and gives
   each hop's position, instruction and function. A branch ends at a constant, a system call, or
-  `no_earlier_write`: memory nothing in the recording wrote, which is image data or bytes that
-  came from before the recording or from the kernel. An `unresolved` step's note says where and
+  `no_earlier_write`: memory nothing in the recording wrote before that point, which is image
+  data or bytes that came from before the recording or from the kernel. An `unresolved` step's note says where and
   why the walk lost the value. The usual start is a call found with `ttd_calls` — a `WriteFile`,
   a `send` — tracing its buffer argument from the call's `start`.
 - **Anything else:** raw `dx { "expression": "..." }`, e.g.
