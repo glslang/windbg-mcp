@@ -12413,10 +12413,14 @@ code inside an image. What the image boundary decides is only the second list. O
 image, code with no recorded write came from somewhere the recording does not hold — before it
 began, another process, the kernel, a mapped file — which is what a process another one injected
 code into looks like, and leaving that list out would answer such a trace with nothing. Inside an
-image such code is the image's own unless it ran *changed*: a version 2 or later that nothing in
-the recording wrote is the image altered from outside it, which is how a hook another process
-placed looks. That half was added in review: the first cut listed only code outside every image,
-so a hook placed from another process was in neither list.
+image such code is the image's own unless it ran *changed* since the image was loaded: a version
+2 or later that nothing in the recording wrote, after earlier bytes there ran in the same image,
+is the image altered from outside it, which is how a hook another process placed looks. That half
+was added in review: the first cut listed only code outside every image, so a hook placed from
+another process was in neither list. Since the image's load, and not merely a later version,
+because a module loaded where another one's code had run would otherwise read as a patch of it;
+that case is excluded by the rule and unit-tested, and whether TTD reports such a first run as a
+change is unmeasured.
 
 **Measured on the ARM64 bench, 2026-12-15**, on the analysis fixture:
 

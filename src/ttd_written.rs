@@ -14,12 +14,13 @@
 //! listed apart as unwritten, because it came from somewhere the recording does not hold —
 //! written before it began, by another process or the kernel, or mapped from a file — and leaving
 //! it out would answer a process another one injected code into with nothing. Inside an image it
-//! is the image's own code and is left out, unless it ran changed: a second or later version that
-//! nothing in the recording wrote is the image's bytes changed from outside it, which is what a
-//! hook another process placed looks like. Measured: when another process patches a function the
-//! recorded one has already run, TTD reports the next run as a change, with the new bytes. A
-//! change made before the code first ran cannot be told from the image's own bytes, and is not
-//! listed. An image is any range a module event loaded at or
+//! is the image's own code and is left out, unless it ran changed since the image was loaded: a
+//! second or later version that nothing in the recording wrote, after earlier bytes there ran in
+//! the same image, is its bytes changed from outside it, which is what a hook another process
+//! placed looks like. Measured: when another process patches a function the recorded one has
+//! already run, TTD reports the next run as a change, with the new bytes. Code of a module mapped
+//! where another one's had run is not a change to it, whatever TTD reports of it; and a change made
+//! before the code first ran cannot be told from the image's own bytes. Neither is listed. An image is any range a module event loaded at or
 //! before the row's run, unloaded or not since, for the reason `crate::ttd_fold` gives: TTD logs
 //! an unload before the unmap that makes it.
 //!
@@ -126,25 +127,29 @@ fn runs(executed: &[TtdMemoryAccess]) -> Vec<(u64, u64)> {
     runs
 }
 
-/// Each row's version, from the earlier rows (by position) whose bytes it overlaps.
-fn versions(executed: &[TtdMemoryAccess]) -> Vec<u32> {
+/// Each row's version, from the earlier rows (by position) whose bytes it overlaps, and when the
+/// latest of those ran: `None` for a version 1.
+fn versions(executed: &[TtdMemoryAccess]) -> Vec<(u32, Option<TtdPosition>)> {
     let mut order: Vec<usize> = (0..executed.len()).collect();
     order.sort_by_key(|index| (executed[*index].start, *index));
     // Keyed by address and version, so a shorter instruction at an address does not hide what a
-    // longer one there covered.
-    let mut seen: BTreeMap<(u64, u32), u64> = BTreeMap::new();
-    let mut out = vec![1; executed.len()];
+    // longer one there covered; each holds where the row ends and when it ran.
+    let mut seen: BTreeMap<(u64, u32), (u64, TtdPosition)> = BTreeMap::new();
+    let mut out = vec![(1, None); executed.len()];
     for index in order {
         let (start, end) = span(&executed[index]);
         let from = start.saturating_sub(LONGEST_INSTRUCTION - 1);
-        let version = seen
+        let earlier = seen
             .range((from, 0)..(end, 0))
-            .filter(|(_, until)| **until > start)
+            .filter(|(_, (until, _))| *until > start);
+        let version = earlier
+            .clone()
             .map(|((_, version), _)| version + 1)
             .max()
             .unwrap_or(1);
-        seen.insert((start, version), end);
-        out[index] = version;
+        let after = earlier.map(|(_, (_, ran))| *ran).max();
+        seen.insert((start, version), (end, executed[index].start));
+        out[index] = (version, after);
     }
     out
 }
@@ -214,15 +219,22 @@ fn classify(
     for (index, access) in executed.iter().enumerate() {
         let produced = produced(access, writes, &by_address, widest);
         let image = images.and_then(|images| image_at(images, access.address, access.start));
+        let (version, after) = versions[index];
+        // Code nothing recorded wrote is the image's own unless it ran changed since the image
+        // was loaded: another module's code that ran at those addresses before is not a change.
+        let changed = |image: usize| {
+            images.is_some_and(|images| after.is_some_and(|ran| images[image].loaded <= ran))
+        };
+        let unwritten_here = images.is_some() && image.is_none_or(changed);
         let row = Row {
             index,
-            version: versions[index],
+            version,
             image,
             produced,
         };
         if !row.produced.is_empty() {
             written.push(row);
-        } else if images.is_some() && (image.is_none() || row.version > 1) {
+        } else if unwritten_here {
             unwritten.push(row);
         }
     }
@@ -587,6 +599,10 @@ mod tests {
     use super::*;
     use dbgscope::dbgeng::TtdAccessKind;
 
+    fn numbers(executed: &[TtdMemoryAccess]) -> Vec<u32> {
+        versions(executed).into_iter().map(|(n, _)| n).collect()
+    }
+
     fn at(sequence: u64, steps: u64) -> TtdPosition {
         TtdPosition { sequence, steps }
     }
@@ -716,17 +732,17 @@ mod tests {
             ran(0x105, 1, at(5, 0)),
             ran(0x102, 2, at(6, 0)),
         ];
-        assert_eq!(versions(&executed), [1, 2, 2, 1, 3]);
+        assert_eq!(numbers(&executed), [1, 2, 2, 1, 3]);
         // In the order run, not the order listed.
         let reversed: Vec<TtdMemoryAccess> = executed.iter().rev().cloned().collect();
-        assert_eq!(versions(&reversed), [3, 1, 2, 2, 1]);
+        assert_eq!(numbers(&reversed), [3, 1, 2, 2, 1]);
         // A shorter instruction run at an address does not hide what a longer one there covered.
         let shorter = vec![
             ran(0x100, 5, at(1, 0)),
             ran(0x100, 1, at(2, 0)),
             ran(0x103, 1, at(3, 0)),
         ];
-        assert_eq!(versions(&shorter), [1, 2, 2]);
+        assert_eq!(numbers(&shorter), [1, 2, 2]);
     }
 
     #[test]
@@ -761,6 +777,31 @@ mod tests {
                 .map(|row| (row.index, row.version, row.image))
                 .collect::<Vec<_>>(),
             [(1, 1, None), (2, 1, None), (3, 2, Some(0))]
+        );
+        // Another module loaded where the first had run is not a change to it; a change to it
+        // after its own code ran is — judged by the latest earlier run, not the first.
+        let swapped = [
+            images[0].clone(),
+            Image {
+                loaded: at(5, 0),
+                base: 0x7000,
+                end: 0x8000,
+                name: "other.dll".into(),
+            },
+        ];
+        let replaced = vec![
+            ran(0x7100, 4, at(3, 0)),
+            ran(0x7100, 4, at(6, 0)),
+            ran(0x7100, 4, at(7, 0)),
+        ];
+        let (written, unwritten) = classify(&replaced, &[], Some(&swapped));
+        assert!(written.is_empty());
+        assert_eq!(
+            unwritten
+                .iter()
+                .map(|row| (row.index, row.version, row.image))
+                .collect::<Vec<_>>(),
+            [(2, 3, Some(1))]
         );
         // Without the modules nothing is known to be outside one.
         let (_, unknown) = classify(&executed, &[], None);
