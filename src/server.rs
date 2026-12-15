@@ -7718,7 +7718,11 @@ impl WindbgServer {
     /// current state/protection, backing kind, and an available loaded-module identity. Free and
     /// reserved address space remain rows rather than disappearing. A listing capped by `limit`
     /// returns the exact continuation address; an engine failure after valid rows makes the result
-    /// incomplete instead of pretending the address space ended.
+    /// incomplete instead of pretending the address space ended. On a trace, the map is rebuilt
+    /// as of the replay's current position from the recorded ntdll memory calls and module loads;
+    /// each region names the call that allocated it and the one that last changed its protection.
+    /// Only the followed stubs this process called while recorded are seen: memory from before
+    /// the recording, a direct system call or another process is not.
     #[rmcp::tool(
         annotations(
             title = "Inspect virtual memory regions",
@@ -7853,7 +7857,11 @@ impl WindbgServer {
     /// address and type index) to DbgEng's typed target-side access, reference-count, type-name and
     /// object-name facts. An unnamed object, an unreadable name and an invalid handle
     /// are distinct. Dumps and remote targets decline enumeration; a caller-supplied handle can
-    /// still be inspected when the target recorded its handle stream.
+    /// still be inspected when the target recorded its handle stream. On a trace, both answer as of
+    /// the replay's current position, rebuilt from the recorded ntdll calls that open, duplicate
+    /// and close handles; each row names the call that opened it, and a value asked about after its
+    /// close names that too. Only the followed stubs this process called while recorded are seen: a
+    /// handle from before the recording, a direct system call or another process is not.
     #[rmcp::tool(
         annotations(
             title = "Inspect handles",

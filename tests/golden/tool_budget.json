@@ -254,12 +254,12 @@
     },
     {
       "annotations": 114,
-      "description": 510,
+      "description": 902,
       "inputSchema": 1482,
-      "modelVisible": 2040,
+      "modelVisible": 2432,
       "name": "handles",
-      "outputSchema": 4028,
-      "wire": 6213
+      "outputSchema": 5338,
+      "wire": 7915
     },
     {
       "annotations": 124,
@@ -947,12 +947,12 @@
     },
     {
       "annotations": 129,
-      "description": 510,
+      "description": 878,
       "inputSchema": 1637,
-      "modelVisible": 2202,
+      "modelVisible": 2570,
       "name": "virtual_memory",
-      "outputSchema": 4193,
-      "wire": 6555
+      "outputSchema": 5476,
+      "wire": 8206
     },
     {
       "annotations": 75,
@@ -1002,14 +1002,14 @@
   ],
   "totals": {
     "annotations": 12626,
-    "description": 61345,
+    "description": 62105,
     "inputSchema": 118507,
     "instructions": 2044,
-    "modelVisible": 185831,
-    "outputSchema": 374240,
-    "payload": 576084,
+    "modelVisible": 186591,
+    "outputSchema": 376833,
+    "payload": 579437,
     "tools": 111,
-    "wire": 575962,
+    "wire": 579315,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

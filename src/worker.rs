@@ -97,6 +97,7 @@ use crate::surface;
 use crate::target::{Arch, Opening};
 use crate::triage::{self, Analysis, AttributedFrame, Attribution};
 use crate::ttd_analysis;
+use crate::ttd_fold;
 use crate::walk;
 use crate::xrefs;
 use dbgscope::pe;
@@ -12295,15 +12296,17 @@ fn virtual_memory_row(
         base: structured::addr(region.base),
         end: structured::addr(end),
         size: region.size,
-        allocation_base: structured::addr(region.allocation_base),
+        allocation_base: Some(structured::addr(region.allocation_base)),
         state,
         state_raw,
-        allocation_protection: virtual_protection(region.allocation_protect),
-        protection: virtual_protection(region.protect),
+        allocation_protection: Some(virtual_protection(region.allocation_protect)),
+        protection: Some(virtual_protection(region.protect)),
         kind,
         kind_raw,
         module: backing.as_ref().map(|(module, _)| module.clone()),
         image: backing.map(|(_, image)| image),
+        created: None,
+        protected: None,
     })
 }
 
@@ -12330,6 +12333,19 @@ fn virtual_memory(
 ) -> Result<Output, Failed> {
     let (guard, process) = select_user_process(e, process)?;
     let result = (|| {
+        // A recording has no region list for `QueryVirtual` to read; its recorded calls built one.
+        if matches!(TARGET_ORIGIN.get(), Some(TargetOrigin::Replay)) {
+            return ttd_fold::virtual_memory(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                process.clone(),
+                address,
+                start,
+                end,
+                limit,
+            );
+        }
         let mut modules = HashMap::new();
         if let Some(address) = address {
             let raw = e.virtual_region(address).map_err(failed)?;
@@ -12353,6 +12369,7 @@ fn virtual_memory(
                 continuation: None,
                 note: None,
                 restoration: no_restoration(),
+                recorded: None,
             });
         }
 
@@ -12435,6 +12452,7 @@ fn virtual_memory(
                 stopped.map(|halt| format!("The virtual-memory walk {}.", halt.phrase()))
             }),
             restoration: no_restoration(),
+            recorded: None,
         })
     })();
     match result {
@@ -12766,6 +12784,9 @@ fn inspected_handle(
                 type_name: Some(handle_name(data.type_name)),
                 object_name: Some(handle_name(data.object_name)),
                 inspection_error: joined_errors(errors),
+                opened: None,
+                closed: None,
+                relative_to: None,
             }
         }
         Err(error) => failed_handle(host, handle, error.to_string()),
@@ -12793,6 +12814,9 @@ fn failed_handle(
         type_name: unreadable.clone(),
         object_name: unreadable,
         inspection_error: Some(error),
+        opened: None,
+        closed: None,
+        relative_to: None,
     }
 }
 
@@ -12806,6 +12830,18 @@ fn handles(
 ) -> Result<Output, Failed> {
     let (guard, process) = select_user_process(e, process_selector)?;
     let result = (|| {
+        // A recording has no handle table; its recorded calls built one.
+        if matches!(TARGET_ORIGIN.get(), Some(TargetOrigin::Replay)) {
+            return ttd_fold::handles(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                process.clone(),
+                handle,
+                after,
+                limit,
+            );
+        }
         if let Some(handle) = handle {
             return Ok(structured::HandleList {
                 process,
@@ -12816,6 +12852,7 @@ fn handles(
                 continuation: None,
                 note: None,
                 restoration: no_restoration(),
+                recorded: None,
             });
         }
         if !matches!(TARGET_ORIGIN.get(), Some(TargetOrigin::LocalProcess)) {
@@ -12882,6 +12919,7 @@ fn handles(
             continuation,
             note,
             restoration: no_restoration(),
+            recorded: None,
         })
     })();
     match result {
@@ -12898,10 +12936,10 @@ fn render_virtual_memory(report: &structured::VirtualMemoryMap) -> String {
         "base              end               size       state      protect     type      backing\n",
     );
     for row in &report.regions {
-        let protection = if row.protection.flags.is_empty() {
-            format!("{:#x}", row.protection.raw)
-        } else {
-            row.protection.flags.join("+")
+        let protection = match &row.protection {
+            Some(protection) if protection.flags.is_empty() => format!("{:#x}", protection.raw),
+            Some(protection) => protection.flags.join("+"),
+            None => "-".into(),
         };
         let backing = row
             .module
@@ -12935,7 +12973,62 @@ fn render_virtual_memory(report: &structured::VirtualMemoryMap) -> String {
     if let Some(note) = &report.note {
         out.push_str(&format!("{}\n", structured::renderable(note)));
     }
+    for row in &report.regions {
+        let calls = [("allocated", &row.created), ("protected", &row.protected)];
+        let said: Vec<String> = calls
+            .iter()
+            .filter_map(|(what, call)| {
+                Some(format!("{what} by {}", recorded_call_text(call.as_ref()?)))
+            })
+            .collect();
+        if !said.is_empty() {
+            out.push_str(&format!("- `{}`: {}.\n", row.base, said.join("; ")));
+        }
+    }
+    if let Some(recorded) = &report.recorded {
+        out.push_str(&recorded_text(recorded, "map"));
+    }
     render_restoration(&mut out, &report.restoration);
+    out
+}
+
+/// `ntdll!NtCreateFile` at `40:0`.
+fn recorded_call_text(call: &structured::RecordedCall) -> String {
+    format!("{} at `{}`", call.function, call.start)
+}
+
+/// What a trace's rebuilt `what` rests on, as lines of text.
+fn recorded_text(recorded: &structured::RecordedState, what: &str) -> String {
+    let mut out = format!(
+        "Rebuilt from the recording's calls to ntdll's stubs, as of position `{}`: {} applied, {} returning later. A {what} entry made before the recording began, by a direct system call, by a stub not followed or by another process is not seen",
+        recorded.position, recorded.applied, recorded.later
+    );
+    if recorded.unmatched > 0 {
+        let what = if what == "handle" {
+            "close(s) of a handle"
+        } else {
+            "free(s) or unmap(s) of memory"
+        };
+        out.push_str(&format!("; {} {what} not seen created", recorded.unmatched));
+    }
+    out.push_str(".\n");
+    if recorded.unread > 0 {
+        out.push_str(&format!(
+            "{} call(s) could not be read, so their effect is missing.\n",
+            recorded.unread
+        ));
+    }
+    if !recorded.complete {
+        let why = match (&recorded.halted, &recorded.failed) {
+            (_, Some(failed)) => structured::renderable(failed).into_owned(),
+            (Some(halt), None) => format!("the reading {}", halt.phrase()),
+            (None, None) => "the listing of calls was not whole".into(),
+        };
+        out.push_str(&format!("Incomplete: {why}.\n"));
+    }
+    if let Some(replay) = &recorded.replay {
+        out.push_str(&ttd_analysis::replay_line(replay));
+    }
     out
 }
 
@@ -13029,12 +13122,28 @@ fn render_handles(report: &structured::HandleList) -> String {
                 structured::renderable(error)
             ));
         }
+        let mut said = Vec::new();
+        if let Some(opened) = &row.opened {
+            said.push(format!("opened by {}", recorded_call_text(opened)));
+        }
+        if let Some(closed) = &row.closed {
+            said.push(format!("closed by {}", recorded_call_text(closed)));
+        }
+        if let Some(directory) = &row.relative_to {
+            said.push(format!("its name is relative to `{directory}`"));
+        }
+        if !said.is_empty() {
+            out.push_str(&format!("- `{}`: {}.\n", row.handle, said.join("; ")));
+        }
     }
     if let Some(continuation) = &report.continuation {
         out.push_str(&format!("Continue after `{continuation}`.\n"));
     }
     if let Some(note) = &report.note {
         out.push_str(&format!("{}\n", structured::renderable(note)));
+    }
+    if let Some(recorded) = &report.recorded {
+        out.push_str(&recorded_text(recorded, "handle"));
     }
     render_restoration(&mut out, &report.restoration);
     out

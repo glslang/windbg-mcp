@@ -71,7 +71,7 @@ fn excursion_failed(error: DbgEngError, landing: ReplayLanding) -> Failed {
     failed
 }
 
-fn halt_of(interruption: Interruption) -> WalkHalt {
+pub(crate) fn halt_of(interruption: Interruption) -> WalkHalt {
     match interruption {
         Interruption::Deadline { .. } => WalkHalt::Deadline,
         Interruption::OnRequest => WalkHalt::Interrupted,
@@ -146,9 +146,9 @@ pub(crate) fn calls(
 }
 
 /// The target as [`ttd_args`] reads it, at the replay's current position.
-struct ReplayMachine<'a> {
-    e: &'a DebugEngine,
-    budget: &'a dyn Fn() -> Option<u32>,
+pub(crate) struct ReplayMachine<'a> {
+    pub(crate) e: &'a DebugEngine,
+    pub(crate) budget: &'a dyn Fn() -> Option<u32>,
 }
 
 impl ttd_args::Machine for ReplayMachine<'_> {
@@ -269,14 +269,24 @@ pub(crate) struct SystemCalls {
 }
 
 impl SystemCalls {
-    /// Every `ntdll!Nt*` call the recording made, up to [`SYSTEM_CALL_LIMIT`]. `None` when there is
-    /// no time to ask or the query failed, so that nothing is read past a return unbounded.
-    pub(crate) fn list(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>) -> Option<Self> {
+    /// Every `ntdll!Nt*` call the recording made, up to `limit`. `None` when there is no time to
+    /// ask or the query failed, so that nothing is read past a return unbounded.
+    pub(crate) fn list(
+        e: &DebugEngine,
+        budget: &dyn Fn() -> Option<u32>,
+        limit: usize,
+    ) -> Option<Self> {
         let timeout = budget()?;
-        let listing = e
-            .ttd_calls(&["ntdll!Nt*"], SYSTEM_CALL_LIMIT, timeout)
-            .ok()?;
+        let listing = e.ttd_calls(&["ntdll!Nt*"], limit, timeout).ok()?;
         Some(Self::from_listing(&listing))
+    }
+
+    /// How far past `call`'s return its thread's next read of an output counts: up to the
+    /// thread's next system call, which could write the output too, or to the end of the trace
+    /// when it makes none (`Some(None)`). `None` — look for no read — when there is no listing,
+    /// or it does not reach that far.
+    pub(crate) fn read_until(listed: Option<&Self>, call: &TtdCall) -> Option<Option<TtdPosition>> {
+        listed?.next(call.unique_thread_id, call.end)
     }
 
     fn from_listing(listing: &TtdListing<TtdCall>) -> Self {
@@ -415,7 +425,7 @@ pub(crate) fn read_value(access: &TtdMemoryAccess, address: u64, width: u64) -> 
 /// Makes the thread whose system id is `system` the current one, since a position's registers
 /// are the current thread's and a seek does not choose it. `false` when the session has no such
 /// thread.
-fn select_thread(e: &DebugEngine, system: u32) -> Result<bool, DbgEngError> {
+pub(crate) fn select_thread(e: &DebugEngine, system: u32) -> Result<bool, DbgEngError> {
     if e.current_thread_system_id()? == system {
         return Ok(true);
     }
@@ -464,10 +474,10 @@ fn decode_call(
             if select_thread(e, call.thread_id)? {
                 let mut failed = None;
                 let mut next = |address: u64, width: u64| {
-                    let until = system_calls
-                        .get_or_insert_with(|| SystemCalls::list(e, machine.budget))
-                        .as_ref()?
-                        .next(call.unique_thread_id, call.end)?;
+                    let listed = system_calls.get_or_insert_with(|| {
+                        SystemCalls::list(e, machine.budget, SYSTEM_CALL_LIMIT)
+                    });
+                    let until = SystemCalls::read_until(listed.as_ref(), call)?;
                     match next_access(e, call, address, width, until) {
                         Ok(access) => access.and_then(|access| {
                             Some((
@@ -1097,7 +1107,7 @@ pub(crate) fn render_console(report: &structured::ConsoleTranscript) -> String {
     out
 }
 
-fn replay_line(replay: &structured::ReplayLanding) -> String {
+pub(crate) fn replay_line(replay: &structured::ReplayLanding) -> String {
     match (replay.rewound, replay.position.as_deref()) {
         (true, Some(at)) => format!("The replay was put back at {at}.\n"),
         (_, at) => format!(
@@ -3336,6 +3346,29 @@ mod tests {
         let shuffled = vec![calls[2].clone(), calls[1].clone(), calls[0].clone()];
         let shuffled = SystemCalls::from_listing(&listing(shuffled, 3, true));
         assert_eq!(shuffled.next(1, at(2, 1)), Some(Some(at(3, 0))));
+
+        // A call's bound is its own thread's next system call after it returned.
+        let returned = |start: TtdPosition, end: TtdPosition, thread: u32, unique: u32| TtdCall {
+            thread_id: thread,
+            unique_thread_id: unique,
+            end,
+            ..call(start, unique)
+        };
+        let until = |call: &TtdCall| SystemCalls::read_until(Some(&all), call);
+        assert_eq!(
+            until(&returned(at(1, 0), at(3, 1), 9, 1)),
+            Some(Some(at(9, 0))),
+            "from its return"
+        );
+        assert_eq!(
+            until(&returned(at(1, 0), at(2, 1), 2, 1)),
+            Some(Some(at(3, 0))),
+            "by its unique id"
+        );
+        assert_eq!(
+            SystemCalls::read_until(None, &returned(at(1, 0), at(2, 1), 1, 1)),
+            None
+        );
     }
 
     #[test]

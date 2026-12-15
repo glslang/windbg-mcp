@@ -2221,22 +2221,35 @@ pub struct VirtualProtection {
     pub flags: Vec<String>,
 }
 
+/// A region. The three optional fields are always present on a live process or a dump; on a
+/// trace (`FOLLOWUPS.md` item 144) each is absent where the recorded calls do not say it: the base
+/// of a reservation made before the recording or by the kernel, and an image section's protection,
+/// which is the section's and not the one a call passed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VirtualMemoryRegion {
     pub base: String,
     pub end: String,
     pub size: u64,
-    pub allocation_base: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allocation_base: Option<String>,
     pub state: VirtualMemoryState,
     pub state_raw: u32,
-    pub allocation_protection: VirtualProtection,
-    pub protection: VirtualProtection,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allocation_protection: Option<VirtualProtection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protection: Option<VirtualProtection>,
     pub kind: VirtualMemoryKind,
     pub kind_raw: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// On a trace: the recorded call that allocated or mapped the region.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created: Option<RecordedCall>,
+    /// On a trace: the recorded call that last changed its protection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protected: Option<RecordedCall>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2254,6 +2267,52 @@ pub struct VirtualMemoryMap {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub restoration: ContextRestoration,
+    /// On a trace: how the map was rebuilt from the recorded calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<RecordedState>,
+}
+
+/// A call in a TTD recording that a fact about a trace was rebuilt from (`FOLLOWUPS.md` item
+/// 144).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RecordedCall {
+    /// `ntdll!NtCreateFile`, as TTD names the stub.
+    pub function: String,
+    /// The call, before it ran: seeking here shows its arguments.
+    pub start: String,
+    /// Its return.
+    pub end: String,
+    pub thread_id: u32,
+}
+
+/// How a trace's handles or memory map were rebuilt: from the recorded calls to `ntdll`'s stubs,
+/// applied in the order they returned, up to the replay's position. A handle or region that
+/// existed before the recording began, or that a direct system call, a stub not followed or
+/// another process created, is not in it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RecordedState {
+    /// The position the answer is as of: where the replay was.
+    pub position: String,
+    /// Calls that had returned by the position, and were applied.
+    pub applied: u64,
+    /// Of those, the calls whose effect could not be read, so it is missing.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unread: u64,
+    /// For handles, closes of a handle no applied call opened; for memory, frees and unmaps of
+    /// memory none allocated or mapped: made before the recording began, or by a direct system
+    /// call, a stub not followed or another process.
+    pub unmatched: u64,
+    /// Calls that return after the position.
+    pub later: u64,
+    /// Every call up to the position was listed and read.
+    pub complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Where reading the calls left the replay; absent when there was nothing left to read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay: Option<ReplayLanding>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2347,6 +2406,16 @@ pub struct HandleInfo {
     pub object_name: Option<HandleName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inspection_error: Option<String>,
+    /// On a trace: the recorded call that opened the handle.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened: Option<RecordedCall>,
+    /// On a trace, asked about one handle that is no longer open: the call that closed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed: Option<RecordedCall>,
+    /// On a trace: the directory handle `object_name` is relative to, where the recording did not
+    /// show that handle being opened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -2361,6 +2430,9 @@ pub struct HandleList {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub restoration: ContextRestoration,
+    /// On a trace: how the table was rebuilt from the recorded calls.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<RecordedState>,
 }
 
 fn is_zero_u64(value: &u64) -> bool {
