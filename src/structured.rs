@@ -2425,9 +2425,19 @@ pub struct TtdArgument {
     /// The output held the same bytes at the return as at the call. TTD records only the
     /// program's own reads and writes, so a value the kernel wrote is in the recording only from
     /// the program's first read of it: [`Self::at_return`] may then be what the memory held
-    /// before the call rather than what the call put there.
+    /// before the call rather than what the call put there — unless [`Self::read_at`] says the
+    /// program read it so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchanged: bool,
+    /// Where [`Self::at_return`] was read, when not at the return: the position of the program's
+    /// next read of the output on the call's thread, before anything else accessed it and before
+    /// the thread's next system call through `ntdll`, which could have written it too. Only an
+    /// output of one value of up to 8 bytes is read again so, when the return showed it as it was
+    /// at the call: whether the replay shows a kernel write at the return depends on the
+    /// recording, and recorded beside other recordings `NtCreateFile`'s handle read as it was
+    /// before the call there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
 }
 
 /// How far a call listing's arguments were decoded (`ttd_calls`). Present only when a listed

@@ -3175,6 +3175,11 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 ///
 /// **The same 111 B on the wire** (2026-12-14): no output field moves, so the payload moves
 /// 575,907 -> 576,018 B and the ceiling retains 9,982 B (1.7%).
+///
+/// **A decoded output's `read_at` stays under 586,000** (2026-12-15): 37 B of output schema for
+/// where an output the return could not settle was read instead, moving the payload
+/// 576,018 -> 576,055 B. The model-visible surface does not move. The ceiling retains 9,945 B
+/// (1.7%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24607,6 +24612,19 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
         })
         .collect();
     assert_eq!(opened.len(), 2, "{native}");
+    // Whether this recording showed the handles at the return, which depends on the recording:
+    // run beside other recordings, as this tier's tests are, it often does not, and then each
+    // handle below is the program's next read of it, with `read_at` saying where. A green run that
+    // printed "shown" did not exercise that path.
+    let settled = opened
+        .iter()
+        .filter(|call| !argument(call, "FileHandle")["read_at"].is_null())
+        .count();
+    println!(
+        "NtCreateFile's handle was {} at the return in {settled} of {} calls",
+        if settled > 0 { "NOT shown" } else { "shown" },
+        opened.len()
+    );
     for ((call, create), (disposition, information)) in opened.iter().zip([written, read]).zip([
         ("FILE_OVERWRITE_IF", "&{Information=2}"),
         ("FILE_OPEN", "&{Information=1}"),
