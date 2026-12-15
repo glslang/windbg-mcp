@@ -2867,8 +2867,8 @@ pub struct CodeBlock {
     pub writers_total: u64,
 }
 
-/// Code a recorded program wrote and then ran, and code that ran outside every image with no
-/// recorded write (`ttd_written_code`).
+/// Code a recorded program wrote and then ran, and code that ran with no recorded write outside
+/// every image or changed in one (`ttd_written_code`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WrittenCode {
     /// The range searched.
@@ -2877,8 +2877,9 @@ pub struct WrittenCode {
     /// Code whose bytes a recorded write produced before it ran, in the order it first ran.
     pub written: Vec<CodeBlock>,
     pub written_total: u64,
-    /// Code that ran outside every image with no recorded write to it: written before the
-    /// recording began, by another process or the kernel, or mapped from a file.
+    /// Code that ran with no recorded write to it, outside every image or in one after its bytes
+    /// changed: written before the recording began, by another process or the kernel, or mapped
+    /// from a file.
     pub unwritten: Vec<CodeBlock>,
     pub unwritten_total: u64,
     /// The instructions TTD reports running for the first time or with changed bytes, and the

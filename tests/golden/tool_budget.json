@@ -947,12 +947,12 @@
     },
     {
       "annotations": 139,
-      "description": 749,
+      "description": 786,
       "inputSchema": 880,
-      "modelVisible": 1686,
+      "modelVisible": 1723,
       "name": "ttd_written_code",
       "outputSchema": 2984,
-      "wire": 4840
+      "wire": 4877
     },
     {
       "annotations": 129,
@@ -1011,14 +1011,14 @@
   ],
   "totals": {
     "annotations": 12765,
-    "description": 62860,
+    "description": 62897,
     "inputSchema": 119387,
     "instructions": 2044,
-    "modelVisible": 188283,
+    "modelVisible": 188320,
     "outputSchema": 379817,
-    "payload": 584284,
+    "payload": 584321,
     "tools": 112,
-    "wire": 584161,
+    "wire": 584198,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

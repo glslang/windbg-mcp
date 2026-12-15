@@ -458,7 +458,7 @@ pub enum EngineOp {
         patience_ms: u32,
     },
     /// Code in `[start, end)` of a TTD replay that a recorded write produced before it ran, and
-    /// code that ran outside every image with no recorded write to it.
+    /// code that ran with no recorded write to it, outside every image or changed in one.
     TtdWrittenCode {
         start: u64,
         end: u64,

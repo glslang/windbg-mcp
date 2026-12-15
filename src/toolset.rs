@@ -30,7 +30,7 @@
 //!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
-//!   ttd             12   12,932  recording, indexing and querying a Time Travel trace, its
+//!   ttd             12   12,969  recording, indexing and querying a Time Travel trace, its
 //!                                  console, where a value came from and the code it wrote
 //!                                  and then ran
 //!   ioctl           11   16,088  driver objects, IRP stacks, reachability, hazards, IOCTL maps,

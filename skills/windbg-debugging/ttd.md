@@ -90,12 +90,14 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   patches one. Each block is instructions that ran for the first time, or again after their bytes
   changed, whose bytes recorded writes produced: where it is, its `version` (2 or more when other
   bytes ran at those addresses first — a patched stub, a hooked function), its `first_run`, and the
-  instructions that wrote it and when. Code that ran outside every image with no recorded write to
-  it is listed apart as `unwritten`: written before the recording began, by another process or
-  the kernel, or mapped from a file — code injected from another process looks like this. On
-  ARM64 the test fixture's recording held one such block that was not the program's: a single
-  `ret` just past `ntdll`'s image, which the loader called as a new thread started. Only ARM64 has
-  been measured.
+  instructions that wrote it and when. Code that ran with no recorded write to it is listed apart
+  as `unwritten`: written before the recording began, by another process or the kernel, or mapped
+  from a file. Outside every image that is how code injected from another process looks. Inside
+  an image it is listed only where it ran changed — a `version` of 2 or more — which is how a hook
+  another process placed looks once the hooked code has run before; a hook placed before the
+  code first ran cannot be told from the image's own bytes. On ARM64 the test fixture's recording
+  held one unwritten block that was not the program's: a single `ret` just past `ntdll`'s image,
+  which the loader called as a new thread started. Only ARM64 has been measured.
 - **Handles and the memory map at a position:** `goto_position` there, then `handles {}` or
   `virtual_memory {}`. A recording holds neither table, so on a trace both are rebuilt from its
   calls to `ntdll`'s handle and memory stubs: each handle names the call that opened it (asked about

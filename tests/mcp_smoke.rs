@@ -2923,9 +2923,9 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// ceiling retains 2,403 B (1.3%).
 ///
 /// **Written code stays under 189,000** (2026-12-15, `FOLLOWUPS.md` item 146). `ttd_written_code`
-/// is 1,686 B: 749 of description, 131 of them the note pointing at `goto_position` and
-/// `virtual_memory`, and 880 of input schema. The surface moves 186,597 -> 188,283 B across 111 ->
-/// 112 tools and the ceiling retains 717 B (0.4%), so the next tool needs a raise. The server's
+/// is 1,723 B: 786 of description, 131 of them the note pointing at `goto_position` and
+/// `virtual_memory`, and 880 of input schema. The surface moves 186,597 -> 188,320 B across 111 ->
+/// 112 tools and the ceiling retains 680 B (0.4%), so the next tool needs a raise. The server's
 /// instructions do not name it: they were 2,044 B of the 2,048 a client reads, and naming it in
 /// their TTD sentence took them to 2,063.
 const MODEL_VISIBLE_CEILING: usize = 189_000;
@@ -3205,9 +3205,9 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// 2,593 B of output schema for the calls each row names and the `recorded` block saying what the
 /// answer rests on. The payload moves 576,084 -> 579,443 B; the ceiling retains 6,557 B (1.1%).
 ///
-/// **Written code stays under 586,000** (2026-12-15, item 146). `ttd_written_code` is 4,840 B,
+/// **Written code stays under 586,000** (2026-12-15, item 146). `ttd_written_code` is 4,877 B,
 /// 2,984 of it output schema for the blocks and their writers; with its array comma the payload
-/// moves 579,443 -> 584,284 B and the ceiling retains 1,716 B (0.3%).
+/// moves 579,443 -> 584,321 B and the ceiling retains 1,679 B (0.3%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24317,15 +24317,15 @@ fn ttd_queries_answer_with_the_fields_they_promise() {
     let _ = std::fs::remove_dir_all(&out_dir);
 }
 
-/// Builds the TTD analysis fixture into `dir` with the toolchain building this test, so the
-/// recorded program — and therefore every answer the tests below expect of it — is source in this
-/// repository rather than a binary nobody can read.
-fn built_analysis_fixture(dir: &std::path::Path) -> std::path::PathBuf {
+/// Builds a TTD fixture — `source`, in `tests/fixtures/ttd` — into `dir` as `fixture.exe` with the
+/// toolchain building this test, so the recorded program — and therefore every answer the tests
+/// below expect of it — is source in this repository rather than a binary nobody can read.
+fn built_fixture(dir: &std::path::Path, source: &str) -> std::path::PathBuf {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
         .join("ttd")
-        .join("analysis_fixture.rs");
+        .join(source);
     let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc.exe");
     let exe = dir.join("fixture.exe");
     let output = std::process::Command::new(&rustc)
@@ -24353,12 +24353,22 @@ fn built_analysis_fixture(dir: &std::path::Path) -> std::path::PathBuf {
 
 /// Records the analysis fixture and opens the recording, or `None` having printed why this host
 /// stood down.
+fn recorded_fixture(server: &mut Server, what: &str) -> Option<(String, std::path::PathBuf)> {
+    recorded_fixture_from(server, what, "analysis_fixture.rs")
+}
+
+/// Records the fixture built from `source` and opens the recording, or `None` having printed why
+/// this host stood down.
 ///
 /// One directory holds the build, the file the fixture writes and the recording, so the one
 /// removal at the end of a test takes all of it.
-fn recorded_fixture(server: &mut Server, what: &str) -> Option<(String, std::path::PathBuf)> {
+fn recorded_fixture_from(
+    server: &mut Server,
+    what: &str,
+    source: &str,
+) -> Option<(String, std::path::PathBuf)> {
     let out_dir = recording_dir(what);
-    let exe = built_analysis_fixture(&out_dir);
+    let exe = built_fixture(&out_dir, source);
     recorded(
         server,
         &out_dir,
@@ -25211,7 +25221,7 @@ fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
         return;
     }
     let mut server = Server::started();
-    let Some((session, _out_dir)) = recorded_fixture(&mut server, "written") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "written") else {
         return;
     };
 
@@ -25359,7 +25369,9 @@ fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
         .count();
     assert_eq!(fixture_blocks, 2, "{found}");
 
-    // Code with no recorded write is listed only outside every image, and the stub is not in it.
+    // Code with no recorded write is listed outside every image, and inside one only where it
+    // ran changed. Nothing outside this recording changed the fixture's code or any module's, so
+    // none is in an image; and the stub, written in the recording, is not in it.
     for block in found["unwritten"].as_array().into_iter().flatten() {
         assert!(block["image"].is_null(), "{block}");
         assert!(!covers(block, page), "{found}");
@@ -25394,6 +25406,126 @@ fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
         refused["error"]["category"], "invalid_argument",
         "an address with no size is refused: {refused}"
     );
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `FOLLOWUPS.md` item 146: code of an image that another process changed after it had run, which
+/// nothing in the recording wrote. The fixture (`outside_patch_fixture.rs`) runs a function of its
+/// own, starts itself again unrecorded to patch that function from outside, and runs it again.
+/// TTD still reports the second run as a change, so the function's second version is listed with
+/// the unwritten code, in the fixture's image and with no writer — which is how a hook another
+/// process placed, an injector's or a security product's, is found. The test asserts first that
+/// the patch landed, from the two calls' return values, so a patch that failed cannot read as a
+/// change TTD missed.
+#[test]
+fn ttd_written_code_lists_image_code_another_process_changed() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) =
+        recorded_fixture_from(&mut server, "outside", "outside_patch_fixture.rs")
+    else {
+        return;
+    };
+
+    let calls = server.tool_data(
+        "ttd_calls",
+        json!({
+            "session_id": session,
+            "function": "fixture!outside_patch_fixture::patched_from_outside",
+            "decode": false,
+        }),
+        TARGET_STEP,
+    );
+    let entry = calls["calls"][0]["function_address"]
+        .as_str()
+        .and_then(hex)
+        .unwrap_or_else(|| panic!("the function was called: {calls}"));
+    let returned: Vec<Option<u64>> = calls["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|call| {
+            call["return_value"]
+                .as_str()
+                .and_then(hex)
+                .map(|value| value & 0xFFFF_FFFF)
+        })
+        .collect();
+    assert_eq!(
+        returned,
+        [Some(0x5555), Some(0x6666)],
+        "the second call ran the other process's patch: {calls}"
+    );
+    println!(
+        "{}",
+        server.tool_text(
+            "ttd_memory",
+            json!({
+                "session_id": session,
+                "address": format!("{entry:#x}"),
+                "size": 4,
+                "mode": "ec",
+            }),
+            TARGET_STEP
+        )
+    );
+
+    let found = server.tool_data(
+        "ttd_written_code",
+        json!({ "session_id": session }),
+        TARGET_STEP,
+    );
+    println!(
+        "{}",
+        server.tool_text(
+            "ttd_written_code",
+            json!({ "session_id": session }),
+            TARGET_STEP
+        )
+    );
+    assert_eq!(found["complete"], true, "{found}");
+    assert_eq!(
+        found["written"],
+        json!([]),
+        "the program wrote no code of its own: {found}"
+    );
+    let unwritten: Vec<&Value> = found["unwritten"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let changed = unwritten
+        .iter()
+        .copied()
+        .find(|block| block["start"].as_str().and_then(hex) == Some(entry))
+        .unwrap_or_else(|| panic!("an unwritten block at {entry:#x}: {found}"));
+    assert_eq!(changed["version"], 2, "{changed}");
+    assert!(
+        changed["image"]
+            .as_str()
+            .is_some_and(|image| image.ends_with("fixture.exe")),
+        "{changed}"
+    );
+    assert!(changed["writers"].is_null(), "{changed}");
+    assert!(
+        trace_order(&calls["calls"][0]["end"]) < trace_order(&changed["first_run"]["position"]),
+        "it first ran after the first call returned: {changed} {calls}"
+    );
+    assert_eq!(
+        unwritten
+            .iter()
+            .filter(|block| !block["image"].is_null())
+            .count(),
+        1,
+        "nothing else in an image ran changed with no recorded write: {found}"
+    );
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
 }
 
 /// The origin of one printed byte, as `ttd_origin` reports it: the steps, each with its `how`
