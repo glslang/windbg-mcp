@@ -9,7 +9,7 @@ The default serves every ordinary group and omits the `managed` and `securekerne
 `--tools all` serves all 111 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-15 by the executable
-reporting `initialize.serverInfo.version` as `0.25.0+g8a66ad91-dirty.85b8a3ab`, rather than
+reporting `initialize.serverInfo.version` as `0.25.0+g4437239e-dirty.ab9a9e8f`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a

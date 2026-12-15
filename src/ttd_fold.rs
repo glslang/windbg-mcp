@@ -329,8 +329,8 @@ enum Change {
     },
     Unmapped {
         base: u64,
-        /// The image the recording's module events place at `base` as the call was made, start
-        /// and end: the extent of a view no recorded call mapped.
+        /// The image last loaded at `base` by the call's return, start and end: the extent of a
+        /// view no recorded call mapped.
         image: Option<(u64, u64)>,
     },
 }
@@ -1281,28 +1281,26 @@ fn modules_at(events: &[(TtdPosition, ModuleEvent)], position: TtdPosition) -> V
     loaded.into_values().collect()
 }
 
-/// The image loaded at `address` as `call` was made, start and end: loaded by its return, and not
-/// unloaded before it started — an image's unload event falls inside the unmap that makes it.
+/// The image last loaded at `address` by `call`'s return, start and end, whether or not it has
+/// been unloaded since, so the answer does not depend on where TTD logs an unload against the
+/// unmap that makes it. Measured on ARM64, it logs it first: a DLL the fixture freed and the five
+/// that went with it were each logged unloaded 7 to 149 sequences before their
+/// `NtUnmapViewOfSection` started.
 fn image_at(
     events: &[(TtdPosition, ModuleEvent)],
     address: u64,
     call: &TtdCall,
 ) -> Option<(u64, u64)> {
-    let mut image = None;
-    for (at, event) in events.iter().take_while(|(at, _)| *at <= call.end) {
-        match event {
+    events
+        .iter()
+        .take_while(|(at, _)| *at <= call.end)
+        .filter_map(|(_, event)| match event {
             ModuleEvent::Loaded(module) if module.base <= address && address < module.end => {
-                image = Some((module.base, module.end));
+                Some((module.base, module.end))
             }
-            ModuleEvent::Unloaded(base)
-                if *at < call.start && image.is_some_and(|(start, _)| start == *base) =>
-            {
-                image = None;
-            }
-            _ => {}
-        }
-    }
-    image
+            _ => None,
+        })
+        .last()
 }
 
 /// A call as read, with an unmap given the image at its address.
@@ -2648,15 +2646,31 @@ mod tests {
             end: 0x7ff0_9000,
             image: "old.dll".into(),
         };
+        // As TTD logs it: the unload well before the unmap that removes the image.
+        let smaller = Module {
+            end: 0x7ff0_2000,
+            image: "new.dll".into(),
+            ..dll.clone()
+        };
         let events = vec![
             (at(1), ModuleEvent::Loaded(dll.clone())),
-            (at(9), ModuleEvent::Unloaded(dll.base)),
+            (at(5), ModuleEvent::Unloaded(dll.base)),
+            (at(20), ModuleEvent::Loaded(smaller)),
         ];
         let whole = Some((dll.base, dll.end));
         assert_eq!(
             image_at(&events, dll.base, &call(8, 10)),
             whole,
-            "unloaded inside the unmap"
+            "unloaded before the unmap"
+        );
+        let inside = [
+            (at(1), ModuleEvent::Loaded(dll.clone())),
+            (at(9), ModuleEvent::Unloaded(dll.base)),
+        ];
+        assert_eq!(
+            image_at(&inside, dll.base, &call(8, 10)),
+            whole,
+            "or inside it"
         );
         assert_eq!(
             image_at(&events, 0x7ff0_2000, &call(8, 10)),
@@ -2664,9 +2678,9 @@ mod tests {
             "any address in it"
         );
         assert_eq!(
-            image_at(&events, dll.base, &call(12, 13)),
-            None,
-            "already unloaded"
+            image_at(&events, dll.base, &call(21, 22)),
+            Some((dll.base, 0x7ff0_2000)),
+            "a later load at the address replaces it"
         );
         assert_eq!(image_at(&events, 0x7ff1_0000, &call(8, 10)), None);
 
