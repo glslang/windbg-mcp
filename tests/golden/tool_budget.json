@@ -947,12 +947,12 @@
     },
     {
       "annotations": 129,
-      "description": 878,
+      "description": 884,
       "inputSchema": 1637,
-      "modelVisible": 2570,
+      "modelVisible": 2576,
       "name": "virtual_memory",
       "outputSchema": 5476,
-      "wire": 8206
+      "wire": 8212
     },
     {
       "annotations": 75,
@@ -1002,14 +1002,14 @@
   ],
   "totals": {
     "annotations": 12626,
-    "description": 62105,
+    "description": 62111,
     "inputSchema": 118507,
     "instructions": 2044,
-    "modelVisible": 186591,
+    "modelVisible": 186597,
     "outputSchema": 376833,
-    "payload": 579437,
+    "payload": 579443,
     "tools": 111,
-    "wire": 579315,
+    "wire": 579321,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

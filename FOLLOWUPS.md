@@ -2503,8 +2503,9 @@ written.
   been joined to the other.
 - **Where it picks up:** item 141's typed `ttd_memory`, filtered by access kind, pointed at the
   rows item 144's `virtual_memory` gives on a trace that are executable and outside every image.
-  Each such row names the call that allocated it and the one that made it executable, which
-  bound the window the writes can be in.
+  Each such row names the call that allocated it, before which nothing was written there, and
+  the last call that changed its protection — a place to start looking rather than a bound, since
+  the writes can come before or after it.
 
 ## Where these items came from
 

@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the recorded calls to `ntdll`'s stubs that open, duplicate and close handles, allocate,
   protect, free, map and unmap memory, plus the trace's module loads. Each handle names the call
   that opened it, and a value asked about after its close names the call that closed it; each
-  region names the call that allocated it and the one that last changed its protection, which is
+  region names the recorded calls, if any, that allocated it and last changed its protection, which is
   how executable memory outside every image is found and dated. A typed `recorded` block says
   what the answer was built from: the position, how many calls were applied and how many return
   later, closes or frees of something never seen created, and whether every call was read. What

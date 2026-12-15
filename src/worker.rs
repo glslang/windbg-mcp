@@ -13022,6 +13022,7 @@ fn recorded_text(recorded: &structured::RecordedState, what: &str) -> String {
         let why = match (&recorded.halted, &recorded.failed) {
             (_, Some(failed)) => structured::renderable(failed).into_owned(),
             (Some(halt), None) => format!("the reading {}", halt.phrase()),
+            (None, None) if recorded.unread > 0 => "calls whose effect could not be read".into(),
             (None, None) => "the listing of calls was not whole".into(),
         };
         out.push_str(&format!("Incomplete: {why}.\n"));

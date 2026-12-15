@@ -9,7 +9,7 @@ The default serves every ordinary group and omits the `managed` and `securekerne
 `--tools all` serves all 111 tools. Their definitions are paid before the model has asked anything, once
 per conversation. Every
 figure on this page reads `tests/golden/tool_budget.json` as updated on 2026-12-15 by the executable
-reporting `initialize.serverInfo.version` as `0.25.0+geb44f4fc-dirty.6bfa8e2f`, rather than
+reporting `initialize.serverInfo.version` as `0.25.0+g8a66ad91-dirty.85b8a3ab`, rather than
 being an invariant: any edit to a tool's
 description moves it, so
 re-derive before quoting one. The tables below are checked against a
@@ -26,10 +26,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 85 | 146,459 B |
-| `all` | 111 | 186,591 B |
-| `session,inspect,exec,crash` | 50 | 88,101 B |
-| `session,inspect,crash` | 36 | 65,104 B |
+| *(absent)* — ordinary groups | 85 | 146,465 B |
+| `all` | 111 | 186,597 B |
+| `session,inspect,exec,crash` | 50 | 88,107 B |
+| `session,inspect,crash` | 36 | 65,110 B |
 | `crash` | 14 | 24,597 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of

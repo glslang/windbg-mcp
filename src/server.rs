@@ -7720,8 +7720,8 @@ impl WindbgServer {
     /// returns the exact continuation address; an engine failure after valid rows makes the result
     /// incomplete instead of pretending the address space ended. On a trace, the map is rebuilt
     /// as of the replay's current position from the recorded ntdll memory calls and module loads;
-    /// each region names the call that allocated it and the one that last changed its protection.
-    /// Only the followed stubs this process called while recorded are seen: memory from before
+    /// each region names the recorded calls, if any, that allocated it and last changed its
+    /// protection. Only the followed stubs this process called while recorded are seen: memory from before
     /// the recording, a direct system call or another process is not.
     #[rmcp::tool(
         annotations(

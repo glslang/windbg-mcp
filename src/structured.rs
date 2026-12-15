@@ -2261,6 +2261,8 @@ pub struct VirtualMemoryMap {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub range_end: Option<String>,
     pub regions: Vec<VirtualMemoryRegion>,
+    /// The range was walked to its end — and on a trace, every call to the position was read
+    /// ([`RecordedState::complete`]).
     pub complete: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub continuation: Option<String>,
@@ -2295,7 +2297,8 @@ pub struct RecordedState {
     pub position: String,
     /// Calls that had returned by the position, and were applied.
     pub applied: u64,
-    /// Of those, the calls whose effect could not be read, so it is missing.
+    /// Calls that had returned by the position and could not be read, so their effect is missing.
+    /// None of them is in [`Self::applied`].
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub unread: u64,
     /// For handles, closes of a handle no applied call opened; for memory, frees and unmaps of

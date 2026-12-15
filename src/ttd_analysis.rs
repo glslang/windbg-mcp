@@ -321,10 +321,12 @@ impl SystemCalls {
     /// Where `thread`'s first system call at or after `after` starts: `Some(None)` when it makes
     /// none, and `None` when the listing does not reach far enough to say.
     pub(crate) fn next(&self, thread: u32, after: TtdPosition) -> Option<Option<TtdPosition>> {
-        let found = self
-            .starts
-            .get(&thread)
-            .and_then(|starts| starts.iter().find(|start| **start >= after).copied());
+        // Sorted by start, so the first at or after `after` is found by halving.
+        let found = self.starts.get(&thread).and_then(|starts| {
+            starts
+                .get(starts.partition_point(|start| *start < after))
+                .copied()
+        });
         match (found, self.reached) {
             (Some(start), _) => Some(Some(start)),
             (None, None) => Some(None),
