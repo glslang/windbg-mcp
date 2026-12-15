@@ -76,6 +76,7 @@ const MAX_CALLS: usize = 1 << 20;
 const MAX_EVENTS: usize = 1 << 16;
 
 const SEC_IMAGE: u64 = 0x100_0000;
+const SEC_RESERVE: u64 = 0x400_0000;
 const DUPLICATE_CLOSE_SOURCE: u64 = 1;
 const MEM_COMMIT: u64 = 0x1000;
 const MEM_RESERVE: u64 = 0x2000;
@@ -110,6 +111,8 @@ enum Does {
     Maps {
         size: usize,
         protect: usize,
+        /// `CommitSize`, which `NtMapViewOfSectionEx` does not take.
+        commit: Option<usize>,
     },
     Unmaps,
 }
@@ -242,6 +245,7 @@ const TRACKED: &[Tracked] = &[
         does: Does::Maps {
             size: 6,
             protect: 9,
+            commit: Some(4),
         },
     },
     Tracked {
@@ -250,6 +254,7 @@ const TRACKED: &[Tracked] = &[
         does: Does::Maps {
             size: 4,
             protect: 6,
+            commit: None,
         },
     },
     Tracked {
@@ -288,6 +293,8 @@ struct Opening {
     /// A section created for an image, and the handle of the file it was created from.
     image: bool,
     file: Option<u64>,
+    /// A section created `SEC_RESERVE` over the page file, whose views start reserved.
+    reserve: bool,
 }
 
 /// What one call changed, as far as the state rebuilt here is concerned.
@@ -326,6 +333,9 @@ enum Change {
         base: u64,
         size: u64,
         protect: u32,
+        /// How much of the view the call committed: `CommitSize`, which matters only for a view
+        /// of a section that starts reserved.
+        commit: u64,
     },
     Unmapped {
         base: u64,
@@ -589,6 +599,7 @@ fn at_call(
                     name,
                     image: false,
                     file: None,
+                    reserve: false,
                 },
                 out,
             ));
@@ -599,12 +610,15 @@ fn at_call(
                 return AtCall::Done(Read::Unread);
             };
             let file = word(6).filter(|file| *file != 0);
+            let image = flags & SEC_IMAGE != 0;
             pending.push((
                 Pending::Handle {
                     kind: "Section",
                     name: Some(name),
-                    image: flags & SEC_IMAGE != 0,
+                    image,
                     file,
+                    // Over a file, or for an image, `SEC_RESERVE` does nothing.
+                    reserve: flags & SEC_RESERVE != 0 && !image && file.is_none(),
                 },
                 out,
             ));
@@ -621,6 +635,7 @@ fn at_call(
                         name: None,
                         image: false,
                         file: None,
+                        reserve: false,
                     },
                     out,
                 ));
@@ -663,10 +678,14 @@ fn at_call(
             else {
                 return AtCall::Done(Read::Unread);
             };
+            let Some(reserve) = reserves(kind, || read_word(machine, base, pointer)) else {
+                return AtCall::Done(Read::Unread);
+            };
             pending.push((
                 Pending::Allocation {
                     size,
-                    kind,
+                    reserve,
+                    commit: kind & MEM_COMMIT != 0,
                     protect,
                 },
                 base,
@@ -702,12 +721,17 @@ fn at_call(
             ));
             None
         }
-        Does::Maps { size, protect } => {
+        Does::Maps {
+            size,
+            protect,
+            commit,
+        } => {
             if let Some(done) = elsewhere(1) {
                 return done;
             }
-            let (Some(section), Some(base), Some(size), Some(protect)) =
-                (word(0), word(2), word(size), word(protect))
+            let commit = commit.map_or(Some(0), word);
+            let (Some(section), Some(base), Some(size), Some(protect), Some(commit)) =
+                (word(0), word(2), word(size), word(protect), commit)
             else {
                 return AtCall::Done(Read::Unread);
             };
@@ -716,6 +740,7 @@ fn at_call(
                     section,
                     size,
                     protect,
+                    commit,
                 },
                 base,
             ));
@@ -735,6 +760,20 @@ fn at_call(
         Some(change) => AtCall::Done(Read::Changed(change)),
         None => AtCall::Pending(pending),
     }
+}
+
+/// Whether an allocation reserves: asked to, or a commit given no base, which the kernel reserves
+/// as well — measured, `VirtualAlloc(NULL, size, MEM_COMMIT, ...)` succeeds and reaches
+/// `NtAllocateVirtualMemory` with `MEM_COMMIT` alone. `given` reads the base passed; `None` when
+/// the answer turns on it and it did not read.
+fn reserves(kind: u64, given: impl FnOnce() -> Option<u64>) -> Option<bool> {
+    if kind & MEM_RESERVE != 0 {
+        return Some(true);
+    }
+    if kind & MEM_COMMIT == 0 {
+        return Some(false);
+    }
+    given().map(|base| base == 0)
 }
 
 /// A call's effect, from the out-pointers [`at_call`] left, each settled by `slot`. A handle has to
@@ -763,6 +802,7 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
                 name,
                 image,
                 file,
+                reserve,
             } => {
                 let Some(handle) = handle else {
                     return Read::Unread;
@@ -773,6 +813,7 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
                     name,
                     image,
                     file,
+                    reserve,
                 });
                 continue;
             }
@@ -788,7 +829,8 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
             }
             Pending::Allocation {
                 size,
-                kind,
+                reserve,
+                commit,
                 protect,
             } => {
                 let Some(size) = at_return(size) else {
@@ -797,8 +839,8 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
                 Change::Allocated {
                     base: value,
                     size,
-                    reserve: kind & MEM_RESERVE != 0,
-                    commit: kind & MEM_COMMIT != 0,
+                    reserve,
+                    commit,
                     protect: protect as u32,
                 }
             }
@@ -826,6 +868,7 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
                 section,
                 size,
                 protect,
+                commit,
             } => {
                 let Some(size) = at_return(size) else {
                     return Read::Unread;
@@ -835,6 +878,7 @@ fn at_return(pending: Vec<(Pending, u64)>, slot: &mut dyn FnMut(u64) -> Option<S
                     base: value,
                     size,
                     protect: protect as u32,
+                    commit,
                 }
             }
         };
@@ -851,6 +895,7 @@ enum Pending {
         name: Option<ObjectName>,
         image: bool,
         file: Option<u64>,
+        reserve: bool,
     },
     Duplicate {
         from: Option<u64>,
@@ -858,7 +903,8 @@ enum Pending {
     },
     Allocation {
         size: u64,
-        kind: u64,
+        reserve: bool,
+        commit: bool,
         protect: u64,
     },
     Protection {
@@ -873,6 +919,7 @@ enum Pending {
         section: u64,
         size: u64,
         protect: u64,
+        commit: u64,
     },
 }
 
@@ -890,6 +937,8 @@ struct Handle {
     /// A section created for an image, and the name of its file.
     image: bool,
     file: Option<String>,
+    /// A section created `SEC_RESERVE` over the page file, whose views start reserved.
+    reserve: bool,
     /// The call that opened it, and the one that closed it: indexes into the trace's calls.
     opened: usize,
     closed: Option<usize>,
@@ -1062,6 +1111,7 @@ impl Folded {
                             relative_to,
                             image: opening.image,
                             file,
+                            reserve: opening.reserve,
                             opened: call,
                             closed: None,
                         },
@@ -1086,6 +1136,7 @@ impl Folded {
                             relative_to: None,
                             image: false,
                             file: None,
+                            reserve: false,
                             opened: call,
                             closed: None,
                         },
@@ -1199,32 +1250,48 @@ impl Folded {
                 base,
                 size,
                 protect,
+                commit,
             } => {
                 let Some((start, end)) = pages(*base, *size) else {
                     return;
                 };
                 let section = self.open.get(section);
                 let image = section.is_some_and(|section| section.image);
+                // A view of a section created `SEC_RESERVE` is committed only as far as the map
+                // asked, and the rest is reserved until a commit into it. Pages committed through
+                // another view, or by another process, are not seen.
+                let reserved_from = if section.is_some_and(|section| section.reserve) {
+                    pages(start, *commit).map_or(start, |(_, committed)| committed.min(end))
+                } else {
+                    end
+                };
                 self.memory.clear(start, end);
-                // An image view's protection is each section's, not the one passed.
-                self.memory.put(Span {
-                    start,
-                    end,
-                    committed: true,
-                    protect: (!image).then_some(*protect),
-                    allocation_base: Some(start),
-                    allocation_protect: (!image).then_some(*protect),
-                    backing: if image {
-                        Backing::Image
-                    } else {
-                        Backing::Mapped
-                    },
-                    image: section
-                        .filter(|section| section.image)
-                        .and_then(|section| section.file.clone()),
-                    created: Some(call),
-                    protected: None,
-                });
+                for (from, to, committed) in
+                    [(start, reserved_from, true), (reserved_from, end, false)]
+                {
+                    if from == to {
+                        continue;
+                    }
+                    // An image view's protection is each section's, not the one passed.
+                    self.memory.put(Span {
+                        start: from,
+                        end: to,
+                        committed,
+                        protect: (committed && !image).then_some(*protect),
+                        allocation_base: Some(start),
+                        allocation_protect: (!image).then_some(*protect),
+                        backing: if image {
+                            Backing::Image
+                        } else {
+                            Backing::Mapped
+                        },
+                        image: section
+                            .filter(|section| section.image)
+                            .and_then(|section| section.file.clone()),
+                        created: Some(call),
+                        protected: None,
+                    });
+                }
             }
             Change::Unmapped { base, image } => {
                 let view = self
@@ -1869,6 +1936,7 @@ mod tests {
             }),
             image: false,
             file: None,
+            reserve: false,
         }])
     }
 
@@ -1913,7 +1981,11 @@ mod tests {
                 } => size.max(kind).max(protect),
                 Does::Protects => 3,
                 Does::Frees => 3,
-                Does::Maps { size, protect } => size.max(protect).max(2),
+                Does::Maps {
+                    size,
+                    protect,
+                    commit,
+                } => size.max(protect).max(commit.unwrap_or(0)).max(2),
                 Does::Unmaps => 1,
             };
             assert!(
@@ -1945,6 +2017,7 @@ mod tests {
                 }),
                 image: false,
                 file: None,
+                reserve: false,
             }]),
         ];
         let at_close = folded(&changes[..2]);
@@ -2119,6 +2192,176 @@ mod tests {
         assert_eq!((protected.created, protected.protected), (None, stamp(1)));
     }
 
+    /// `VirtualAlloc(NULL, size, MEM_COMMIT, ...)` reaches the kernel with `MEM_COMMIT` alone,
+    /// which reserves as well when it is given no base: an allocation of its own. Given a base, it
+    /// commits into a reservation already there; given one that did not read, which it did is
+    /// unknown.
+    #[test]
+    fn a_commit_given_no_base_reserves_as_well() {
+        let words: Vec<Option<u64>> = [u64::MAX, 0x100, 0, 0x108, MEM_COMMIT, 4]
+            .into_iter()
+            .map(Some)
+            .collect();
+        let tracked = tracked("ntdll!NtAllocateVirtualMemory").expect("a tracked stub");
+        let committed = |given: Vec<(u64, u64)>| match at_call(&Memory(given), 8, &words, tracked) {
+            AtCall::Done(read) => read,
+            AtCall::Pending(pending) => at_return(pending, &mut |address| {
+                Some(Slot::Known(if address == 0x100 {
+                    0x6_0000
+                } else {
+                    0x2000
+                }))
+            }),
+        };
+        let allocated = |reserve| {
+            Read::Changed(Change::Allocated {
+                base: 0x6_0000,
+                size: 0x2000,
+                reserve,
+                commit: true,
+                protect: 4,
+            })
+        };
+        assert_eq!(
+            committed(vec![(0x100, 0)]),
+            allocated(true),
+            "given no base"
+        );
+        assert_eq!(
+            committed(vec![(0x100, 0x6_0000)]),
+            allocated(false),
+            "given one"
+        );
+        assert_eq!(
+            committed(Vec::new()),
+            Read::Unread,
+            "given one that did not read"
+        );
+        assert_eq!(
+            reserves(MEM_COMMIT | MEM_RESERVE, || panic!("not read")),
+            Some(true)
+        );
+        assert_eq!(
+            reserves(0x8_0000, || panic!("not read")),
+            Some(false),
+            "MEM_RESET"
+        );
+    }
+
+    /// A view of a section created `SEC_RESERVE` over the page file is reserved until a page is
+    /// committed into it, but for what the map itself committed; over a file the flag does nothing.
+    #[test]
+    fn a_view_of_a_reserved_section_is_committed_only_where_something_committed_it() {
+        // The decode: the flag kept for a page-file section only, and `CommitSize` read where the
+        // call takes one.
+        let memory = Memory(vec![(0x100, 0x88), (0x200, 0x2_0000), (0x208, 0x4000)]);
+        let created = |file| match effect(
+            &memory,
+            8,
+            "ntdll!NtCreateSection",
+            &[0x100, 0xf_001f, 0, 0, 4, SEC_RESERVE, file],
+        ) {
+            Read::Changed(Change::Opened(opened)) => opened[0].reserve,
+            other => panic!("{other:?}"),
+        };
+        assert!(created(0), "over the page file");
+        assert!(!created(0x44), "over a file");
+        let mapped = |commit| {
+            Read::Changed(Change::Mapped {
+                section: 0x88,
+                base: 0x2_0000,
+                size: 0x4000,
+                protect: 4,
+                commit,
+            })
+        };
+        assert_eq!(
+            effect(
+                &memory,
+                8,
+                "ntdll!NtMapViewOfSection",
+                &[0x88, u64::MAX, 0x200, 0, 0x1800, 0, 0x208, 1, 0, 4]
+            ),
+            mapped(0x1800)
+        );
+        assert_eq!(
+            effect(
+                &memory,
+                8,
+                "ntdll!NtMapViewOfSectionEx",
+                &[0x88, u64::MAX, 0x200, 0, 0x208, 0, 4, 0, 0]
+            ),
+            mapped(0),
+            "a call with no CommitSize commits none"
+        );
+
+        // The fold.
+        let section = |reserve| {
+            Change::Opened(vec![Opening {
+                handle: 0x88,
+                kind: "Section",
+                name: None,
+                image: false,
+                file: None,
+                reserve,
+            }])
+        };
+        let view = |commit| Change::Mapped {
+            section: 0x88,
+            base: 0x2_0000,
+            size: 0x4000,
+            protect: 4,
+            commit,
+        };
+        let state = folded(&[section(true), view(0x1800)]);
+        let head = span(&state, 0x2_0000);
+        assert_eq!(
+            (head.end, head.committed, head.protect),
+            (0x2_2000, true, Some(4)),
+            "what the map committed, to the page"
+        );
+        let rest = span(&state, 0x2_2000);
+        assert_eq!(
+            (rest.end, rest.committed, rest.protect),
+            (0x2_4000, false, None)
+        );
+        assert_eq!(
+            (rest.allocation_base, rest.allocation_protect),
+            (Some(0x2_0000), Some(4))
+        );
+        let page = Change::Allocated {
+            base: 0x2_1000,
+            size: 0x1000,
+            reserve: false,
+            commit: true,
+            protect: 4,
+        };
+        let state = folded(&[section(true), view(0), page.clone()]);
+        assert!(!span(&state, 0x2_0000).committed);
+        assert!(
+            span(&state, 0x2_1000).committed,
+            "the page committed into it"
+        );
+        assert!(!span(&state, 0x2_2000).committed);
+        let state = folded(&[
+            section(true),
+            view(0),
+            page,
+            Change::Unmapped {
+                base: 0x2_0000,
+                image: None,
+            },
+        ]);
+        assert!(
+            state.memory.spans.is_empty(),
+            "unmapped whole: {:?}",
+            state.memory.spans
+        );
+        let state = folded(&[section(false), view(0)]);
+        assert_eq!(state.memory.spans.len(), 1, "{:?}", state.memory.spans);
+        assert!(span(&state, 0x2_3000).committed, "any other section's view");
+    }
+
     #[test]
     fn freeing_releases_or_decommits_and_counts_what_it_never_saw() {
         let allocated = Change::Allocated {
@@ -2171,18 +2414,21 @@ mod tests {
                 }),
                 image: true,
                 file: Some(0xa0),
+                reserve: false,
             }]),
             Change::Mapped {
                 section: 0xa4,
                 base: 0x7ff0_0000,
                 size: 0x5000,
                 protect: 0x04,
+                commit: 0,
             },
             Change::Mapped {
                 section: 0x99,
                 base: 0x40_0000,
                 size: 0x1000,
                 protect: 0x02,
+                commit: 0,
             },
         ]);
         let image = span(&state, 0x7ff0_0000);
@@ -2336,10 +2582,12 @@ mod tests {
 
     #[test]
     fn a_handle_that_cannot_be_confirmed_is_unread_and_a_base_that_cannot_still_applies() {
+        // The base the commit below was given, which decides it commits into a reservation.
+        let given = Memory(vec![(0x100, 0x6_0000)]);
         let pending = |tracked_name: &str, words: &[u64]| {
             let tracked = tracked(tracked_name).expect("a tracked stub");
             let words: Vec<Option<u64>> = words.iter().copied().map(Some).collect();
-            match at_call(&Memory(Vec::new()), 8, &words, tracked) {
+            match at_call(&given, 8, &words, tracked) {
                 AtCall::Pending(pending) => pending,
                 AtCall::Done(read) => panic!("{tracked_name} settled at the call: {read:?}"),
             }
@@ -2495,6 +2743,7 @@ mod tests {
                     base: 0x2_0000,
                     size: 0x1000,
                     protect: 4,
+                    commit: 0,
                 },
             ),
             (
