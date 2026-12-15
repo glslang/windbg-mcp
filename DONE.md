@@ -12404,15 +12404,19 @@ stop at images. It lists the trace's executes of new or changed code, reads the 
 pages they ran on, and joins the two. Each block it returns is instructions of one version of
 some bytes that a recorded write produced before they ran: where they are, the image they are in
 if any, which version, when and on which thread they first ran, and the instructions that wrote
-them, with when. Code that ran outside every image with no recorded write to it is a second list.
+them, with when. Code that ran with no recorded write to it — outside every image, or inside one
+after its bytes changed — is a second list.
 
 **Images are searched because the entry's plan would have missed the two commonest cases.** A
 packer like UPX unpacks into a section of its own image, and a hook patches one; both are written
-code inside an image. What the image boundary decides is only the second list: unwritten code in
-an image is the image's own, and outside every image it came from somewhere the recording does not
-hold — before it began, another process, the kernel, a mapped file — which is what a process
-another one injected code into looks like. Leaving that list out would answer such a trace with
-nothing.
+code inside an image. What the image boundary decides is only the second list. Outside every
+image, code with no recorded write came from somewhere the recording does not hold — before it
+began, another process, the kernel, a mapped file — which is what a process another one injected
+code into looks like, and leaving that list out would answer such a trace with nothing. Inside an
+image such code is the image's own unless it ran *changed*: a version 2 or later that nothing in
+the recording wrote is the image altered from outside it, which is how a hook another process
+placed looks. That half was added in review: the first cut listed only code outside every image,
+so a hook placed from another process was in neither list.
 
 **Measured on the ARM64 bench, 2026-12-15**, on the analysis fixture:
 
@@ -12435,6 +12439,14 @@ nothing.
   before it first ran as version 1 — and none for the byte beside the stub that never ran. 35,257
   rows read and 31 writes. One unwritten block that is not the program's: a single `ret` just past
   `ntdll`'s image, which no module claims and `LdrpCallInitRoutine` called as a thread started.
+  No block in an image is unwritten: TTD's own presence in the process changed no image's code.
+- **A change made from another process is reported.** A function the recorded program had run,
+  patched by another process with `WriteProcessMemory` and run again, gave two `ec` rows at its
+  entry, the second carrying the patched instruction (`0x528cccc0`, `movz w0, #0x6666`), and the
+  recorded call returned the patched constant. Nothing in the recording wrote it, so it is a
+  version 2 with no writer, in the image. It has a fixture of its own,
+  `tests/fixtures/ttd/outside_patch_fixture.rs`, because the analysis fixture's tests count the
+  files and handles that creating the patching process adds.
 
 **How a version is counted, and why.** Per byte, from the earlier rows a row overlaps: none makes
 it version 1, otherwise one more than the highest. TTD's `ec` names a version of an *address*, and
@@ -12447,10 +12459,15 @@ each before it ran, so a writer whose bytes were all overwritten before the run 
 
 - **x86 and x64 are unmeasured**, for item 142's reason: this bench records ARM64 programs only.
   That an x86 `ec` row is one instruction of its own length is assumed; the overlap rule is
-  written for it and unit-tested, not measured.
-- **A write the recording does not hold produces no block.** Code read into a buffer by the
-  kernel, mapped from a file, or written by another process is not written code; outside every
-  image it is in the unwritten list, and inside an image it is not listed at all.
+  written for it and unit-tested, not measured. It counts a jump into the middle of an earlier
+  instruction as a rewrite, so in an image with no write there such a jump would be listed as
+  changed code.
+- **A write the recording does not hold produces no written block.** Code read into a buffer by
+  the kernel, mapped from a file, or written by another process is unwritten code: listed outside
+  every image, and inside one only where it ran changed. An image changed *before* its code first
+  ran — a hook another process placed before the hooked function was ever called — cannot be told
+  from the image's own bytes, and is not listed. Telling it apart would mean reading the image's
+  file and comparing, which this does not do.
 - **A program whose code is far larger than this fixture's** reads proportionally more `ec` rows
   (12 to 14 µs each), and one whose code pages are scattered more than a mebibyte apart pays a
   query per cluster. The answer says when the clock stopped it.

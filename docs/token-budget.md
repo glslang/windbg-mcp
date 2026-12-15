@@ -348,7 +348,7 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g00f1e8fd-dirty.1ddae408` — item 146's branch; they move with
+   `0.25.0+g00f1e8fd-dirty.7ae6834e` — item 146's branch; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -363,12 +363,12 @@ None of these is a bug. They are recorded because they were invisible, and
    | `inspect` | 22 | 40,421 | 21.5% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 12 | 12,932 | 6.9% |
+   | `ttd` | 12 | 12,969 | 6.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,151 |
-   | `all` | 112 | 188,283 |
+   | *(absent)* | 86 | 148,188 |
+   | `all` | 112 | 188,320 |
    | `session,inspect,exec,crash` | 50 | 88,107 |
    | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
@@ -586,15 +586,15 @@ None of these is a bug. They are recorded because they were invisible, and
    as re-recorded on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
    `0.25.0+g4437239e-dirty.1f9e9164` — item 144's branch after its first review round.
 
-   Code a recorded program wrote and then ran (item 146) adds `ttd_written_code`, **1,686 B**: 749
+   Code a recorded program wrote and then ran (item 146) adds `ttd_written_code`, **1,723 B**: 786
    of description — 131 of them the note pointing at `goto_position` and `virtual_memory`, served
    where both are — and 880 of input schema. The surface moves **111 tools and 186,597 B -> 112
-   tools and 188,283 B**, leaving 717 B (0.4%) under the model ceiling, so the next tool needs a
+   tools and 188,320 B**, leaving 680 B (0.4%) under the model ceiling, so the next tool needs a
    raise. The server's instructions do not name it: their TTD sentence would have taken them from
-   2,044 B to 2,063, past the 2,048 a client reads. On the wire the row is 4,840 B, 2,984 of it
-   output schema, moving the payload **579,443 -> 584,284 B** and leaving 1,716 B (0.3%). These
+   2,044 B to 2,063, past the 2,048 a client reads. On the wire the row is 4,877 B, 2,984 of it
+   output schema, moving the payload **579,443 -> 584,321 B** and leaving 1,679 B (0.3%). These
    are `tests/golden/tool_budget.json` as re-recorded on **2026-12-15** by the executable reporting
-   `initialize.serverInfo.version` as `0.25.0+g00f1e8fd-dirty.1ddae408`.
+   `initialize.serverInfo.version` as `0.25.0+g00f1e8fd-dirty.7ae6834e`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

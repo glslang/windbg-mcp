@@ -10,11 +10,16 @@
 //!
 //! **Images are searched like everything else**, because the classic packer unpacks into a
 //! section of its own image and a hook patches one: a row's place in an image only names the
-//! image. What differs is the code nothing in the recording wrote. Inside an image that is the
-//! image's own code and is left out; outside every image it is listed apart as unwritten, because
-//! it came from somewhere the recording does not hold — written before it began, by another
-//! process or the kernel, or mapped from a file — and leaving it out would answer a process
-//! another one injected code into with nothing. An image is any range a module event loaded at or
+//! image. What differs is the code nothing in the recording wrote. Outside every image it is
+//! listed apart as unwritten, because it came from somewhere the recording does not hold —
+//! written before it began, by another process or the kernel, or mapped from a file — and leaving
+//! it out would answer a process another one injected code into with nothing. Inside an image it
+//! is the image's own code and is left out, unless it ran changed: a second or later version that
+//! nothing in the recording wrote is the image's bytes changed from outside it, which is what a
+//! hook another process placed looks like. Measured: when another process patches a function the
+//! recorded one has already run, TTD reports the next run as a change, with the new bytes. A
+//! change made before the code first ran cannot be told from the image's own bytes, and is not
+//! listed. An image is any range a module event loaded at or
 //! before the row's run, unloaded or not since, for the reason `crate::ttd_fold` gives: TTD logs
 //! an unload before the unmap that makes it.
 //!
@@ -189,8 +194,9 @@ struct Row {
     produced: Vec<(usize, u64)>,
 }
 
-/// The rows, written code first and unwritten code outside every image second. Unwritten code
-/// inside an image is the image's own, and is in neither.
+/// The rows, written code first and unwritten code second: outside every image, or in one where it
+/// ran changed. Unwritten code that ran unchanged in an image is the image's own, and is in
+/// neither.
 fn classify(
     executed: &[TtdMemoryAccess],
     writes: &[TtdMemoryAccess],
@@ -216,7 +222,7 @@ fn classify(
         };
         if !row.produced.is_empty() {
             written.push(row);
-        } else if images.is_some() && image.is_none() {
+        } else if images.is_some() && (image.is_none() || row.version > 1) {
             unwritten.push(row);
         }
     }
@@ -359,7 +365,7 @@ impl Coverage {
 }
 
 /// `ttd_written_code`: code in `[start, end)` that the recording wrote before it ran, and code
-/// that ran outside every image with no recorded write.
+/// that ran with no recorded write outside every image or changed in one.
 pub(crate) fn written_code(
     e: &DebugEngine,
     budget: &dyn Fn() -> Option<u32>,
@@ -553,8 +559,9 @@ pub(crate) fn render(report: &structured::WrittenCode) -> String {
         block_lines(&mut out, block);
     }
     out.push_str(&format!(
-        "Code run outside every image with no recorded write to it (written before the recording \
-         began, by another process or the kernel, or mapped from a file): {} block{}{}.\n",
+        "Code run with no recorded write to it, outside every image or changed in one (written \
+         before the recording began, by another process or the kernel, or mapped from a file): {} \
+         block{}{}.\n",
         report.unwritten_total,
         if report.unwritten_total == 1 { "" } else { "s" },
         shown(report.unwritten.len(), report.unwritten_total),
@@ -741,6 +748,19 @@ mod tests {
         assert_eq!(
             unwritten.iter().map(|row| row.index).collect::<Vec<_>>(),
             [1, 2]
+        );
+        // In an image, code that ran changed with no recorded write to it is listed: something
+        // outside the recording changed the image's bytes after they had run.
+        let mut changed = executed.clone();
+        changed.push(ran(0x7100, 4, at(4, 0)));
+        let (written, unwritten) = classify(&changed, &[], Some(&images));
+        assert!(written.is_empty());
+        assert_eq!(
+            unwritten
+                .iter()
+                .map(|row| (row.index, row.version, row.image))
+                .collect::<Vec<_>>(),
+            [(1, 1, None), (2, 1, None), (3, 2, Some(0))]
         );
         // Without the modules nothing is known to be outside one.
         let (_, unknown) = classify(&executed, &[], None);

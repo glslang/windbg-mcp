@@ -15,8 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a hook patches one. Each block is instructions that ran for the first time, or again after their
   bytes changed, whose bytes recorded writes produced: its range, its image if any, which version
   of those bytes it is, where and when it first ran, and the instructions that wrote it and when.
-  Code that ran outside every image with no recorded write to it — written before the recording
-  began, by another process or the kernel, or mapped from a file — is listed apart. It reads TTD's
+  Code that ran with no recorded write to it — written before the recording began, by another
+  process or the kernel, or mapped from a file — is listed apart: outside every image, and inside
+  one where it ran changed, which is how a hook another process placed looks once the hooked code
+  has run before. A hook placed before the code first ran cannot be told from the image's own
+  bytes. It reads TTD's
   executes of new or changed code and only the writes to the pages they ran on: on the TTD tier's
   fixture, 31 writes, where an earlier recording of it held 107,074. Only ARM64 has been measured.
 - **`handles` and `virtual_memory` answer on a trace** (`FOLLOWUPS.md` item 144), as of the

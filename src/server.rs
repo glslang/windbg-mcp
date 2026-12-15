@@ -8267,9 +8267,10 @@ impl WindbgServer {
     /// self-modifying code, in an image or not. Each block is instructions that ran for the first
     /// time, or again after their bytes changed, whose bytes recorded writes produced: its range,
     /// which version of those bytes, where and when it first ran, and the instructions that wrote
-    /// it and when. Code that ran outside every image with no recorded write to it — written
-    /// before the recording began, by another process or the kernel, or mapped from a file — is
-    /// listed apart. Searches the whole address space unless given a range.
+    /// it and when. Code that ran with no recorded write to it — outside every image, or in one
+    /// after its bytes changed — is listed apart: written before the recording began, by another
+    /// process or the kernel, or mapped from a file. Searches the whole address space unless given
+    /// a range.
     #[rmcp::tool(
         annotations(
             title = "TTD: code the program wrote and then ran",
