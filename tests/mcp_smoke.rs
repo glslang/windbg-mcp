@@ -2918,9 +2918,9 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// moves 185,802 -> 185,831 B and the ceiling retains 3,169 B (1.7%).
 ///
 /// **A trace's handles and memory map stay under 189,000** (2026-12-14, `FOLLOWUPS.md` item 144).
-/// No new tool: `handles` gains 392 B and `virtual_memory` 368 B of description saying what they
-/// answer on a trace and what they cannot see there, moving the surface 185,831 -> 186,591 B. The
-/// ceiling retains 2,409 B (1.3%).
+/// No new tool: `handles` gains 392 B and `virtual_memory` 374 B of description saying what they
+/// answer on a trace and what they cannot see there, moving the surface 185,831 -> 186,597 B. The
+/// ceiling retains 2,403 B (1.3%).
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3194,9 +3194,9 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// 576,055 -> 576,084 B and the ceiling retains 9,916 B (1.7%).
 ///
 /// **A trace's handles and memory map stay under 586,000** (2026-12-14, item 144). `handles`
-/// moves 6,213 -> 7,915 B and `virtual_memory` 6,555 -> 8,206 B: the 760 B of description, and
+/// moves 6,213 -> 7,915 B and `virtual_memory` 6,555 -> 8,212 B: the 766 B of description, and
 /// 2,593 B of output schema for the calls each row names and the `recorded` block saying what the
-/// answer rests on. The payload moves 576,084 -> 579,437 B; the ceiling retains 6,563 B (1.1%).
+/// answer rests on. The payload moves 576,084 -> 579,443 B; the ceiling retains 6,557 B (1.1%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296

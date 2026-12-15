@@ -348,8 +348,8 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+geb44f4fc-dirty.6bfa8e2f` — the `ttd_memory` default fix before it was committed; they move
-   with any edit to a description. The `managed` and `securekernel`
+   `0.25.0+g8a66ad91-dirty.85b8a3ab` — item 144's branch after its first review round; they move with
+   any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
@@ -360,17 +360,17 @@ None of these is a bug. They are recorded because they were invisible, and
    | `securekernel` | 23 | 35,972 | 19.3% |
    | `exec` | 14 | 22,844 | 12.2% |
    | `session` | 11 | 18,290 | 9.8% |
-   | `inspect` | 22 | 40,415 | 21.7% |
+   | `inspect` | 22 | 40,421 | 21.7% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
    | `ttd` | 11 | 11,246 | 6.0% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 85 | 146,459 |
-   | `all` | 111 | 186,591 |
-   | `session,inspect,exec,crash` | 50 | 88,101 |
-   | `session,inspect,crash` | 36 | 65,104 |
+   | *(absent)* | 85 | 146,465 |
+   | `all` | 111 | 186,597 |
+   | `session,inspect,exec,crash` | 50 | 88,107 |
+   | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -578,13 +578,13 @@ None of these is a bug. They are recorded because they were invisible, and
    `initialize.serverInfo.version` as `0.25.0+geb44f4fc-dirty.6bfa8e2f`.
 
    A trace's handles and memory map (item 144) add no tool either: `handles` and `virtual_memory`
-   gain **392 B** and **368 B** of description saying what they answer on a trace and what they
-   cannot see there, so the surface moves **185,831 -> 186,591 B** with 2,409 B (1.3%) left under
+   gain **392 B** and **374 B** of description saying what they answer on a trace and what they
+   cannot see there, so the surface moves **185,831 -> 186,597 B** with 2,403 B (1.3%) left under
    the model ceiling. On the wire the rows' new fields — the calls each row names, and the
-   `recorded` block — add 2,593 B of output schema to those 760 B, moving the payload
-   **576,084 -> 579,437 B** and leaving 6,563 B (1.1%). These are `tests/golden/tool_budget.json`
+   `recorded` block — add 2,593 B of output schema to those 766 B, moving the payload
+   **576,084 -> 579,443 B** and leaving 6,557 B (1.1%). These are `tests/golden/tool_budget.json`
    as re-recorded on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+geb44f4fc-dirty.1469a947` — item 144's branch before it was committed.
+   `0.25.0+g8a66ad91-dirty.85b8a3ab` — item 144's branch after its first review round.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

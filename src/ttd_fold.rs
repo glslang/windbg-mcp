@@ -327,7 +327,12 @@ enum Change {
         size: u64,
         protect: u32,
     },
-    Unmapped(u64),
+    Unmapped {
+        base: u64,
+        /// The image the recording's module events place at `base` as the call was made, start
+        /// and end: the extent of a view no recorded call mapped.
+        image: Option<(u64, u64)>,
+    },
 }
 
 /// One call, read.
@@ -363,11 +368,39 @@ fn pages(base: u64, size: u64) -> Option<(u64, u64)> {
     Some((base & !(PAGE - 1), end))
 }
 
-/// Whether a call succeeded, by the `NTSTATUS` it returned. A failed call changed nothing, and
-/// what its out-parameters hold at its return is whatever was there before — a stale value that
-/// reads as a handle — so it is not read at all.
+/// Whether a call succeeded, by the `NTSTATUS` it returned. What a failed call's out-parameters
+/// hold at its return is whatever was there before — a stale value that reads as a handle — so
+/// they are not read at all, and it changed nothing but what [`by_status`] excepts.
 fn succeeded(status: Option<u64>) -> bool {
     status.is_some_and(|status| (status as u32 as i32) >= 0)
+}
+
+/// What a call's status alone settles, before its words are read: a call that recorded none is
+/// unread, since whether it did anything is not known, and one that failed changed nothing — but
+/// for `NtDuplicateObject`, which [`failed_duplicate`] reads.
+fn by_status(status: Option<u64>, does: Does) -> Option<Read> {
+    match status {
+        None => Some(Read::Unread),
+        Some(_) if succeeded(status) || does == Does::Duplicates => None,
+        Some(_) => Some(Read::Changed(Change::Nothing)),
+    }
+}
+
+/// What a failed `NtDuplicateObject` did: closed its source, when this process's and asked to.
+/// `DUPLICATE_CLOSE_SOURCE` closes the source *"regardless of any error status returned"*, as
+/// `DuplicateHandle`'s documentation puts it, so the close happened though no copy was made.
+fn failed_duplicate(words: &[Option<u64>], pointer: u64) -> Read {
+    let word = |index: usize| words.get(index).copied().flatten();
+    match (word(0), word(1), word(6)) {
+        (Some(process), Some(source), Some(options)) => Read::Changed(
+            if is_current_process(process, pointer) && options & DUPLICATE_CLOSE_SOURCE != 0 {
+                Change::Closed(source)
+            } else {
+                Change::Nothing
+            },
+        ),
+        _ => Read::Unread,
+    }
 }
 
 /// One call's effect: its words where the call starts, what it wrote back where it returns.
@@ -383,14 +416,17 @@ fn read_call(
     system_calls: Option<&SystemCalls>,
 ) -> Result<Read, DbgEngError> {
     use ttd_args::Machine as _;
-    if !succeeded(call.return_value) {
-        return Ok(Read::Changed(Change::Nothing));
+    if let Some(read) = by_status(call.return_value, tracked.does) {
+        return Ok(read);
     }
     e.ttd_seek(call.start)?;
     if !select_thread(e, call.thread_id)? || machine.register(pc) != Some(call.function_address) {
         return Ok(Read::Unread);
     }
     let words = ttd_args::slot_words(set, machine, tracked.words);
+    if !succeeded(call.return_value) {
+        return Ok(failed_duplicate(&words, pointer));
+    }
     let pending = match at_call(machine, pointer, &words, tracked) {
         AtCall::Done(read) => return Ok(read),
         AtCall::Pending(pending) => pending,
@@ -502,7 +538,10 @@ enum AtCall {
 }
 
 /// What a successful call does, from its `words` where it starts. A memory call made on another
-/// process changes nothing here; the current process is the pseudo-handle, a word of all ones.
+/// process changes nothing here; the current process is the pseudo-handle, a word of all ones,
+/// and a call whose process word did not read is unread rather than taken for another's. A real
+/// handle to this process — `OpenProcess` of its own id — is taken for another's: telling the two
+/// apart would take following which process each handle was opened on.
 fn at_call(
     machine: &dyn ttd_args::Machine,
     pointer: u64,
@@ -518,8 +557,15 @@ fn at_call(
         Some(address) => Some(ttd_args::object_name(machine, address, pointer)),
         None => None,
     };
+    // Whether the process a word names is this one: `None` when it did not read.
+    let ours = |index: usize| word(index).map(|w| is_current_process(w, pointer));
+    // A memory call is read only on this process.
+    let elsewhere = |index: usize| match ours(index) {
+        Some(true) => None,
+        Some(false) => Some(AtCall::Done(Read::Changed(Change::Nothing))),
+        None => Some(AtCall::Done(Read::Unread)),
+    };
     // The inputs, and the out-pointers to read once the call has returned.
-    let ours = |index: usize| word(index).is_some_and(|w| is_current_process(w, pointer));
     let mut pending: Vec<(Pending, u64)> = Vec::new();
     let change_at_call = match tracked.does {
         Does::Opens {
@@ -582,12 +628,14 @@ fn at_call(
             None
         }
         Does::Duplicates => {
-            let (Some(source), Some(target), Some(options)) = (word(1), word(3), word(6)) else {
+            let (Some(from_ours), Some(source), Some(to_ours), Some(target), Some(options)) =
+                (ours(0), word(1), ours(2), word(3), word(6))
+            else {
                 return AtCall::Done(Read::Unread);
             };
-            let from = ours(0).then_some(source);
+            let from = from_ours.then_some(source);
             let closes = from.is_some() && options & DUPLICATE_CLOSE_SOURCE != 0;
-            if ours(2) && target != 0 {
+            if to_ours && target != 0 {
                 pending.push((Pending::Duplicate { from, closes }, target));
                 None
             } else {
@@ -607,8 +655,8 @@ fn at_call(
             kind,
             protect,
         } => {
-            if !ours(0) {
-                return AtCall::Done(Read::Changed(Change::Nothing));
+            if let Some(done) = elsewhere(0) {
+                return done;
             }
             let (Some(base), Some(size), Some(kind), Some(protect)) =
                 (word(1), word(size), word(kind), word(protect))
@@ -626,8 +674,8 @@ fn at_call(
             None
         }
         Does::Protects => {
-            if !ours(0) {
-                return AtCall::Done(Read::Changed(Change::Nothing));
+            if let Some(done) = elsewhere(0) {
+                return done;
             }
             let (Some(base), Some(size), Some(protect)) = (word(1), word(2), word(3)) else {
                 return AtCall::Done(Read::Unread);
@@ -636,8 +684,8 @@ fn at_call(
             None
         }
         Does::Frees => {
-            if !ours(0) {
-                return AtCall::Done(Read::Changed(Change::Nothing));
+            if let Some(done) = elsewhere(0) {
+                return done;
             }
             let (Some(base), Some(size), Some(kind)) = (word(1), word(2), word(3)) else {
                 return AtCall::Done(Read::Unread);
@@ -655,8 +703,8 @@ fn at_call(
             None
         }
         Does::Maps { size, protect } => {
-            if !ours(1) {
-                return AtCall::Done(Read::Changed(Change::Nothing));
+            if let Some(done) = elsewhere(1) {
+                return done;
             }
             let (Some(section), Some(base), Some(size), Some(protect)) =
                 (word(0), word(2), word(size), word(protect))
@@ -674,11 +722,11 @@ fn at_call(
             None
         }
         Does::Unmaps => {
-            if !ours(0) {
-                return AtCall::Done(Read::Changed(Change::Nothing));
+            if let Some(done) = elsewhere(0) {
+                return done;
             }
             match word(1) {
-                Some(base) => Some(Change::Unmapped(base)),
+                Some(base) => Some(Change::Unmapped { base, image: None }),
                 None => return AtCall::Done(Read::Unread),
             }
         }
@@ -882,7 +930,9 @@ struct Map {
 
 impl Map {
     fn split(&mut self, at: u64) {
-        if let Some(index) = self.spans.iter().position(|s| s.start < at && at < s.end) {
+        // In address order, so the one span that can hold `at` is found by halving.
+        let index = self.spans.partition_point(|s| s.end <= at);
+        if self.spans.get(index).is_some_and(|s| s.start < at) {
             let mut tail = self.spans[index].clone();
             tail.start = at;
             self.spans[index].end = at;
@@ -966,8 +1016,14 @@ impl Folded {
             Some(ObjectName {
                 root,
                 name: Named::Name(name),
-            }) => match self.open.get(root).and_then(|dir| dir.name.as_ref()) {
-                Some(Named::Name(directory)) => (Some(Named::Name(joined(directory, name))), None),
+            }) => match self.open.get(root) {
+                // Joined, it is relative to whatever its directory was: nothing, or a handle
+                // this fold never saw opened.
+                Some(Handle {
+                    name: Some(Named::Name(directory)),
+                    relative_to,
+                    ..
+                }) => (Some(Named::Name(joined(directory, name))), *relative_to),
                 _ => (Some(Named::Name(name.clone())), Some(*root)),
             },
             Some(ObjectName { name, .. }) => (Some(name.clone()), None),
@@ -1170,20 +1226,32 @@ impl Folded {
                     protected: None,
                 });
             }
-            Change::Unmapped(base) => {
-                let Some(view) = self
+            Change::Unmapped { base, image } => {
+                let view = self
                     .memory
                     .spans
                     .iter()
                     .find(|s| s.start <= *base && *base < s.end)
-                    .map(|s| s.allocation_base.unwrap_or(s.start))
-                else {
-                    self.unmatched_memory += 1;
-                    return;
-                };
-                self.memory.spans.retain(|s| {
-                    s.allocation_base != Some(view) && !(s.start <= *base && *base < s.end)
-                });
+                    .and_then(|s| s.allocation_base);
+                match (view, image) {
+                    (Some(view), _) => self
+                        .memory
+                        .spans
+                        .retain(|s| s.allocation_base != Some(view)),
+                    // No recorded call mapped it, so its extent is the image's the module events
+                    // gave, or failing that the one span known to be at the address: protections
+                    // changed inside an image mapped before the recording are spans of their own.
+                    (None, Some((start, end))) => {
+                        self.unmatched_memory += 1;
+                        self.memory.clear(*start, *end);
+                    }
+                    (None, None) => {
+                        self.unmatched_memory += 1;
+                        self.memory
+                            .spans
+                            .retain(|s| !(s.start <= *base && *base < s.end));
+                    }
+                }
             }
         }
     }
@@ -1211,6 +1279,41 @@ fn modules_at(events: &[(TtdPosition, ModuleEvent)], position: TtdPosition) -> V
         }
     }
     loaded.into_values().collect()
+}
+
+/// The image loaded at `address` as `call` was made, start and end: loaded by its return, and not
+/// unloaded before it started — an image's unload event falls inside the unmap that makes it.
+fn image_at(
+    events: &[(TtdPosition, ModuleEvent)],
+    address: u64,
+    call: &TtdCall,
+) -> Option<(u64, u64)> {
+    let mut image = None;
+    for (at, event) in events.iter().take_while(|(at, _)| *at <= call.end) {
+        match event {
+            ModuleEvent::Loaded(module) if module.base <= address && address < module.end => {
+                image = Some((module.base, module.end));
+            }
+            ModuleEvent::Unloaded(base)
+                if *at < call.start && image.is_some_and(|(start, _)| start == *base) =>
+            {
+                image = None;
+            }
+            _ => {}
+        }
+    }
+    image
+}
+
+/// A call as read, with an unmap given the image at its address.
+fn with_image(read: Read, events: &[(TtdPosition, ModuleEvent)], call: &TtdCall) -> Read {
+    match read {
+        Read::Changed(Change::Unmapped { base, .. }) => Read::Changed(Change::Unmapped {
+            base,
+            image: image_at(events, base, call),
+        }),
+        read => read,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1260,10 +1363,19 @@ struct Timeline {
     /// the timeline kept.
     whole: bool,
     halted: Option<WalkHalt>,
+    /// The files of the trace it was listed from, as the engine names them.
+    trace: Option<Vec<String>>,
 }
 
-/// The trace's timeline, once listed whole. A worker holds one target for its life, so this is
-/// that trace's; reads are added as later positions need them.
+/// Whether a timeline listed from `kept`'s files answers for `now`'s: the same files, read both
+/// times. A trace the engine would not name is listed afresh.
+fn same_trace(kept: &Option<Vec<String>>, now: &Option<Vec<String>>) -> bool {
+    kept.is_some() && kept == now
+}
+
+/// The trace's timeline, once listed whole; reads are added as later positions need them. It is
+/// kept for the trace it was listed from and listed again for any other: a worker holds one
+/// session, but a raw `.opendump` of another recording and a `g` moves its engine onto that.
 static TIMELINE: Mutex<Option<Timeline>> = Mutex::new(None);
 
 fn listed(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>) -> Result<Timeline, Failed> {
@@ -1274,6 +1386,7 @@ fn listed(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>) -> Result<Timeline,
         system_calls: None,
         whole: false,
         halted: Some(WalkHalt::Deadline),
+        trace: None,
     };
     let Some(budget_ms) = budget() else {
         return Ok(timeline);
@@ -1374,11 +1487,19 @@ fn at_position<T>(
     let mut kept = TIMELINE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let trace = e.dump_files().ok();
+    if kept
+        .as_ref()
+        .is_some_and(|kept| !same_trace(&kept.trace, &trace))
+    {
+        *kept = None;
+    }
     // A listing cut short is used for this answer and not kept, so the next one lists again.
     let mut fresh = None;
     if kept.is_none() {
-        let timeline = listed(e, budget)?;
-        if timeline.whole {
+        let mut timeline = listed(e, budget)?;
+        timeline.trace = trace;
+        if timeline.whole && timeline.trace.is_some() {
             *kept = Some(timeline);
         } else {
             fresh = Some(timeline);
@@ -1399,6 +1520,7 @@ fn at_position<T>(
         let calls = &timeline.calls;
         let reads = &mut timeline.reads;
         let system_calls = timeline.system_calls.as_ref();
+        let modules = &timeline.modules;
         let excursion = e.ttd_excursion(|e| {
             // Reading selects each call's thread; the excursion's rewind confirms the thread it
             // started on as well as the position, so that thread is put back first.
@@ -1416,7 +1538,7 @@ fn at_position<T>(
                     continue;
                 };
                 match read_call(e, &machine, set, pointer, pc, call, tracked, system_calls) {
-                    Ok(read) => reads.push(read),
+                    Ok(read) => reads.push(with_image(read, modules, call)),
                     Err(error) => {
                         stopped.1 = Some(format!("a read failed: {error}"));
                         break;
@@ -1438,15 +1560,8 @@ fn at_position<T>(
         }
     }
     let read = timeline.reads.len().min(needed);
-    let applied = applied(&timeline.calls[..read], position);
-    let mut folded = Folded::default();
-    let mut unread = 0;
-    for index in &applied {
-        match &timeline.reads[*index] {
-            Read::Changed(change) => folded.apply(*index, change),
-            Read::Unread => unread += 1,
-        }
-    }
+    let (folded, applied, unread) =
+        fold(&timeline.reads, &applied(&timeline.calls[..read], position));
     let later = timeline
         .calls
         .iter()
@@ -1454,7 +1569,7 @@ fn at_position<T>(
         .count();
     let recorded = structured::RecordedState {
         position: position.to_string(),
-        applied: applied.len() as u64,
+        applied,
         unread,
         // Each answer counts its own: set by the tool from `folded`.
         unmatched: 0,
@@ -1471,6 +1586,23 @@ fn at_position<T>(
         modules,
         recorded,
     }))
+}
+
+/// The state `reads` build applied in `order`, with how many were applied and how many could not
+/// be read: an unread call is in the second count and not the first.
+fn fold(reads: &[Read], order: &[usize]) -> (Folded, u64, u64) {
+    let mut folded = Folded::default();
+    let (mut applied, mut unread) = (0, 0);
+    for index in order {
+        match &reads[*index] {
+            Read::Changed(change) => {
+                folded.apply(*index, change);
+                applied += 1;
+            }
+            Read::Unread => unread += 1,
+        }
+    }
+    (folded, applied, unread)
 }
 
 /// Placeholder until the worker, which selected the process, says how it was put back.
@@ -1641,70 +1773,84 @@ pub(crate) fn virtual_memory(
     limit: usize,
 ) -> Result<structured::VirtualMemoryMap, Failed> {
     at_position(e, budget, halt, |view| {
-        let View {
-            calls,
-            folded,
-            modules,
-            mut recorded,
-        } = view;
-        recorded.unmatched = folded.unmatched_memory;
-        let spans = regions(folded.memory, &modules);
-        let map = |query_address, range_start, range_end, regions, complete, continuation| {
-            structured::VirtualMemoryMap {
-                process,
-                query_address,
-                range_start,
-                range_end,
-                regions,
-                complete,
-                continuation,
-                note: None,
-                restoration: not_needed(),
-                recorded: Some(recorded),
-            }
-        };
-        if let Some(address) = address {
-            let found = spans
-                .into_iter()
-                .find(|span| span.start <= address && address < span.end);
-            let (range_start, range_end) = match &found {
-                Some(span) => (addr(span.start), Some(addr(span.end))),
-                None => (addr(address), None),
-            };
-            let rows = found
-                .map(|span| region_row(calls, span))
-                .into_iter()
-                .collect();
-            return map(
-                Some(addr(address)),
-                range_start,
-                range_end,
-                rows,
-                true,
-                None,
-            );
-        }
-        let mut inside = spans
-            .into_iter()
-            .filter(|span| span.end > start && end.is_none_or(|end| span.start < end))
-            .peekable();
-        let mut rows = Vec::new();
-        while rows.len() < limit {
-            let Some(span) = inside.next() else {
-                break;
-            };
-            rows.push(region_row(calls, span));
-        }
-        let continuation = inside.peek().map(|span| addr(span.start));
-        map(
-            None,
-            addr(start),
-            end.map(addr),
-            rows,
-            continuation.is_none(),
-            continuation,
-        )
+        memory_map(view, process, address, start, end, limit)
     })
+}
+
+/// The map a [`View`] answers: one region holding `address`, or up to `limit` from `start`.
+fn memory_map(
+    view: View,
+    process: structured::ProcessIdentity,
+    address: Option<u64>,
+    start: u64,
+    end: Option<u64>,
+    limit: usize,
+) -> structured::VirtualMemoryMap {
+    let View {
+        calls,
+        folded,
+        modules,
+        mut recorded,
+    } = view;
+    recorded.unmatched = folded.unmatched_memory;
+    let spans = regions(folded.memory, &modules);
+    // Whole only if the range was and the map it was read from was.
+    let rebuilt = recorded.complete;
+    let map = |query_address, range_start, range_end, regions, complete: bool, continuation| {
+        structured::VirtualMemoryMap {
+            process,
+            query_address,
+            range_start,
+            range_end,
+            regions,
+            complete: complete && rebuilt,
+            continuation,
+            note: None,
+            restoration: not_needed(),
+            recorded: Some(recorded),
+        }
+    };
+    if let Some(address) = address {
+        let found = spans
+            .into_iter()
+            .find(|span| span.start <= address && address < span.end);
+        let (range_start, range_end) = match &found {
+            Some(span) => (addr(span.start), Some(addr(span.end))),
+            None => (addr(address), None),
+        };
+        let rows = found
+            .map(|span| region_row(calls, span))
+            .into_iter()
+            .collect();
+        return map(
+            Some(addr(address)),
+            range_start,
+            range_end,
+            rows,
+            true,
+            None,
+        );
+    }
+    let mut inside = spans
+        .into_iter()
+        .filter(|span| span.end > start && end.is_none_or(|end| span.start < end))
+        .peekable();
+    let mut rows = Vec::new();
+    while rows.len() < limit {
+        let Some(span) = inside.next() else {
+            break;
+        };
+        rows.push(region_row(calls, span));
+    }
+    let continuation = inside.peek().map(|span| addr(span.start));
+    map(
+        None,
+        addr(start),
+        end.map(addr),
+        rows,
+        continuation.is_none(),
+        continuation,
+    )
 }
 
 #[cfg(test)]
@@ -1840,6 +1986,12 @@ mod tests {
         assert_eq!(state.open[&0xd4].relative_to, None);
         assert_eq!(name(&state.open[&0xd8]), "ttd-fixture-output.txt");
         assert_eq!(state.open[&0xd8].relative_to, Some(0x70));
+
+        // Joined to a directory that is itself relative to a handle never seen, a name is relative
+        // to that handle too: `Logs\today.txt` under `0x70`, not a path from the root.
+        let nested = folded(&[file(0xd8, 0x70, "Logs"), file(0xdc, 0xd8, "today.txt")]);
+        assert_eq!(name(&nested.open[&0xdc]), "Logs\\today.txt");
+        assert_eq!(nested.open[&0xdc].relative_to, Some(0x70));
     }
 
     #[test]
@@ -2047,8 +2199,20 @@ mod tests {
 
         let unmapped = {
             let mut state = state;
-            state.apply(4, &Change::Unmapped(0x7ff0_0000));
-            state.apply(5, &Change::Unmapped(0x1234_0000));
+            state.apply(
+                4,
+                &Change::Unmapped {
+                    base: 0x7ff0_0000,
+                    image: None,
+                },
+            );
+            state.apply(
+                5,
+                &Change::Unmapped {
+                    base: 0x1234_0000,
+                    image: None,
+                },
+            );
             state
         };
         assert!(unmapped.memory.spans.iter().all(|s| s.start != 0x7ff0_0000));
@@ -2244,6 +2408,47 @@ mod tests {
         );
         assert!(!succeeded(Some(0x8000_0005)), "a warning is not a success");
         assert!(!succeeded(None), "no return was recorded");
+
+        assert_eq!(
+            by_status(None, Does::Closes),
+            Some(Read::Unread),
+            "no status recorded: whether it did anything is not known"
+        );
+        assert_eq!(
+            by_status(Some(0xc000_0008), Does::Closes),
+            Some(Read::Changed(Change::Nothing))
+        );
+        assert_eq!(by_status(Some(0), Does::Closes), None, "read what it did");
+        assert_eq!(
+            by_status(Some(0xc000_0008), Does::Duplicates),
+            None,
+            "failed, and may still have closed its source"
+        );
+    }
+
+    #[test]
+    fn a_failed_duplicate_still_closes_a_source_it_was_asked_to() {
+        const ME: u64 = u64::MAX;
+        let words = |process: u64, options: u64| -> Vec<Option<u64>> {
+            [process, 0x44, ME, 0x100, 0, 0, options].map(Some).to_vec()
+        };
+        assert_eq!(
+            failed_duplicate(&words(ME, DUPLICATE_CLOSE_SOURCE), 8),
+            Read::Changed(Change::Closed(0x44))
+        );
+        assert_eq!(
+            failed_duplicate(&words(ME, 0), 8),
+            Read::Changed(Change::Nothing),
+            "not asked to close it"
+        );
+        assert_eq!(
+            failed_duplicate(&words(0x1c4, DUPLICATE_CLOSE_SOURCE), 8),
+            Read::Changed(Change::Nothing),
+            "another process's handle"
+        );
+        let mut options_unread = words(ME, DUPLICATE_CLOSE_SOURCE);
+        options_unread[6] = None;
+        assert_eq!(failed_duplicate(&options_unread, 8), Read::Unread);
     }
 
     #[test]
@@ -2297,7 +2502,10 @@ mod tests {
             (
                 "ntdll!NtUnmapViewOfSection",
                 |process| vec![process, 0x2_0000],
-                Change::Unmapped(0x2_0000),
+                Change::Unmapped {
+                    base: 0x2_0000,
+                    image: None,
+                },
             ),
         ];
         for (function, words, change) in calls {
@@ -2310,6 +2518,18 @@ mod tests {
                 effect(&memory, 8, function, &words(OTHER)),
                 Read::Changed(Change::Nothing),
                 "{function} on another"
+            );
+            // A process word that did not read is not another process.
+            let unread: Vec<Option<u64>> = words(ME)
+                .into_iter()
+                .map(|w| (w != ME).then_some(w))
+                .collect();
+            assert!(
+                matches!(
+                    at_call(&memory, 8, &unread, tracked(function).expect("tracked")),
+                    AtCall::Done(Read::Unread)
+                ),
+                "{function} on a process that did not read"
             );
         }
         // A 32-bit process's pseudo-handle is all ones in 32 bits.
@@ -2351,6 +2571,27 @@ mod tests {
                 closes: true
             })
         );
+        let target_unread = [
+            Some(ME),
+            Some(0x44),
+            None,
+            Some(0x100),
+            Some(0),
+            Some(0),
+            Some(0),
+        ];
+        assert!(
+            matches!(
+                at_call(
+                    &memory,
+                    8,
+                    &target_unread,
+                    tracked("ntdll!NtDuplicateObject").expect("tracked")
+                ),
+                AtCall::Done(Read::Unread)
+            ),
+            "a target process that did not read"
+        );
     }
 
     #[test]
@@ -2386,5 +2627,141 @@ mod tests {
         assert!(modules_at(&events, at(1)).is_empty());
         assert_eq!(modules_at(&events, at(5)), [module]);
         assert!(modules_at(&events, at(9)).is_empty());
+    }
+
+    #[test]
+    fn unmapping_an_image_mapped_before_the_recording_clears_all_of_it() {
+        let at = |sequence| TtdPosition { sequence, steps: 0 };
+        let call = |start, end| TtdCall {
+            function: "ntdll!NtUnmapViewOfSection".into(),
+            function_address: 0,
+            return_address: 0,
+            return_value: Some(0),
+            parameters: Vec::new(),
+            thread_id: 1,
+            unique_thread_id: 1,
+            start: at(start),
+            end: at(end),
+        };
+        let dll = Module {
+            base: 0x7ff0_0000,
+            end: 0x7ff0_9000,
+            image: "old.dll".into(),
+        };
+        let events = vec![
+            (at(1), ModuleEvent::Loaded(dll.clone())),
+            (at(9), ModuleEvent::Unloaded(dll.base)),
+        ];
+        let whole = Some((dll.base, dll.end));
+        assert_eq!(
+            image_at(&events, dll.base, &call(8, 10)),
+            whole,
+            "unloaded inside the unmap"
+        );
+        assert_eq!(
+            image_at(&events, 0x7ff0_2000, &call(8, 10)),
+            whole,
+            "any address in it"
+        );
+        assert_eq!(
+            image_at(&events, dll.base, &call(12, 13)),
+            None,
+            "already unloaded"
+        );
+        assert_eq!(image_at(&events, 0x7ff1_0000, &call(8, 10)), None);
+
+        // Two protection changes inside it, which no recorded call mapped, then the unmap.
+        let protected = [
+            Change::Protected {
+                base: 0x7ff0_1000,
+                size: 0x1000,
+                protect: 0x04,
+            },
+            Change::Protected {
+                base: 0x7ff0_5000,
+                size: 0x1000,
+                protect: 0x40,
+            },
+        ];
+        let unmapped = |image| {
+            let mut changes = protected.to_vec();
+            changes.push(Change::Unmapped {
+                base: dll.base,
+                image,
+            });
+            folded(&changes)
+        };
+        let state = unmapped(image_at(&events, dll.base, &call(8, 10)));
+        assert!(state.memory.spans.is_empty(), "{:?}", state.memory.spans);
+        assert_eq!(
+            state.unmatched_memory, 1,
+            "an unmap of a view never seen mapped"
+        );
+        let unknown = unmapped(None);
+        assert_eq!(
+            unknown.memory.spans.len(),
+            2,
+            "with no extent, only a span at the address goes"
+        );
+    }
+
+    #[test]
+    fn an_unread_call_is_counted_as_unread_and_not_as_applied() {
+        let reads = [
+            Read::Changed(file(0xcc, 0, "\\Device\\Null")),
+            Read::Unread,
+            Read::Changed(Change::Nothing),
+        ];
+        let (state, applied, unread) = fold(&reads, &[0, 1, 2]);
+        assert_eq!((applied, unread), (2, 1));
+        assert!(state.open.contains_key(&0xcc));
+    }
+
+    #[test]
+    fn a_timeline_answers_only_for_the_trace_it_was_listed_from() {
+        let one = Some(vec!["C:\\traces\\one01.run".to_string()]);
+        let other = Some(vec!["C:\\traces\\other01.run".to_string()]);
+        assert!(same_trace(&one, &one.clone()));
+        assert!(
+            !same_trace(&one, &other),
+            "another recording, opened in the same worker"
+        );
+        assert!(!same_trace(&one, &None), "the engine would not name it");
+        assert!(!same_trace(&None, &None));
+    }
+
+    #[test]
+    fn a_map_is_complete_only_if_the_calls_it_was_rebuilt_from_were_read() {
+        let view = |complete| View {
+            calls: &[],
+            folded: Folded::default(),
+            modules: Vec::new(),
+            recorded: structured::RecordedState {
+                position: "5:0".into(),
+                applied: 0,
+                unread: 1,
+                unmatched: 0,
+                later: 0,
+                complete,
+                halted: None,
+                failed: None,
+                replay: None,
+            },
+        };
+        let process = structured::ProcessIdentity {
+            engine_id: 0,
+            system_id: 4,
+            selected: true,
+            peb: None,
+            inspection_error: None,
+        };
+        for address in [None, Some(0x1000)] {
+            let map = |complete| memory_map(view(complete), process.clone(), address, 0, None, 10);
+            assert!(map(true).complete, "{address:?}");
+            assert!(
+                !map(false).complete,
+                "a range walked whole over a map not read whole: {address:?}"
+            );
+        }
     }
 }
