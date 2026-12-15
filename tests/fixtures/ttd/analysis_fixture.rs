@@ -19,6 +19,8 @@
 //!   nobody sets, asked for on a second thread, whose name is in that thread's registers only.
 //!   (The runtime makes no other call that would be decoded on that thread: it asks for its
 //!   own variables on the main thread.)
+//! * **which handles it left open** (`FOLLOWUPS.md` item 144): `ttd-fixture-left-open.txt`,
+//!   created and never closed, beside the output file closed both times it was opened.
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -217,6 +219,25 @@ fn read_output_file() -> bool {
     buffer.get(..read as usize) == Some(&b"oad"[..])
 }
 
+/// Creates a file and never closes it, so at the end of the recording it is the one handle the
+/// program opened to a file and left open.
+#[inline(never)]
+fn leave_a_file_open() -> Handle {
+    let name: Vec<u16> = "ttd-fixture-left-open.txt\0".encode_utf16().collect();
+    // SAFETY: `name` is NUL-terminated and outlives the call; the handle is deliberately kept.
+    unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            std::ptr::null_mut(),
+            CREATE_ALWAYS,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    }
+}
+
 /// Opens a key every Windows has and one no Windows has, and closes the one that opened.
 #[inline(never)]
 fn open_registry_keys() -> (u32, u32) {
@@ -309,6 +330,7 @@ fn main() {
 
     create_output_file();
     std::hint::black_box(read_output_file());
+    std::hint::black_box(leave_a_file_open());
     std::hint::black_box(open_registry_keys());
     std::hint::black_box(read_variable_on_a_thread());
 

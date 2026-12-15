@@ -84,6 +84,16 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   data or bytes that came from before the recording or from the kernel. An `unresolved` step's note says where and
   why the walk lost the value. The usual start is a call found with `ttd_calls` — a `WriteFile`,
   a `send` — tracing its buffer argument from the call's `start`.
+- **Handles and the memory map at a position:** `goto_position` there, then `handles {}` or
+  `virtual_memory {}`. A recording holds neither table, so on a trace both are rebuilt from its
+  calls to `ntdll`'s handle and memory stubs: each handle names the call that opened it (asked about
+  by value after its close, the call that closed it too), and each region the call that allocated
+  it and the one that last changed its protection. For unpacked code, list the regions at the end
+  of the trace and look for a `private` or `mapped` row whose protection includes `execute` — its
+  `created` and `protected` calls date it, and `ttd_memory` with `mode: "w"` over its range finds
+  what wrote it. `recorded` says what the answer rests on: a handle or region from before the
+  recording, from a direct system call, from a stub it does not follow or from another process is
+  not seen, and `unmatched` counts closes and frees of things it never saw made.
 - **Anything else:** raw `dx { "expression": "..." }`, e.g.
   `-g @$curprocess.TTD.Threads` or
   `-g @$curprocess.TTD.Events.Where(e => e.Type == "ModuleLoaded")`. `Events` and `Threads` hang

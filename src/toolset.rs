@@ -23,7 +23,7 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         22   39,655  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         22   40,415  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         11   18,290  opening or capturing a target, ending it, and watching this server

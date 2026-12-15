@@ -2916,6 +2916,11 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// **`ttd_memory`'s masks stay under 189,000** (2026-12-15). `mode`'s description gains 29 B
 /// listing the six masks TTD takes, where it said any combination of four letters: the surface
 /// moves 185,802 -> 185,831 B and the ceiling retains 3,169 B (1.7%).
+///
+/// **A trace's handles and memory map stay under 189,000** (2026-12-14, `FOLLOWUPS.md` item 144).
+/// No new tool: `handles` gains 392 B and `virtual_memory` 368 B of description saying what they
+/// answer on a trace and what they cannot see there, moving the surface 185,831 -> 186,591 B. The
+/// ceiling retains 2,409 B (1.3%).
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3187,6 +3192,11 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 ///
 /// **The same 29 B on the wire** (2026-12-15): `ttd_memory`'s masks move the payload
 /// 576,055 -> 576,084 B and the ceiling retains 9,916 B (1.7%).
+///
+/// **A trace's handles and memory map stay under 586,000** (2026-12-14, item 144). `handles`
+/// moves 6,213 -> 7,915 B and `virtual_memory` 6,555 -> 8,206 B: the 760 B of description, and
+/// 2,593 B of output schema for the calls each row names and the `recorded` block saying what the
+/// answer rests on. The payload moves 576,084 -> 579,437 B; the ceiling retains 6,563 B (1.1%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24398,8 +24408,8 @@ fn ttd_console_reads_back_what_the_recorded_program_printed() {
         "{both}"
     );
     assert_eq!(
-        both["total"], 8,
-        "the file's two opens and all six writes: {both}"
+        both["total"], 9,
+        "the output file's two opens, the file left open, and all six writes: {both}"
     );
     let named = |function: &str| {
         both["calls"]
@@ -24413,7 +24423,7 @@ fn ttd_console_reads_back_what_the_recorded_program_printed() {
             })
             .count()
     };
-    assert_eq!(named("kernelbase!CreateFileW"), 2, "{both}");
+    assert_eq!(named("kernelbase!CreateFileW"), 3, "{both}");
     assert_eq!(named("kernelbase!WriteFile"), 6, "{both}");
     let starts: Vec<(u64, u64)> = both["calls"]
         .as_array()
@@ -24803,6 +24813,265 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
             "nothing decoded: {call}"
         );
     }
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `handles` or `virtual_memory` on a trace, at the replay's current position, printed so a
+/// failing run says what the rebuild held. Every call it was built from was read: the fixture is
+/// small enough that nothing should have been cut short.
+fn recorded_state(server: &mut Server, session: &str, tool: &str, arguments: Value) -> Value {
+    let mut arguments = arguments;
+    arguments["session_id"] = json!(session);
+    let data = server.tool_data(tool, arguments, TARGET_STEP);
+    println!("{tool}: {data}");
+    if tool == "handles" {
+        assert_eq!(data["source"], "recorded_system_calls", "{data}");
+    }
+    assert_eq!(data["recorded"]["complete"], true, "{data}");
+    data
+}
+
+fn goto(server: &mut Server, session: &str, position: &Value) {
+    let position = position.as_str().expect("a position");
+    server.tool_text(
+        "goto_position",
+        json!({ "session_id": session, "position": position }),
+        TARGET_STEP,
+    );
+}
+
+/// The handle row with `name` at the end of its object name, or every row it was looked for in.
+fn handle_named<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
+    list["handles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| {
+            row["object_name"]["value"]
+                .as_str()
+                .is_some_and(|value| value.ends_with(name))
+        })
+}
+
+/// `FOLLOWUPS.md` item 144: a trace's handle table and memory map, which DbgEng cannot read from
+/// a recording, rebuilt from the system calls the recording holds and folded to a position.
+///
+/// Both answers are the fixture's own, known before the recording is opened. **Handles:** the
+/// output file is opened, written and closed, then opened and closed again by the same handle
+/// value, and a second file is created and never closed. Moved to each point in turn, the table
+/// shows the file open while it is, names a handle value that has been closed by what it was and
+/// the call that closed it, and at the end holds the file left open and not the one closed.
+/// **Memory:** the stub page is allocated read-write by one call and made executable by
+/// another, and at the end it is the one executable region outside every image, which is how
+/// unpacked code is found.
+#[test]
+fn ttd_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "state") else {
+        return;
+    };
+
+    let creates = decoded_calls(&mut server, &session, "kernelbase!CreateFileW");
+    let ours = calls_where(&creates, "lpFileName", "\"ttd-fixture-output.txt\"");
+    assert_eq!(ours.len(), 2, "{creates}");
+    let (written, read) = (ours[0], ours[1]);
+    let file = written["returned"].as_str().and_then(hex);
+    assert!(file.is_some(), "{written}");
+    let leaked = calls_where(&creates, "lpFileName", "\"ttd-fixture-left-open.txt\"");
+    assert_eq!(leaked.len(), 1, "{creates}");
+    let leaked = leaked[0]["returned"].as_str().and_then(hex);
+    let handle_of = |row: &Value| row["handle"].as_str().and_then(hex);
+
+    // Whether this recording shows what `NtCreateFile` wrote back at the return, which depends on
+    // the recording: run beside other recordings, as this tier's tests are, it often does not, and
+    // then every handle below is the program's own next read of it. A green run that printed
+    // "shown" did not exercise that path.
+    let native = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": session, "function": "ntdll!NtCreateFile" }),
+        TARGET_STEP,
+    );
+    let hidden = native["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|call| {
+            let handle = argument(call, "FileHandle");
+            !handle["read_at"].is_null() || handle["unchanged"] == true
+        })
+        .count();
+    println!(
+        "NtCreateFile's handle was {} at the return in {hidden} of {} calls",
+        if hidden > 0 { "NOT shown" } else { "shown" },
+        native["calls"].as_array().map_or(0, Vec::len)
+    );
+
+    // Just after the first open returned: the file is open, opened by the native call beneath.
+    goto(&mut server, &session, &written["end"]);
+    let open = recorded_state(
+        &mut server,
+        &session,
+        "handles",
+        json!({ "handle": format!("{:#x}", file.unwrap_or_default()) }),
+    );
+    let row = &open["handles"][0];
+    assert!(
+        row["object_name"]["value"]
+            .as_str()
+            .is_some_and(|name| name.ends_with("ttd-fixture-output.txt")),
+        "{open}"
+    );
+    assert_eq!(row["type_name"]["value"], "File", "{open}");
+    assert_eq!(row["opened"]["function"], "ntdll!NtCreateFile", "{open}");
+    assert!(row["closed"].is_null(), "{open}");
+
+    // Where the second open starts, the first has been closed and the value not yet reused: a
+    // question about the value names what it was and the call that closed it.
+    goto(&mut server, &session, &read["start"]);
+    let closed = recorded_state(
+        &mut server,
+        &session,
+        "handles",
+        json!({ "handle": format!("{:#x}", file.unwrap_or_default()) }),
+    );
+    let row = &closed["handles"][0];
+    assert_eq!(row["closed"]["function"], "ntdll!NtClose", "{closed}");
+    assert!(
+        row["object_name"]["value"]
+            .as_str()
+            .is_some_and(|name| name.ends_with("ttd-fixture-output.txt")),
+        "{closed}"
+    );
+
+    // At the end: the file left open is in the table by the handle its creation returned, and
+    // the one closed twice is not.
+    goto(&mut server, &session, &json!("100"));
+    let end = recorded_state(&mut server, &session, "handles", json!({ "limit": 1000 }));
+    let left = handle_named(&end, "ttd-fixture-left-open.txt").unwrap_or_else(|| panic!("{end}"));
+    assert_eq!(handle_of(left), leaked, "{end}");
+    assert_eq!(left["opened"]["function"], "ntdll!NtCreateFile", "{end}");
+    assert!(
+        handle_named(&end, "ttd-fixture-output.txt").is_none(),
+        "closed both times it was opened: {end}"
+    );
+    assert!(
+        handle_named(&end, "ttd-fixture-absent").is_none(),
+        "a key that failed to open is not a handle: {end}"
+    );
+    assert!(
+        end["recorded"]["applied"].as_u64().is_some_and(|n| n > 0),
+        "{end}"
+    );
+    // At exit the process closes handles no recorded call was seen opening: counted, not shown.
+    assert!(
+        end["recorded"]["unmatched"].as_u64().is_some_and(|n| n > 0),
+        "{end}"
+    );
+
+    // The stub page: allocated read-write, then made executable by a second call.
+    let allocs = decoded_calls(&mut server, &session, "kernelbase!VirtualAlloc");
+    let alloc = calls_where(&allocs, "flProtect", "PAGE_READWRITE")
+        .into_iter()
+        .find(|call| argument(call, "flAllocationType")["meaning"] == "MEM_COMMIT | MEM_RESERVE")
+        .expect("the stub page's allocation is listed");
+    let page = alloc["returned"]
+        .as_str()
+        .and_then(hex)
+        .expect("an address");
+    let protects = decoded_calls(&mut server, &session, "kernelbase!VirtualProtect");
+    let protect = calls_where(&protects, "flNewProtect", "PAGE_EXECUTE_READ")
+        .into_iter()
+        .find(|call| argument(call, "lpAddress")["value"].as_str().and_then(hex) == Some(page))
+        .expect("the stub page's protect is listed");
+    let region_at = |server: &mut Server| {
+        recorded_state(
+            server,
+            &session,
+            "virtual_memory",
+            json!({ "address": format!("{page:#x}") }),
+        )
+    };
+
+    goto(&mut server, &session, &alloc["start"]);
+    let before = region_at(&mut server);
+    assert_eq!(before["regions"], json!([]), "not allocated yet: {before}");
+
+    goto(&mut server, &session, &protect["start"]);
+    let writable = region_at(&mut server);
+    let region = &writable["regions"][0];
+    assert_eq!(
+        region["protection"]["flags"],
+        json!(["read_write"]),
+        "{writable}"
+    );
+    assert_eq!(region["kind"], "private", "{writable}");
+    assert_eq!(
+        region["created"]["function"], "ntdll!NtAllocateVirtualMemory",
+        "{writable}"
+    );
+    assert!(region["protected"].is_null(), "{writable}");
+
+    goto(&mut server, &session, &json!("100"));
+    let map = recorded_state(
+        &mut server,
+        &session,
+        "virtual_memory",
+        json!({ "limit": 2000 }),
+    );
+    let executable: Vec<&Value> = map["regions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["kind"] != "image"
+                && row["protection"]["flags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|flag| flag.as_str().is_some_and(|f| f.starts_with("execute")))
+        })
+        .collect();
+    assert_eq!(
+        executable.len(),
+        1,
+        "one executable region outside every image: {map}"
+    );
+    let stub = executable[0];
+    assert_eq!(stub["base"].as_str().and_then(hex), Some(page), "{map}");
+    assert_eq!(
+        stub["protection"]["flags"],
+        json!(["execute_read"]),
+        "{map}"
+    );
+    assert_eq!(
+        stub["allocation_protection"]["flags"],
+        json!(["read_write"]),
+        "{map}"
+    );
+    assert_eq!(
+        stub["created"]["start"],
+        writable["regions"][0]["created"]["start"]
+    );
+    assert_eq!(
+        stub["protected"]["function"], "ntdll!NtProtectVirtualMemory",
+        "{map}"
+    );
+    assert!(stub["image"].is_null() && stub["module"].is_null(), "{map}");
+    assert!(
+        map["regions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|row| row["kind"] == "image"),
+        "the loaded modules are images: {map}"
+    );
+    // It frees nothing it was not seen allocating, so the map's count is its own, not the handles'.
+    assert_eq!(map["recorded"]["unmatched"], 0, "{map}");
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);

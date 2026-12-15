@@ -207,6 +207,7 @@ reads — so the entry records the split as it was measured.
 - [Item 141](#141-dbgscope--windbg-mcp-the-ttd-query-tools-answer-in-prose-with-no-count--done-2026-12-14) — [dbgscope + windbg-mcp] The TTD query tools answer in prose with no count — done (2026-12-14)
 - [Item 145](#145-windbg-mcp-what-a-recorded-program-printed--done-2026-12-14) — [windbg-mcp] What a recorded program printed — done (2026-12-14)
 - [Item 143](#143-windbg-mcp-a-ttd-call-carries-its-argument-words-not-what-they-name--done-2026-12-14) — [windbg-mcp] A TTD call carries its argument words, not what they name — done (2026-12-14)
+- [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position--done-2026-12-15) — [windbg-mcp] A trace's handles and memory map are not answerable at a position — done (2026-12-14)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12316,3 +12317,77 @@ the fixture's call on its second thread still decodes from that thread's registe
 seek already lands on the thread that made the call for every call the fixture makes. dbgscope
 documents that thread as the model's choice, so the selection stays, and the end-to-end test is a
 claim about the result rather than a pin on the selection.
+
+## 144. [windbg-mcp] A trace's handles and memory map are not answerable at a position — **done** (2026-12-15)
+
+**What happens.** `handles` and `virtual_memory` answer about a live process or a dump; a recording
+holds neither a handle table nor a region list, so on a trace they have nothing to read. What a
+recording does hold is every system call that built both: measured 2026-12-14 on the fixture as it
+was before its `memcpy` copy was added, `TTD.Calls` on the `ntdll` stubs finds `NtCreateFile` once,
+`NtWriteFile` five times,
+`NtAllocateVirtualMemory` twice, `NtProtectVirtualMemory` twenty times and `NtClose` nine times.
+Replaying those as a timeline answers "which files did it open, and were they closed" and "where
+is executable memory outside every image, and when was it allocated" — the second being how
+unpacked code is found.
+
+- **What would close it:** a handle timeline (create, open, duplicate, close, with the object name
+  read from the `OBJECT_ATTRIBUTES` at the call) and a memory-map timeline (allocate, protect, map,
+  unmap, free) folded to any position, both built on item 141's typed calls.
+- **Why deferred:** behind items 141 and 145, which have landed, and with one limit to state in
+  the result rather than discover later: a query on the `ntdll` stubs does not see a direct or indirect system call made
+  from anywhere else, which is common in exactly the programs this is for. The result has to say
+  its source is the stubs.
+- **Where it picks up:** the stub counts above, and item 143's decoder (`src/ttd_args.rs`, now in
+  [`DONE.md`](./DONE.md)), which already reads `NtCreateFile`'s object name at the call and the
+  handle it writes back at the return, and names `NtAllocateVirtualMemory`'s and
+  `NtMapViewOfSection`'s protections. Two of the calls a timeline needs are not in Microsoft's
+  metadata and so not in its table: `NtProtectVirtualMemory`, the commonest call in the counts
+  above, and `NtQueryAttributesFile`; they would be declared by hand or read as raw words.
+
+**What landed.** On a trace, `handles` and `virtual_memory` answer as of the replay's current
+position from the recorded calls to 46 `ntdll` stubs, listed in one `TTD.Calls` query of nine
+patterns: families such as `ntdll!NtOpen*` rather than names, because which `Ex` and
+`Transacted` variants exist moves with the Windows build, and a query naming one stub the build
+lacks fails whole. A `Zw` name folds to its `Nt` one. Each call is read once per trace and kept
+(`src/ttd_fold.rs`), its arguments by the calling convention at its entry (`ttd_args::slot_words`,
+since `NtProtectVirtualMemory`, `NtCreateThreadEx` and others are not in the signature table), and
+what it wrote back — the handle, the base and size the kernel rounded to — at its return. A slot
+that reads the same there as at the call is settled by the program's own next read of it, because
+whether the replay shows a kernel write at the return depends on the recording: the fixture
+recorded alone shows every handle there, and recorded beside two other recordings its first
+`NtCreateFile` handle read `NULL` at the return and `0xd8` at the program's read four sequences
+on. That read counts only before the thread's next `ntdll!Nt*` call, which could have written
+the slot too; the decoder in `ttd_calls` reads by the same rule (#568), and the fold uses its
+query. A handle that cannot be settled that way leaves the call unread and the answer
+incomplete, rather than naming a handle the call did not return — and so does a base or size
+that reads as zero, which no call that succeeded writes back: the `NULL` base `VirtualAlloc`
+passes, read where the replay does not show the kernel's. A call that failed changes nothing and is
+not read. Effects apply in the order calls returned, so a call
+still running at the position is not in the answer, and a memory call is applied only when made
+through the current-process pseudo-handle, so one through a real handle, even to this process, is
+left out. An object name is read whole by its `Length` or not at all, and joined
+to its `RootDirectory`'s name when that handle was itself seen opened; otherwise the row keeps the
+relative name and says what it is `relative_to`. A view of a section created with `SEC_IMAGE` is an
+image, named by the file the section was made from, and TTD's own module load and unload events
+overlay the map as image rows, so a module mapped before the recording is still there.
+
+**What it answers on the fixture**, measured on the ARM64 bench after it gained a file it never
+closes: 47 tracked calls in all, every one read. At the end, three handles are open — the file left
+open, and the `\REGISTRY\MACHINE` and user-hive keys opened beneath its registry calls, which
+nothing closes before exit — and the output file, closed both times it was opened, is not. Nine
+closes at exit are of handles no recorded call was seen opening, and are counted as `unmatched`
+rather than shown. The map's one
+executable region outside an image is the stub page, `execute_read`, allocated `read_write` by
+`NtAllocateVirtualMemory` and made executable by `NtProtectVirtualMemory`, which is the question
+this was filed to answer. Asked at the start of the file's second open, `handles` reports the
+value the first returned as closed, by `NtClose`, before the second reuses it.
+
+**The limit is stated in the answer, not discovered later.** Every trace answer carries a typed
+`recorded` block — position, calls applied, calls returning later, unmatched closes or frees,
+calls it could not read, whether the listing was whole — and its text says that a handle or region
+made before the recording began, by a direct system call, by a stub it does not follow or by
+another process is not seen. The last two are the ones to remember: ALPC ports, thread-pool
+worker factories and wait-completion packets come from stubs outside the 46, and memory another
+process allocated in this one, which is how an injected payload arrives, is invisible to calls
+this one made. A trace answer has no row for an address nothing recorded accounts for, rather than
+reporting it free.

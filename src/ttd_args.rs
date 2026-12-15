@@ -353,6 +353,127 @@ pub(crate) fn pointer_width(set: InstructionSet) -> Option<u64> {
     }
 }
 
+/// `count` argument words at a function's entry, for a function every one of whose parameters is
+/// a handle, a pointer or an integer no wider than one, so that each takes one slot: the system
+/// calls `crate::ttd_fold` reads, two of which (`NtProtectVirtualMemory`, `NtCreateThreadEx`) are
+/// not in Microsoft's metadata. Where the words are, and when that is true, is
+/// [`Signature::entry_words`]'s.
+pub(crate) fn slot_words(
+    set: InstructionSet,
+    machine: &dyn Machine,
+    count: usize,
+) -> Vec<Option<u64>> {
+    let slot = pointer_width(set).unwrap_or(8);
+    convention_words(set, machine, &vec![Some(slot); count])
+}
+
+/// The words at a function's entry for parameters of these sizes; a size that is unknown or wider
+/// than eight bytes ends the list (see [`Signature::entry_words`]).
+fn convention_words(
+    set: InstructionSet,
+    machine: &dyn Machine,
+    sizes: &[Option<u64>],
+) -> Vec<Option<u64>> {
+    let (registers, stack_pointer, first, slot): (&[&str], &str, u64, u64) = match set {
+        InstructionSet::Arm64 => (
+            &["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"],
+            "sp",
+            0,
+            8,
+        ),
+        InstructionSet::Amd64 => (&["rcx", "rdx", "r8", "r9"], "rsp", 0x28, 8),
+        InstructionSet::X86 => (&[], "esp", 4, 4),
+        _ => return vec![None; sizes.len()],
+    };
+    let stack = machine.register(stack_pointer);
+    let mut offset = first;
+    let mut out = Vec::with_capacity(sizes.len());
+    let mut lost = false;
+    for (index, size) in sizes.iter().enumerate() {
+        let size = size.filter(|size| *size <= 8);
+        let Some(size) = size.filter(|_| !lost) else {
+            lost = true;
+            out.push(None);
+            continue;
+        };
+        if let Some(register) = registers.get(index) {
+            out.push(machine.register(register));
+            continue;
+        }
+        let width = size.max(1).next_multiple_of(slot);
+        let word = stack.and_then(|sp| {
+            let bytes = machine.read(sp.wrapping_add(offset), width as usize)?;
+            Some(le(&bytes))
+        });
+        out.push(word);
+        offset += width;
+    }
+    out
+}
+
+/// What an `OBJECT_ATTRIBUTES` names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ObjectName {
+    /// `RootDirectory`: the handle the name is relative to, or zero.
+    pub root: u64,
+    pub name: Named,
+}
+
+/// An object's name as its `OBJECT_ATTRIBUTES` gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// `ObjectName` is NULL: the object has no name.
+    None,
+    Name(String),
+    /// The structure, its `UNICODE_STRING` or all of the characters could not be read.
+    Unreadable,
+}
+
+/// The name an `OBJECT_ATTRIBUTES` at `address` gives, read whole through its `UNICODE_STRING`'s
+/// length. A name of which the recording holds only part is [`Named::Unreadable`] rather than
+/// shortened, since a shortened path names some other object. Laid out by the table's
+/// definitions for the pointer width.
+pub(crate) fn object_name(machine: &dyn Machine, address: u64, pointer: u64) -> ObjectName {
+    let unreadable = ObjectName {
+        root: 0,
+        name: Named::Unreadable,
+    };
+    let Some(table) = TABLE.as_ref() else {
+        return unreadable;
+    };
+    let field = |layout: &str, name: &str| -> Option<u64> {
+        let layout = table.layout(layout, pointer)?;
+        Some(layout.fields.iter().find(|field| field.name == name)?.at)
+    };
+    let word = |at: u64, size: u64| Some(le(&machine.read(at, size as usize)?));
+    let read = || -> Option<ObjectName> {
+        let root = word(
+            address + field("OBJECT_ATTRIBUTES", "RootDirectory")?,
+            pointer,
+        )?;
+        let string = word(address + field("OBJECT_ATTRIBUTES", "ObjectName")?, pointer)?;
+        if string == 0 {
+            return Some(ObjectName {
+                root,
+                name: Named::None,
+            });
+        }
+        let length = word(string + field("UNICODE_STRING", "Length")?, 2)?;
+        let buffer = word(string + field("UNICODE_STRING", "Buffer")?, pointer)?;
+        let decoder = Decoder {
+            table,
+            pointer,
+            machine,
+        };
+        let name = match decoder.read_chunked(buffer, length, false, true) {
+            Some((data, _)) if data.len() as u64 == length => Named::Name(decode(&data, true)),
+            _ => Named::Unreadable,
+        };
+        Some(ObjectName { root, name })
+    };
+    read().unwrap_or(unreadable)
+}
+
 /// One argument, decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Argument {
@@ -426,42 +547,13 @@ impl Signature {
         set: InstructionSet,
         machine: &dyn Machine,
     ) -> Vec<Option<u64>> {
-        let count = self.function.params.len();
-        let (registers, stack_pointer, first, slot): (&[&str], &str, u64, u64) = match set {
-            InstructionSet::Arm64 => (
-                &["x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7"],
-                "sp",
-                0,
-                8,
-            ),
-            InstructionSet::Amd64 => (&["rcx", "rdx", "r8", "r9"], "rsp", 0x28, 8),
-            InstructionSet::X86 => (&[], "esp", 4, 4),
-            _ => return vec![None; count],
-        };
-        let stack = machine.register(stack_pointer);
-        let mut offset = first;
-        let mut out = Vec::with_capacity(count);
-        let mut lost = false;
-        for (index, ty) in self.types(slot).iter().enumerate() {
-            let size = self.table.size(ty, slot).filter(|size| *size <= 8);
-            let Some(size) = size.filter(|_| !lost) else {
-                lost = true;
-                out.push(None);
-                continue;
-            };
-            if let Some(register) = registers.get(index) {
-                out.push(machine.register(register));
-                continue;
-            }
-            let width = size.max(1).next_multiple_of(slot);
-            let word = stack.and_then(|sp| {
-                let bytes = machine.read(sp.wrapping_add(offset), width as usize)?;
-                Some(le(&bytes))
-            });
-            out.push(word);
-            offset += width;
-        }
-        out
+        let slot = pointer_width(set).unwrap_or(8);
+        let sizes: Vec<Option<u64>> = self
+            .types(slot)
+            .iter()
+            .map(|ty| self.table.size(ty, slot))
+            .collect();
+        convention_words(set, machine, &sizes)
     }
 
     /// Whether anything is read at the return: an output, or a returned string.
@@ -1234,6 +1326,74 @@ mod tests {
         let words = signature.entry_words(InstructionSet::Arm64, fake);
         let arguments = signature.at_call(&words, 8, fake);
         (signature, words, arguments)
+    }
+
+    /// `NtProtectVirtualMemory` is not in the metadata, so its five words are read by slot: the
+    /// registers first, then the stack past the convention's home space, each one slot wide.
+    #[test]
+    fn a_call_with_no_signature_has_its_words_read_one_slot_each() {
+        let x64 = Fake::default()
+            .reg("rcx", 1)
+            .reg("rdx", 2)
+            .reg("r8", 3)
+            .reg("r9", 4)
+            .reg("rsp", 0x1000)
+            .bytes(0x1028, [5u64.to_le_bytes(), 6u64.to_le_bytes()].concat());
+        assert_eq!(
+            slot_words(InstructionSet::Amd64, &x64, 6),
+            [1, 2, 3, 4, 5, 6].map(Some)
+        );
+        let x86 = Fake::default()
+            .reg("esp", 0x2000)
+            .bytes(0x2004, [7u32.to_le_bytes(), 8u32.to_le_bytes()].concat());
+        assert_eq!(slot_words(InstructionSet::X86, &x86, 2), [Some(7), Some(8)]);
+        let arm64 = Fake::arm64(&[9, 10]);
+        assert_eq!(
+            slot_words(InstructionSet::Arm64, &arm64, 3),
+            [Some(9), Some(10), None],
+            "a register the machine does not have is not a word"
+        );
+    }
+
+    /// An `OBJECT_ATTRIBUTES` at 0x1000 whose `UNICODE_STRING` is at 0x2000, laid out for 64 bits.
+    fn attributes(root: u64, string: u64, length: u16, buffer: u64) -> Fake {
+        let mut attributes = vec![0u8; 48];
+        attributes[0..4].copy_from_slice(&48u32.to_le_bytes());
+        attributes[8..16].copy_from_slice(&root.to_le_bytes());
+        attributes[16..24].copy_from_slice(&string.to_le_bytes());
+        let mut unicode = vec![0u8; 16];
+        unicode[0..2].copy_from_slice(&length.to_le_bytes());
+        unicode[2..4].copy_from_slice(&length.to_le_bytes());
+        unicode[8..16].copy_from_slice(&buffer.to_le_bytes());
+        Fake::default()
+            .bytes(0x1000, attributes)
+            .bytes(0x2000, unicode)
+    }
+
+    #[test]
+    fn an_object_name_is_read_whole_by_its_length_or_not_at_all() {
+        let named = attributes(0x70, 0x2000, 8, 0x3000).wide(0x3000, "out.txt");
+        assert_eq!(
+            object_name(&named, 0x1000, 8),
+            ObjectName {
+                root: 0x70,
+                name: Named::Name("out.".into()),
+            },
+            "the length, in bytes, not the terminator"
+        );
+        let unnamed = attributes(0, 0, 0, 0);
+        assert_eq!(object_name(&unnamed, 0x1000, 8).name, Named::None);
+        // The recording holds the first two characters of four.
+        let partial = attributes(0, 0x2000, 8, 0x3000).bytes(0x3000, *b"o\0u\0");
+        assert_eq!(
+            object_name(&partial, 0x1000, 8).name,
+            Named::Unreadable,
+            "a shortened path names some other object"
+        );
+        assert_eq!(
+            object_name(&Fake::default(), 0x1000, 8).name,
+            Named::Unreadable
+        );
     }
 
     fn meaning<'a>(arguments: &'a [Argument], name: &str) -> &'a str {

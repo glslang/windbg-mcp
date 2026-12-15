@@ -91,7 +91,6 @@ reopen it). An unmarked line is simply open.
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
-- [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position) — [windbg-mcp] A trace's handles and memory map are not answerable at a position
 - [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran) — [windbg-mcp] Code a recorded program wrote and then ran
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
@@ -2491,32 +2490,6 @@ written.
 - **Where it picks up:** `src/ttd_analysis.rs` (`trace_one`, `adjacent_register_write`,
   `scan_for_writer`) and dbgscope's `ttd_previous_access`, `ttd_accesses_in`.
 
-## 144. [windbg-mcp] A trace's handles and memory map are not answerable at a position
-
-**What happens.** `handles` and `virtual_memory` answer about a live process or a dump; a recording
-holds neither a handle table nor a region list, so on a trace they have nothing to read. What a
-recording does hold is every system call that built both: measured 2026-12-14 on the fixture as it
-was before its `memcpy` copy was added, `TTD.Calls` on the `ntdll` stubs finds `NtCreateFile` once,
-`NtWriteFile` five times,
-`NtAllocateVirtualMemory` twice, `NtProtectVirtualMemory` twenty times and `NtClose` nine times.
-Replaying those as a timeline answers "which files did it open, and were they closed" and "where
-is executable memory outside every image, and when was it allocated" — the second being how
-unpacked code is found.
-
-- **What would close it:** a handle timeline (create, open, duplicate, close, with the object name
-  read from the `OBJECT_ATTRIBUTES` at the call) and a memory-map timeline (allocate, protect, map,
-  unmap, free) folded to any position, both built on item 141's typed calls.
-- **Why deferred:** behind items 141 and 145, which have landed, and with one limit to state in
-  the result rather than discover later: a query on the `ntdll` stubs does not see a direct or indirect system call made
-  from anywhere else, which is common in exactly the programs this is for. The result has to say
-  its source is the stubs.
-- **Where it picks up:** the stub counts above, and item 143's decoder (`src/ttd_args.rs`, now in
-  [`DONE.md`](./DONE.md)), which already reads `NtCreateFile`'s object name at the call and the
-  handle it writes back at the return, and names `NtAllocateVirtualMemory`'s and
-  `NtMapViewOfSection`'s protections. Two of the calls a timeline needs are not in Microsoft's
-  metadata and so not in its table: `NtProtectVirtualMemory`, the commonest call in the counts
-  above, and `NtQueryAttributesFile`; they would be declared by hand or read as raw words.
-
 ## 146. [windbg-mcp] Code a recorded program wrote and then ran
 
 **What happens.** Self-modifying and unpacked code is found today by guessing a range and asking
@@ -2526,8 +2499,12 @@ unpacked code is found.
   writer position and instruction, first execute after it — so "this stub was written at A by B
   and first ran at C" is one answer. With item 144's memory map it can be pointed at every
   executable region outside an image instead of at a range the caller has to know.
-- **Why deferred:** item 141's typed accesses have landed; the unguided form is behind item 144.
-- **Where it picks up:** item 141's typed `ttd_memory`, filtered by access kind.
+- **Why deferred:** item 141's typed accesses and item 144's memory map have landed; neither has
+  been joined to the other.
+- **Where it picks up:** item 141's typed `ttd_memory`, filtered by access kind, pointed at the
+  rows item 144's `virtual_memory` gives on a trace that are executable and outside every image.
+  Each such row names the call that allocated it and the one that made it executable, which
+  bound the window the writes can be in.
 
 ## Where these items came from
 

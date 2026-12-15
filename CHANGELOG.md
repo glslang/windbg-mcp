@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`handles` and `virtual_memory` answer on a trace** (`FOLLOWUPS.md` item 144), as of the
+  replay's current position. A recording holds neither a handle table nor a region list —
+  DbgEng's own queries fail on one — but it holds the calls that built them, so both are rebuilt
+  from the recorded calls to `ntdll`'s stubs that open, duplicate and close handles, allocate,
+  protect, free, map and unmap memory, plus the trace's module loads. Each handle names the call
+  that opened it, and a value asked about after its close names the call that closed it; each
+  region names the call that allocated it and the one that last changed its protection, which is
+  how executable memory outside every image is found and dated. A typed `recorded` block says
+  what the answer was built from: the position, how many calls were applied and how many return
+  later, closes or frees of something never seen created, and whether every call was read. What
+  happened before the recording began, through a direct system call or a stub it does not follow,
+  or at another process's hand, is not seen, and the result says so.
 - **`ttd_origin` traces where a value in a recording came from.** Given bytes of memory or a
   register and a position, it walks back writer by writer — the store that wrote the bytes, the
   load or copy that filled the register stored, the computation that produced that — and returns
