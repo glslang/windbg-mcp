@@ -93,6 +93,7 @@ mod ttd;
 mod ttd_analysis;
 mod ttd_args;
 mod ttd_fold;
+mod ttd_written;
 mod walk;
 mod worker;
 mod xrefs;

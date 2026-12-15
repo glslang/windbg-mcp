@@ -2242,6 +2242,26 @@ pub struct TtdOriginArgs {
     pub session_id: Option<String>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TtdWrittenCodeArgs {
+    /// Search only the range starting here (decimal or 0x-hex), with `size`. Omit both to search
+    /// the whole address space.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// Number of bytes in the range.
+    #[serde(default)]
+    pub size: Option<u32>,
+    /// Most blocks of each kind to return, in the order they first ran (default 50, maximum
+    /// 1000). The answer still counts every block.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Which session to act on. Omit for the current one; pass an opener's handle to route to that
+    /// session and be refused if its target was replaced or closed.
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
 /// Rows a TTD listing returns when the caller names no `limit`, and the most it will return.
 const DEFAULT_TTD_ROWS: u32 = 50;
 const MAX_TTD_ROWS: u32 = 1000;
@@ -8243,6 +8263,67 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
+    /// TTD: code the recorded program wrote and then ran — unpacked, injected, patched, JIT or
+    /// self-modifying code, in an image or not. Each block is instructions that ran for the first
+    /// time, or again after their bytes changed, whose bytes recorded writes produced: its range,
+    /// which version of those bytes, where and when it first ran, and the instructions that wrote
+    /// it and when. Code that ran outside every image with no recorded write to it — written
+    /// before the recording began, by another process or the kernel, or mapped from a file — is
+    /// listed apart. Searches the whole address space unless given a range.
+    #[rmcp::tool(
+        annotations(
+            title = "TTD: code the program wrote and then ran",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        ),
+        output_schema = constraints_of::<Outcome<structured::WrittenCode>>()
+    )]
+    async fn ttd_written_code(
+        &self,
+        Parameters(args): Parameters<TtdWrittenCodeArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let (start, end) = match (args.address.as_deref(), args.size) {
+            (None, None) => (0, u64::MAX),
+            (Some(address), Some(size)) if size > 0 => match parse_u64(address) {
+                Ok(start) => (start, start.saturating_add(u64::from(size))),
+                Err(message) => {
+                    return typed_error(ErrorCategory::InvalidArgument, message, args.session_id);
+                }
+            },
+            (Some(_), Some(_)) => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "`size` must be at least one byte".into(),
+                    args.session_id,
+                );
+            }
+            _ => {
+                return typed_error(
+                    ErrorCategory::InvalidArgument,
+                    "give `address` and `size` together, or neither to search everywhere".into(),
+                    args.session_id,
+                );
+            }
+        };
+        let out = self
+            .run(
+                args.session_id.as_deref(),
+                EngineOp::TtdWrittenCode {
+                    start,
+                    end,
+                    limit: args
+                        .limit
+                        .unwrap_or(DEFAULT_TTD_ROWS)
+                        .clamp(1, MAX_TTD_ROWS),
+                    patience_ms: 0,
+                },
+            )
+            .await;
+        engine_result_for(args.session_id.as_deref(), out)
+    }
+
     /// Set a breakpoint at a symbol, address, or expression (`bp`), and report every
     /// breakpoint the session then holds. A successful `bp` prints nothing at all, so the
     /// structured result is where "it was set, and here is its id" actually lives — along with
@@ -10034,6 +10115,12 @@ const TOOL_NOTES: &[ToolNote] = &[
         tool: "dx",
         names: &["execute"],
         note: "It is the second such hatch, alongside `execute`.",
+    },
+    ToolNote {
+        tool: "ttd_written_code",
+        names: &["goto_position", "virtual_memory"],
+        note: "At a block's `first_run`, `goto_position` then `virtual_memory` names the calls \
+               that allocated its region and made it executable.",
     },
     ToolNote {
         tool: "ttd_calls",

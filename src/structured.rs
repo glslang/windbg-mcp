@@ -2813,6 +2813,84 @@ pub struct OriginTrace {
     pub replay: ReplayLanding,
 }
 
+/// Where a block of code first ran (`ttd_written_code`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CodeRun {
+    /// The first instruction of the block to run, which is where it was entered.
+    pub address: String,
+    /// When, as `Sequence:Steps` in hex.
+    pub position: String,
+    pub thread_id: u32,
+}
+
+/// An instruction that wrote bytes of a block (`ttd_written_code`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CodeWriter {
+    pub instruction: String,
+    /// What [`Self::instruction`] resolves to, when it resolves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol: Option<String>,
+    pub thread_id: u32,
+    /// How many of the bytes that ran it was the last to write.
+    pub bytes: u64,
+    /// Its first and last such write.
+    pub first: String,
+    pub last: String,
+}
+
+/// Instructions of one version of some bytes that ran, less than a page apart
+/// (`ttd_written_code`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct CodeBlock {
+    /// The first instruction's address.
+    pub start: String,
+    /// One past the last instruction's last byte.
+    pub end: String,
+    /// How many distinct instructions of it ran.
+    pub instructions: u64,
+    /// 1 for bytes that had not run before; `n` when `n - 1` earlier versions of them ran.
+    pub version: u32,
+    /// The image the block is in, when it is in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    pub first_run: CodeRun,
+    /// For written code: the first and last of the writes that produced the bytes that ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_to: Option<String>,
+    /// For written code: the instructions that wrote it, most bytes first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub writers: Vec<CodeWriter>,
+    /// How many writers there were, when [`Self::writers`] does not list them all.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub writers_total: u64,
+}
+
+/// Code a recorded program wrote and then ran, and code that ran outside every image with no
+/// recorded write (`ttd_written_code`).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WrittenCode {
+    /// The range searched.
+    pub start: String,
+    pub end: String,
+    /// Code whose bytes a recorded write produced before it ran, in the order it first ran.
+    pub written: Vec<CodeBlock>,
+    pub written_total: u64,
+    /// Code that ran outside every image with no recorded write to it: written before the
+    /// recording began, by another process or the kernel, or mapped from a file.
+    pub unwritten: Vec<CodeBlock>,
+    pub unwritten_total: u64,
+    /// The instructions TTD reports running for the first time or with changed bytes, and the
+    /// writes read to the pages they ran on.
+    pub executed: u64,
+    pub writes: u64,
+    /// Whether every query ran to its end and every row it found was read.
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<WalkHalt>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RegisterSet {
     pub registers: Vec<RegisterInfo>,

@@ -2,7 +2,7 @@
   "schemaDialects": [
     "https://json-schema.org/draft/2020-12/schema"
   ],
-  "toolCount": 111,
+  "toolCount": 112,
   "tools": [
     {
       "hints": {
@@ -3811,6 +3811,43 @@
       ],
       "required": [],
       "title": "TTD: trace where a value came from"
+    },
+    {
+      "hints": {
+        "destructive": false,
+        "idempotent": true,
+        "openWorld": true,
+        "readOnly": true
+      },
+      "name": "ttd_written_code",
+      "output": {
+        "branches": [
+          {
+            "payload": "#/$defs/WrittenCode",
+            "required": [
+              "status"
+            ],
+            "status": "ok"
+          },
+          {
+            "payload": "#/$defs/Failure",
+            "required": [
+              "status"
+            ],
+            "status": "error"
+          }
+        ],
+        "dialect": "https://json-schema.org/draft/2020-12/schema",
+        "root": "object"
+      },
+      "params": [
+        "address: string|null",
+        "limit: integer|null/uint32",
+        "session_id: string|null",
+        "size: integer|null/uint32"
+      ],
+      "required": [],
+      "title": "TTD: code the program wrote and then ran"
     },
     {
       "hints": {

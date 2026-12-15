@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`ttd_written_code` finds the code a recorded program wrote and then ran** (`FOLLOWUPS.md`
+  item 146) — unpacked, injected, patched, JIT or self-modifying code — across the whole address
+  space with no range to guess, images included, since a packer may unpack into its own image and
+  a hook patches one. Each block is instructions that ran for the first time, or again after their
+  bytes changed, whose bytes recorded writes produced: its range, its image if any, which version
+  of those bytes it is, where and when it first ran, and the instructions that wrote it and when.
+  Code that ran outside every image with no recorded write to it — written before the recording
+  began, by another process or the kernel, or mapped from a file — is listed apart. It reads TTD's
+  executes of new or changed code and only the writes to the pages they ran on: on the TTD tier's
+  fixture, 31 writes, where an earlier recording of it held 107,074. Only ARM64 has been measured.
 - **`handles` and `virtual_memory` answer on a trace** (`FOLLOWUPS.md` item 144), as of the
   replay's current position. A recording holds neither a handle table nor a region list —
   DbgEng's own queries fail on one — but it holds the calls that built them, so both are rebuilt

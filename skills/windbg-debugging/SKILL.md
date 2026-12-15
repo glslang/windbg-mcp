@@ -42,7 +42,7 @@ already does the job.
 | Control | `go`, `step_over`, `step_into`, `continue_async`, `wait_for_stop`, `break_in`, `set_breakpoint`, `breakpoints` (what the session holds), `clear_breakpoints` (`ids`, or `all: true`), `run_to_address` |
 | Transaction | `debug_batch` — an ordered sequence with assertions and a rollback the engine runs, not the client |
 | TTD nav | `step_back` (`t-`), `step_over_back` (`p-`), `reverse_go` (`g-`), `goto_position` (`!tt`) |
-| TTD analysis | `ttd_calls`, `ttd_memory`, `ttd_events`, `ttd_console`, `ttd_origin`, `index_trace`, `record_trace` |
+| TTD analysis | `ttd_calls`, `ttd_memory`, `ttd_events`, `ttd_console`, `ttd_origin`, `ttd_written_code`, `index_trace`, `record_trace` |
 | Kernel pool | `pool_find_tag`, `pool_chunk`, `pool_census`, `pool_diagnostics`; live: `pool_trace`, `pool_trace_read` |
 | User Segment Heap | `heap_list`, `heap_allocations`, `heap_chunk`, `heap_census`, `heap_diagnostics` |
 | Server | `server_log` — the server's own records: the supervisor's, plus your own sessions' workers, tagged by session |

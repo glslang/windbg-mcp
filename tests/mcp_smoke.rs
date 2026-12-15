@@ -2921,6 +2921,13 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// No new tool: `handles` gains 392 B and `virtual_memory` 374 B of description saying what they
 /// answer on a trace and what they cannot see there, moving the surface 185,831 -> 186,597 B. The
 /// ceiling retains 2,403 B (1.3%).
+///
+/// **Written code stays under 189,000** (2026-12-15, `FOLLOWUPS.md` item 146). `ttd_written_code`
+/// is 1,686 B: 749 of description, 131 of them the note pointing at `goto_position` and
+/// `virtual_memory`, and 880 of input schema. The surface moves 186,597 -> 188,283 B across 111 ->
+/// 112 tools and the ceiling retains 717 B (0.4%), so the next tool needs a raise. The server's
+/// instructions do not name it: they were 2,044 B of the 2,048 a client reads, and naming it in
+/// their TTD sentence took them to 2,063.
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3197,6 +3204,10 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// moves 6,213 -> 7,915 B and `virtual_memory` 6,555 -> 8,212 B: the 766 B of description, and
 /// 2,593 B of output schema for the calls each row names and the `recorded` block saying what the
 /// answer rests on. The payload moves 576,084 -> 579,443 B; the ceiling retains 6,557 B (1.1%).
+///
+/// **Written code stays under 586,000** (2026-12-15, item 146). `ttd_written_code` is 4,840 B,
+/// 2,984 of it output schema for the blocks and their writers; with its array comma the payload
+/// moves 579,443 -> 584,284 B and the ceiling retains 1,716 B (0.3%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -4339,6 +4350,9 @@ fn every_tool_with_an_output_schema_answers_with_structured_content() {
             json!({ "register": "x8", "position": "1:0" }),
             "error",
         ),
+        // Well-formed: no range searches everywhere, so this is the session refusal. Its one
+        // argument refusal, an `address` without a `size`, is checked by the TTD tier.
+        ("ttd_written_code", json!({}), "error"),
         ("registers", json!({}), "error"),
         ("event_filters", json!({}), "error"),
         ("current_location", json!({}), "error"),
@@ -5682,7 +5696,7 @@ fn a_listener_serves_the_narrowed_surface_it_was_started_with() {
     // was typed — `session` is added whatever it said.
     let log = listener.stderr();
     assert!(
-        log.contains("serving 14 of 111 tools (session, crash)"),
+        log.contains("serving 14 of 112 tools (session, crash)"),
         "the listener does not report the surface it ended up with: {log}"
     );
 }
@@ -5704,7 +5718,7 @@ fn two_clients_on_one_listener_are_offered_two_skill_catalogues() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "except bench serves 14 of 111 tools (session, crash)",
+            "except bench serves 14 of 112 tools (session, crash)",
             Duration::from_secs(30)
         ),
         "the listener did not come up with bench narrowed:\n{}",
@@ -5768,7 +5782,7 @@ fn two_clients_on_one_listener_are_served_two_surfaces() {
     let local_token = server.token.clone();
     assert!(
         server.wait_for_stderr(
-            "serving 33 of 111 tools (session, inspect) — except bench serves 14 of 111 tools \
+            "serving 33 of 112 tools (session, inspect) — except bench serves 14 of 112 tools \
              (session, crash)",
             Duration::from_secs(30)
         ),
@@ -25166,6 +25180,220 @@ fn ttd_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls()
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// A TTD position, `Sequence:Steps` in hex, as a pair that orders the way the trace does.
+fn trace_order(position: &Value) -> (u64, u64) {
+    let text = position
+        .as_str()
+        .unwrap_or_else(|| panic!("a position: {position}"));
+    let (sequence, steps) = text.split_once(':').expect("Sequence:Steps");
+    (
+        u64::from_str_radix(sequence, 16).expect("hex"),
+        u64::from_str_radix(steps, 16).expect("hex"),
+    )
+}
+
+/// `FOLLOWUPS.md` item 146: the code the recorded program wrote and then ran, found without being
+/// told where to look.
+///
+/// Every case is the fixture's, known before the recording is opened. It writes a stub into a page
+/// it allocated, runs it, patches its first instruction, writes a byte beside it that never runs,
+/// and runs it twice more. It runs a function of its own image, patches it in place and runs it
+/// again, as a hook does; and patches another before it has ever run, as a packer unpacks into its
+/// own image. So the whole address space holds the stub as two versions, each named by the store
+/// that wrote it; the hook as its function's second version, in the fixture's image; the unpacked
+/// function as its first, in the same image; and none of the byte that never ran. The image cases
+/// are the ones a search of the memory outside every image would miss.
+#[test]
+fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
+    if !ttd_tier() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, _out_dir)) = recorded_fixture(&mut server, "written") else {
+        return;
+    };
+
+    let allocs = decoded_calls(&mut server, &session, "kernelbase!VirtualAlloc");
+    let alloc = calls_where(&allocs, "flProtect", "PAGE_READWRITE")
+        .into_iter()
+        .find(|call| argument(call, "flAllocationType")["meaning"] == "MEM_COMMIT | MEM_RESERVE")
+        .expect("the stub page's allocation is listed");
+    let page = alloc["returned"]
+        .as_str()
+        .and_then(hex)
+        .expect("an address");
+    let entry_of = |server: &mut Server, function: &str| {
+        let calls = server.tool_data(
+            "ttd_calls",
+            json!({ "session_id": session, "function": function, "decode": false }),
+            TARGET_STEP,
+        );
+        calls["calls"][0]["function_address"]
+            .as_str()
+            .and_then(hex)
+            .unwrap_or_else(|| panic!("{function} was called: {calls}"))
+    };
+    let hooked = entry_of(&mut server, "fixture!analysis_fixture::hooked_in_image");
+    let unpacked = entry_of(&mut server, "fixture!analysis_fixture::unpacked_in_image");
+
+    let found = server.tool_data(
+        "ttd_written_code",
+        json!({ "session_id": session }),
+        TARGET_STEP,
+    );
+    println!(
+        "{}",
+        server.tool_text(
+            "ttd_written_code",
+            json!({ "session_id": session }),
+            TARGET_STEP
+        )
+    );
+    assert_eq!(found["complete"], true, "{found}");
+    let start_of = |block: &Value| block["start"].as_str().and_then(hex);
+    let written: Vec<&Value> = found["written"].as_array().into_iter().flatten().collect();
+    let writer_named = |block: &Value, function: &str| {
+        block["writers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|writer| {
+                writer["symbol"]
+                    .as_str()
+                    .is_some_and(|symbol| symbol.contains(function))
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("{function} wrote it: {block}"))
+    };
+
+    // The stub: two versions at its page, the second only the instruction the patch changed.
+    let stub: Vec<&Value> = written
+        .iter()
+        .copied()
+        .filter(|block| start_of(block).is_some_and(|at| (page..page + 0x1000).contains(&at)))
+        .collect();
+    assert_eq!(stub.len(), 2, "{found}");
+    let (first, second) = (stub[0], stub[1]);
+    assert_eq!(start_of(first), Some(page), "{found}");
+    assert_eq!(
+        (&first["version"], &second["version"]),
+        (&json!(1), &json!(2))
+    );
+    assert_eq!(
+        first["instructions"], 2,
+        "the stub's two instructions: {found}"
+    );
+    assert!(
+        first["image"].is_null() && second["image"].is_null(),
+        "{found}"
+    );
+    assert_eq!(start_of(second), Some(page), "{found}");
+    let wrote_first = writer_named(first, "run_unpacked_stub");
+    let stub_len = first["end"].as_str().and_then(hex).expect("an end") - page;
+    assert_eq!(wrote_first["bytes"], stub_len, "every byte it ran: {found}");
+    // The patch is the second version's writer of the four bytes it wrote, and a store other
+    // than the one that wrote the first: it came after the first version ran.
+    let wrote_second = second["writers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|writer| writer["bytes"] == 4 && writer["instruction"] != wrote_first["instruction"])
+        .unwrap_or_else(|| panic!("the patch wrote the second version: {found}"));
+    assert!(
+        trace_order(&first["written_to"]) < trace_order(&first["first_run"]["position"]),
+        "{found}"
+    );
+    assert!(
+        trace_order(&first["first_run"]["position"]) < trace_order(&wrote_second["first"]),
+        "{found}"
+    );
+    assert!(
+        trace_order(&wrote_second["last"]) < trace_order(&second["first_run"]["position"]),
+        "{found}"
+    );
+    // The byte beside the stub was written and never ran.
+    let data = page + 0x800;
+    let covers = |block: &Value, at: u64| {
+        start_of(block).is_some_and(|start| start <= at)
+            && block["end"]
+                .as_str()
+                .and_then(hex)
+                .is_some_and(|end| at < end)
+    };
+    assert!(!written.iter().any(|block| covers(block, data)), "{found}");
+
+    // The fixture's own image: the hook as its function's second version, the unpacked function
+    // as its first, both written by the same patching store.
+    let in_image = |entry: u64| {
+        written
+            .iter()
+            .copied()
+            .find(|block| start_of(block) == Some(entry))
+            .unwrap_or_else(|| panic!("a block at {entry:#x}: {found}"))
+    };
+    for (entry, version) in [(hooked, 2), (unpacked, 1)] {
+        let block = in_image(entry);
+        assert_eq!(block["version"], version, "{block}");
+        assert!(
+            block["image"]
+                .as_str()
+                .is_some_and(|image| image.ends_with("fixture.exe")),
+            "{block}"
+        );
+        assert_eq!(
+            writer_named(block, "patch_in_image")["bytes"],
+            stub_len,
+            "{block}"
+        );
+    }
+    // Nothing else in the fixture's image was written and run.
+    let fixture_blocks = written
+        .iter()
+        .filter(|block| {
+            block["image"]
+                .as_str()
+                .is_some_and(|image| image.ends_with("fixture.exe"))
+        })
+        .count();
+    assert_eq!(fixture_blocks, 2, "{found}");
+
+    // Code with no recorded write is listed only outside every image, and the stub is not in it.
+    for block in found["unwritten"].as_array().into_iter().flatten() {
+        assert!(block["image"].is_null(), "{block}");
+        assert!(!covers(block, page), "{found}");
+    }
+
+    // Given the stub's page, the answer is its two versions and nothing else.
+    let ranged = server.tool_data(
+        "ttd_written_code",
+        json!({ "session_id": session, "address": format!("{page:#x}"), "size": 0x1000 }),
+        TARGET_STEP,
+    );
+    assert_eq!(ranged["written"], json!(stub), "{ranged}");
+    assert_eq!(ranged["unwritten"], json!([]), "{ranged}");
+    assert_eq!(ranged["complete"], true, "{ranged}");
+
+    // A limit keeps the first blocks to run and still counts them all.
+    let one = server.tool_data(
+        "ttd_written_code",
+        json!({ "session_id": session, "limit": 1 }),
+        TARGET_STEP,
+    );
+    assert_eq!(one["written"].as_array().map(Vec::len), Some(1), "{one}");
+    assert_eq!(one["written_total"], found["written_total"], "{one}");
+    assert_eq!(one["written"][0], found["written"][0], "{one}");
+
+    let refused = server.tool_failure(
+        "ttd_written_code",
+        json!({ "session_id": session, "address": format!("{page:#x}") }),
+        TARGET_STEP,
+    );
+    assert_eq!(
+        refused["error"]["category"], "invalid_argument",
+        "an address with no size is refused: {refused}"
+    );
 }
 
 /// The origin of one printed byte, as `ttd_origin` reports it: the steps, each with its `how`

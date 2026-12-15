@@ -342,33 +342,33 @@ None of these is a bug. They are recorded because they were invisible, and
    when the surface did).
 
    So the third lever is the one taken: `--tools` (`src/toolset.rs`) advertises a named subset. A
-   caller that is reading a crash dump stops paying for eleven TTD tools and twelve allocator ones —
+   caller that is reading a crash dump stops paying for twelve TTD tools and twelve allocator ones —
    and, since item 41, for the sentences the tools it keeps used to spend on pointing at them.
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g4437239e-dirty.1f9e9164` — item 144's branch after its first review round; they move with
+   `0.25.0+g00f1e8fd-dirty.1ddae408` — item 146's branch; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 10.6% |
-   | `ioctl` | 11 | 16,088 | 8.6% |
+   | `allocator` | 12 | 19,807 | 10.5% |
+   | `ioctl` | 11 | 16,088 | 8.5% |
    | `managed` | 3 | 4,160 | 2.2% |
-   | `securekernel` | 23 | 35,972 | 19.3% |
-   | `exec` | 14 | 22,844 | 12.2% |
-   | `session` | 11 | 18,290 | 9.8% |
-   | `inspect` | 22 | 40,421 | 21.7% |
+   | `securekernel` | 23 | 35,972 | 19.1% |
+   | `exec` | 14 | 22,844 | 12.1% |
+   | `session` | 11 | 18,290 | 9.7% |
+   | `inspect` | 22 | 40,421 | 21.5% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 11 | 11,246 | 6.0% |
+   | `ttd` | 12 | 12,932 | 6.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 85 | 146,465 |
-   | `all` | 111 | 186,597 |
+   | *(absent)* | 86 | 148,151 |
+   | `all` | 112 | 188,283 |
    | `session,inspect,exec,crash` | 50 | 88,107 |
    | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
@@ -585,6 +585,16 @@ None of these is a bug. They are recorded because they were invisible, and
    **576,084 -> 579,443 B** and leaving 6,557 B (1.1%). These are `tests/golden/tool_budget.json`
    as re-recorded on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
    `0.25.0+g4437239e-dirty.1f9e9164` — item 144's branch after its first review round.
+
+   Code a recorded program wrote and then ran (item 146) adds `ttd_written_code`, **1,686 B**: 749
+   of description — 131 of them the note pointing at `goto_position` and `virtual_memory`, served
+   where both are — and 880 of input schema. The surface moves **111 tools and 186,597 B -> 112
+   tools and 188,283 B**, leaving 717 B (0.4%) under the model ceiling, so the next tool needs a
+   raise. The server's instructions do not name it: their TTD sentence would have taken them from
+   2,044 B to 2,063, past the 2,048 a client reads. On the wire the row is 4,840 B, 2,984 of it
+   output schema, moving the payload **579,443 -> 584,284 B** and leaving 1,716 B (0.3%). These
+   are `tests/golden/tool_budget.json` as re-recorded on **2026-12-15** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+g00f1e8fd-dirty.1ddae408`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
