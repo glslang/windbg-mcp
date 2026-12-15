@@ -930,11 +930,11 @@
     {
       "annotations": 135,
       "description": 238,
-      "inputSchema": 984,
-      "modelVisible": 1273,
+      "inputSchema": 1013,
+      "modelVisible": 1302,
       "name": "ttd_memory",
       "outputSchema": 2301,
-      "wire": 3740
+      "wire": 3769
     },
     {
       "annotations": 133,
@@ -1003,13 +1003,13 @@
   "totals": {
     "annotations": 12626,
     "description": 61345,
-    "inputSchema": 118478,
+    "inputSchema": 118507,
     "instructions": 2044,
-    "modelVisible": 185802,
+    "modelVisible": 185831,
     "outputSchema": 374240,
-    "payload": 576055,
+    "payload": 576084,
     "tools": 111,
-    "wire": 575933,
+    "wire": 575962,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

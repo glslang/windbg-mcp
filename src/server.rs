@@ -2174,8 +2174,8 @@ pub struct TtdMemoryArgs {
     pub address: String,
     /// Number of bytes in the range.
     pub size: u32,
-    /// Optional access filter: any combination of r(ead), w(rite), e(xecute), c(ode fetch).
-    /// Omit to report every access.
+    /// Optional access filter, as TTD takes it: `r`(ead), `w`(rite), `rw`, `e`(xecute), `rwe` or
+    /// `ec` (execute/change). Omit for `rwe`, every access.
     #[serde(default)]
     pub mode: Option<String>,
     /// Most accesses to return, in trace order (default 50, maximum 1000). The answer still counts
@@ -3529,11 +3529,15 @@ fn ttd_call_patterns(function: &str) -> Vec<String> {
 }
 
 /// The access kinds a `ttd_memory` mode asks for, in TTD's letters. A blank mode is every access
-/// rather than a filter that matches none.
+/// rather than a filter that matches none: `rwe`, and not all four letters, because TTD combines
+/// `c` (change) with `e` alone. Measured on ARM64, `rwec`, `rc`, `wc` and `c` were each refused with
+/// *"Only 'E' (Execute) can be combined with 'C' (Change)"*, and `ec` is a narrowing rather than a
+/// fourth kind: at a function the trace called 94 times, `e` and `rwe` found its 94 executes and
+/// `ec` one of them.
 fn ttd_access_letters(mode: Option<&str>) -> Result<String, String> {
     let mode = mode.map(str::trim).unwrap_or_default();
     if mode.is_empty() {
-        return Ok("rwec".into());
+        return Ok("rwe".into());
     }
     let mut letters = String::new();
     for letter in "rwec".chars() {
@@ -3546,7 +3550,7 @@ fn ttd_access_letters(mode: Option<&str>) -> Result<String, String> {
         .find(|c| !c.is_whitespace() && !"rwec".contains(c.to_ascii_lowercase()))
     {
         Some(other) => Err(format!(
-            "`mode` letter `{other}` is not one of r(ead), w(rite), e(xecute), c(ode fetch)"
+            "`mode` letter `{other}` is not one of r(ead), w(rite), e(xecute), c(hange)"
         )),
         None => Ok(letters),
     }
@@ -12244,8 +12248,8 @@ mod tests {
 
     #[test]
     fn a_ttd_memory_mode_is_ttds_letters_and_blank_is_every_access() {
-        assert_eq!(ttd_access_letters(None).unwrap(), "rwec");
-        assert_eq!(ttd_access_letters(Some("   ")).unwrap(), "rwec");
+        assert_eq!(ttd_access_letters(None).unwrap(), "rwe");
+        assert_eq!(ttd_access_letters(Some("   ")).unwrap(), "rwe");
         assert_eq!(ttd_access_letters(Some(" W r")).unwrap(), "rw");
         // A quote or a parenthesis was the old text path's hazard; here it is just not a letter.
         assert!(ttd_access_letters(Some("w\")\"")).is_err());

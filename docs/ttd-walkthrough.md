@@ -207,7 +207,7 @@ registers {}                              # r8 holds the format pointer
 | 3 — load + navigate | `open_trace`, `goto_position`, `go`/`reverse_go`, `step_into`/`step_back`, `set_breakpoint` |
 | 4.1 — Events widget | `ttd_events` (threads / modules / exceptions); double-click ≈ `goto_position` on an event's `.Position` |
 | 4.3 — Calls widget | `ttd_calls("mod!func")`, then `dx … .Count()` / `.Select(...)`; return-address filtering via `.Where(c => c.ReturnAddress …)` |
-| 4.4 — Memory widget | `ttd_memory(addr, size, "rwec")` |
+| 4.4 — Memory widget | `ttd_memory(addr, size)` — every read, write and execute; TTD refuses `"rwec"` |
 | anything else | `execute` (raw command) or `dx` (raw data-model/LINQ) |
 
 ## Gotchas

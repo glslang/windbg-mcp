@@ -2912,6 +2912,10 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// description gains 111 B saying a comma-separated list is listed together and that one name
 /// matching no symbol fails the whole query, moving the surface 185,691 -> 185,802 B. The ceiling
 /// retains 3,198 B (1.7%).
+///
+/// **`ttd_memory`'s masks stay under 189,000** (2026-12-15). `mode`'s description gains 29 B
+/// listing the six masks TTD takes, where it said any combination of four letters: the surface
+/// moves 185,802 -> 185,831 B and the ceiling retains 3,169 B (1.7%).
 const MODEL_VISIBLE_CEILING: usize = 189_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3180,6 +3184,9 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// where an output the return could not settle was read instead, moving the payload
 /// 576,018 -> 576,055 B. The model-visible surface does not move. The ceiling retains 9,945 B
 /// (1.7%).
+///
+/// **The same 29 B on the wire** (2026-12-15): `ttd_memory`'s masks move the payload
+/// 576,055 -> 576,084 B and the ceiling retains 9,916 B (1.7%).
 const WIRE_CEILING: usize = 586_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -24268,6 +24275,18 @@ fn ttd_queries_answer_with_the_fields_they_promise() {
     assert!(
         memory["total"].as_u64() >= Some(accesses.len() as u64) && memory["complete"] == true,
         "{memory}"
+    );
+    // With no `mode`, every access, so the reads above among them. It asked TTD for `rwec`, which
+    // TTD refuses — it combines `c` with `e` alone — so the query failed with no `mode` at all.
+    let every = server.tool_data(
+        "ttd_memory",
+        json!({ "session_id": session, "address": format!("0x{base:x}"), "size": 8 }),
+        TARGET_STEP,
+    );
+    assert_eq!(every["access"], "rwe", "{every}");
+    assert!(
+        every["complete"] == true && every["total"].as_u64() >= memory["total"].as_u64(),
+        "no `mode` is every access, the reads included: {every}"
     );
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);

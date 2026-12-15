@@ -2524,7 +2524,8 @@ pub struct TtdMemoryList {
     pub start: String,
     /// One past the last byte of the range.
     pub end: String,
-    /// The kinds asked for, in TTD's letters: `r`ead, `w`rite, `e`xecute, `c`ode fetch.
+    /// The kinds asked for, in TTD's letters: `r`ead, `w`rite, `e`xecute, and `c`hange, which TTD
+    /// takes only beside `e`.
     pub access: String,
     pub accesses: Vec<TtdMemoryAccessRecord>,
     pub total: u64,

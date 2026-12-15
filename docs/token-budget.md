@@ -347,8 +347,8 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-14** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g8ce882e5-dirty.7a3ba0c1` — the `ttd_calls` list fix before it was committed; they move
+   on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+geb44f4fc-dirty.6bfa8e2f` — the `ttd_memory` default fix before it was committed; they move
    with any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -363,12 +363,12 @@ None of these is a bug. They are recorded because they were invisible, and
    | `inspect` | 22 | 39,655 | 21.3% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 11 | 11,217 | 6.0% |
+   | `ttd` | 11 | 11,246 | 6.1% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 85 | 145,670 |
-   | `all` | 111 | 185,802 |
+   | *(absent)* | 85 | 145,699 |
+   | `all` | 111 | 185,831 |
    | `session,inspect,exec,crash` | 50 | 87,341 |
    | `session,inspect,crash` | 36 | 64,344 |
    | `crash` | 14 | 24,597 |
@@ -570,6 +570,12 @@ None of these is a bug. They are recorded because they were invisible, and
    **575,907 -> 576,018 B**, leaving 3,198 B and 9,982 B (1.7% each). These are
    `tests/golden/tool_budget.json` as re-recorded on **2026-12-14** by the executable reporting
    `initialize.serverInfo.version` as `0.25.0+g8ce882e5-dirty.7a3ba0c1`.
+
+   Listing the masks `ttd_memory` takes costs **29 B** of `mode`'s description, where it had said
+   any combination of four letters: the surface moves **185,802 -> 185,831 B** and the payload
+   **576,055 -> 576,084 B**, leaving 3,169 B and 9,916 B (1.7% each). These are
+   `tests/golden/tool_budget.json` as re-recorded on **2026-12-15** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+geb44f4fc-dirty.6bfa8e2f`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
