@@ -23934,7 +23934,19 @@ const RECORD_STEP: Duration = Duration::from_secs(120);
 /// Per test and per process, and emptied first, because [`recorded_trace`] identifies a recording
 /// by what is in the directory — a `.run` left by an earlier run of the same test would be read as
 /// this one's, and the assertion would be about the wrong file.
+///
+/// A name is taken once per process, and a second taker panics. The tier runs in parallel, so two
+/// tests given one name empty each other's directory mid-recording: the decode test and the
+/// command-line test both took `arguments`, and `TTD.exe` then reported success over a directory
+/// that no longer held its trace — in three of six parallel runs of the tier with item 144's test
+/// beside them, on 2026-12-15.
 fn recording_dir(what: &str) -> std::path::PathBuf {
+    static TAKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let fresh = TAKEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(what.to_string());
+    assert!(fresh, "two tests record into `{what}`; give each its own");
     let dir = std::env::temp_dir().join(format!(
         "windbg-mcp-smoke-ttd-{what}-{}",
         std::process::id()
@@ -24544,7 +24556,7 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "arguments") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "decode") else {
         return;
     };
 
