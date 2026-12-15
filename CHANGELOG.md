@@ -60,6 +60,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ttd_memory` with no `mode` reports every access instead of failing.** It asked TTD for `rwec`,
+  and TTD combines `c` — its execute/change filter, not code fetch as the description said — with
+  `e` alone, so every query without a `mode` failed with *"Only 'E' (Execute) can be combined with
+  'C' (Change)"*. It now asks for `rwe`. Measured on ARM64, `ec` narrows executes rather than adding
+  a kind: 1 of the 94 that `e` and `rwe` both found at one function. The description now lists the
+  masks TTD takes (`r`, `w`, `rw`, `e`, `rwe`, `ec`).
 - **`ttd_calls` lists every function a comma-separated `function` names.** The list was handed to
   TTD as one pattern, and TTD does not split it: measured on ARM64, `kernelbase!CreateFileW,
   kernelbase!WriteFile` returned the two `CreateFileW` calls alone under a `patterns` naming both.

@@ -17,7 +17,7 @@
 //!
 //! A group is *an activity*, not a subsystem: the tools you reach for while doing one kind of
 //! debugging. A caller reading a crash dump has no use for the eleven TTD tools or the twelve
-//! allocator ones, and pays 30,526 bytes for them at the start of every conversation.
+//! allocator ones, and pays 31,053 bytes for them at the start of every conversation.
 //!
 //! ```text
 //!   group        tools   bytes   what it is for
@@ -30,7 +30,7 @@
 //!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
-//!   ttd             11   11,217  recording, indexing and querying a Time Travel trace, its
+//!   ttd             11   11,246  recording, indexing and querying a Time Travel trace, its
 //!                                  console and where a value came from
 //!   ioctl           11   16,088  driver objects, IRP stacks, reachability, hazards, IOCTL maps,
 //!                                  references to an address, device security and the
