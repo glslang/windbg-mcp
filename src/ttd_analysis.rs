@@ -362,7 +362,8 @@ fn next_read_windows(
 
 /// The program's next access, on `call`'s thread, to the `width` bytes at `address` after `call`
 /// returned and before `until`: what tells a value the kernel wrote when the replay does not show
-/// it at the return (see [`ttd_args`]).
+/// it at the return (see [`ttd_args`]). Another thread's write before it is returned instead, as
+/// [`settling`] says.
 pub(crate) fn next_access(
     e: &DebugEngine,
     call: &TtdCall,
@@ -377,14 +378,21 @@ pub(crate) fn next_access(
     };
     for (from, to) in next_read_windows(call.end, until) {
         let accesses = e.ttd_accesses_in(address..address.saturating_add(width), from, to, mask)?;
-        if let Some(access) = accesses
-            .into_iter()
-            .find(|access| access.unique_thread_id == call.unique_thread_id)
-        {
+        if let Some(access) = settling(accesses, call.unique_thread_id) {
             return Ok(Some(access));
         }
     }
     Ok(None)
+}
+
+/// Of `accesses` in trace order, the one that says what `thread` next saw: its own first access,
+/// unless another thread wrote the bytes before that, in which case that write — which is not a
+/// read, so [`read_value`] takes no value from it. Another thread's read changes nothing and is
+/// passed over.
+fn settling(accesses: Vec<TtdMemoryAccess>, thread: u32) -> Option<TtdMemoryAccess> {
+    accesses
+        .into_iter()
+        .find(|access| access.unique_thread_id == thread || access.kind != TtdAccessKind::Read)
 }
 
 /// The `width` bytes at `address` as `access` read them: `None` unless it is a read of all of them.
@@ -3191,6 +3199,38 @@ mod tests {
             classify_handle(0xdead_0000_0000_0088, standard, 4),
             Stream::Stdout
         );
+    }
+
+    #[test]
+    fn a_next_read_is_the_threads_own_unless_another_thread_wrote_first() {
+        let access = |kind, thread, sequence| TtdMemoryAccess {
+            kind,
+            address: 0x1000,
+            size: 8,
+            value: sequence,
+            instruction: 0,
+            thread_id: thread,
+            unique_thread_id: thread,
+            start: TtdPosition { sequence, steps: 0 },
+            end: TtdPosition { sequence, steps: 1 },
+        };
+        let read = |thread, sequence| access(TtdAccessKind::Read, thread, sequence);
+        let write = |thread, sequence| access(TtdAccessKind::Write, thread, sequence);
+        let found = |accesses: Vec<TtdMemoryAccess>| {
+            settling(accesses, 1).map(|access| (access.unique_thread_id, access.start.sequence))
+        };
+        assert_eq!(
+            found(vec![read(2, 5), read(1, 6)]),
+            Some((1, 6)),
+            "another thread's read changes nothing"
+        );
+        assert_eq!(
+            found(vec![write(2, 5), read(1, 6)]),
+            Some((2, 5)),
+            "what the thread then reads is that write"
+        );
+        assert_eq!(found(vec![write(1, 5), read(1, 6)]), Some((1, 5)));
+        assert_eq!(found(vec![read(2, 5)]), None);
     }
 
     #[test]

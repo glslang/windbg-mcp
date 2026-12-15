@@ -26,7 +26,8 @@
 //! call, or does not read at one of them, is read again where the program next read it, and
 //! [`Argument::read_at`] says where. That read counts only before the thread's next system call,
 //! which could write the same address: the caller makes that bound, and on this fixture the
-//! program's read came before any. A buffer or string is not read again: the program reads one in
+//! program's read came before any. Nor does it count after another thread wrote the address, since
+//! what the program read then was that thread's value. A buffer or string is not read again: the program reads one in
 //! pieces, so no single read says what all of it held.
 //!
 //! **A declared size or count bounds every read of what it measures.** The metadata names, for a
@@ -530,7 +531,7 @@ impl Signature {
     /// The outputs, read at the return and compared with what they held at the call.
     ///
     /// `next` is the program's next read, after the return and on the call's thread, of `width`
-    /// bytes at an address, when nothing accessed them first: the value it read and where. It is
+    /// bytes at an address, when no other thread wrote them first: the value it read and where. It is
     /// asked only about an output of one value that the return cannot settle (see the module
     /// documentation).
     pub(crate) fn at_return(
