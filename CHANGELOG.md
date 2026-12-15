@@ -60,6 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ttd_calls` no longer takes another thread's write for what a call returned.** An output the
+  return could not settle is read where the call's thread next read it, and that read was taken
+  even when another thread had written the same bytes in between, so the value reported, and the
+  `read_at` beside it, could be that thread's. A write by another thread now ends the search and
+  leaves the output unsettled; another thread's read changes nothing and is still passed over.
+  Found in review of item 144's handle table, which settles its handles the same way. No output in
+  the TTD tier's fixture is written by another thread, so the rule is pinned by a unit test, and
+  the tier shows it settles every output it settled before.
 - **`ttd_memory` with no `mode` reports every access instead of failing.** It asked TTD for `rwec`,
   and TTD combines `c` — its execute/change filter, not code fetch as the description said — with
   `e` alone, so every query without a `mode` failed with *"Only 'E' (Execute) can be combined with
