@@ -457,6 +457,14 @@ pub enum EngineOp {
         limit: u32,
         patience_ms: u32,
     },
+    /// Code in `[start, end)` of a TTD replay that a recorded write produced before it ran, and
+    /// code that ran outside every image with no recorded write to it.
+    TtdWrittenCode {
+        start: u64,
+        end: u64,
+        limit: u32,
+        patience_ms: u32,
+    },
     /// Where the value of a location in a TTD replay came from, traced back writer by writer.
     TtdOrigin {
         #[serde(default)]
@@ -1089,6 +1097,7 @@ impl EngineOp {
             | Self::TtdEvents { patience_ms, .. }
             | Self::TtdConsole { patience_ms, .. }
             | Self::TtdOrigin { patience_ms, .. }
+            | Self::TtdWrittenCode { patience_ms, .. }
             | Self::Walk(WalkOp { patience_ms, .. })
             | Self::Reachability(ReachabilityOp { patience_ms, .. })
             | Self::DriverHazards { patience_ms, .. }
@@ -1712,6 +1721,12 @@ mod tests {
                 at: None,
                 location: OriginQuery::Register { name: "w8".into() },
                 max_steps: 32,
+                patience_ms: 0,
+            },
+            EngineOp::TtdWrittenCode {
+                start: 0,
+                end: u64::MAX,
+                limit: 50,
                 patience_ms: 0,
             },
             EngineOp::SkCallTraceArm {

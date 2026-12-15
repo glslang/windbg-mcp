@@ -83,7 +83,11 @@ pub(crate) fn halt_of(interruption: Interruption) -> WalkHalt {
 /// Bounded because a module whose symbols are deferred loads them on its first lookup, which a
 /// listing's own bound has stopped covering by then. Once the time is gone no lookup is made and
 /// the row keeps only its address.
-fn symbol_text(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>, address: u64) -> Option<String> {
+pub(crate) fn symbol_text(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    address: u64,
+) -> Option<String> {
     let symbol = e.symbol_at_bounded(address, budget()?).ok()?.value?;
     Some(match symbol.displacement {
         0 => symbol.name,

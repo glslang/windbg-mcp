@@ -11,6 +11,10 @@
 //!   working directory, written once and closed;
 //! * **where its unpacked code is**: a page allocated read-write, filled with a stub, made
 //!   executable and called;
+//! * **what code it wrote and then ran** (`FOLLOWUPS.md` item 146): that stub, patched once it
+//!   has run and run twice more, with a byte beside it that never runs; and two functions of its
+//!   own image patched in place, one after it has run, as a hook is, and one before, as a packer
+//!   unpacks into its own image;
 //! * **what its API calls were passed and returned** (`FOLLOWUPS.md` item 143): the file opened
 //!   twice — written, then read back in two `ReadFile`s, the first into a buffer the program
 //!   never reads — and two registry keys opened, one present and one absent, so a decoded
@@ -110,6 +114,7 @@ const SEC_RESERVE: u32 = 0x400_0000;
 const FILE_MAP_WRITE: u32 = 2;
 const PAGE_READWRITE: u32 = 0x04;
 const PAGE_EXECUTE_READ: u32 = 0x20;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
 /// The key [`ENCODED`] is XORed with.
 const KEY: u8 = 0x5A;
@@ -128,6 +133,34 @@ const STUB: [u8; 6] = [0xB8, 0x37, 0x13, 0x00, 0x00, 0xC3];
 /// `movz w0, #0x1337; ret` on A64.
 #[cfg(target_arch = "aarch64")]
 const STUB: [u8; 8] = [0xE0, 0x66, 0x82, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
+
+/// Where [`STUB`] is patched once it has run, and what with: `mov eax, 0x4242` on x86 and x64.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const PATCH: (usize, [u8; 4]) = (1, [0x42, 0x42, 0x00, 0x00]);
+
+/// `movz w0, #0x4242` on A64.
+#[cfg(target_arch = "aarch64")]
+const PATCH: (usize, [u8; 4]) = (0, [0x40, 0x48, 0x88, 0x52]);
+
+/// Where in the stub's page a byte is written that nothing runs: data beside code.
+const DATA_AT: usize = 0x800;
+
+/// What [`hooked_in_image`] is patched to once it has run: `mov eax, 0x2222; ret` on x86 and x64.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const HOOK: [u8; 6] = [0xB8, 0x22, 0x22, 0x00, 0x00, 0xC3];
+
+/// `movz w0, #0x2222; ret` on A64.
+#[cfg(target_arch = "aarch64")]
+const HOOK: [u8; 8] = [0x40, 0x44, 0x84, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
+
+/// What [`unpacked_in_image`] is patched to before it first runs: `mov eax, 0x4444; ret` on x86
+/// and x64.
+#[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
+const UNPACKED: [u8; 6] = [0xB8, 0x44, 0x44, 0x00, 0x00, 0xC3];
+
+/// `movz w0, #0x4444; ret` on A64.
+#[cfg(target_arch = "aarch64")]
+const UNPACKED: [u8; 8] = [0x80, 0x88, 0x88, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
 
 fn write(handle: Handle, bytes: &[u8]) {
     let mut written = 0u32;
@@ -325,8 +358,72 @@ fn run_unpacked_stub() -> u32 {
         VirtualProtect(page.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old);
         FlushInstructionCache(GetCurrentProcess(), page.cast(), STUB.len());
         let stub: extern "C" fn() -> u32 = std::mem::transmute(page);
-        stub()
+        let first = stub();
+        VirtualProtect(page.cast(), 0x1000, PAGE_READWRITE, &mut old);
+        for (i, byte) in PATCH.1.iter().enumerate() {
+            std::ptr::write_volatile(page.add(PATCH.0 + i), *byte);
+        }
+        std::ptr::write_volatile(page.add(DATA_AT), 0xCC);
+        VirtualProtect(page.cast(), 0x1000, PAGE_EXECUTE_READ, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), page.cast(), STUB.len());
+        std::hint::black_box(stub());
+        std::hint::black_box(stub());
+        first
     }
+}
+
+/// A function of this image that runs, then is patched in place and runs again, as a hooked one
+/// does.
+#[inline(never)]
+fn hooked_in_image() -> u32 {
+    std::hint::black_box(0x1111)
+}
+
+/// A function of this image patched before it ever runs, as code a packer unpacks into its own
+/// image is: these bytes never run.
+#[inline(never)]
+fn unpacked_in_image() -> u32 {
+    std::hint::black_box(0x3333)
+}
+
+/// Writes `bytes` over the start of the function at `code`, in this image's own code.
+///
+/// # Safety
+///
+/// `code` is a function of at least `bytes.len()` bytes that is not running, and `bytes` are a
+/// whole function of the same shape for this architecture.
+#[inline(never)]
+unsafe fn patch_in_image(code: *mut u8, bytes: &[u8]) {
+    // SAFETY: the caller's contract; the page is made writable first and its protection put back.
+    unsafe {
+        let mut old = 0u32;
+        VirtualProtect(code.cast(), bytes.len(), PAGE_EXECUTE_READWRITE, &mut old);
+        for (i, byte) in bytes.iter().enumerate() {
+            std::ptr::write_volatile(code.add(i), *byte);
+        }
+        VirtualProtect(code.cast(), bytes.len(), old, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), code.cast(), bytes.len());
+    }
+}
+
+/// Runs [`hooked_in_image`], hooks it and runs it again; unpacks [`unpacked_in_image`] and runs
+/// it.
+#[inline(never)]
+fn patch_own_image() -> (u32, u32, u32) {
+    let hooked: fn() -> u32 = hooked_in_image;
+    let unpacked: fn() -> u32 = unpacked_in_image;
+    let before = std::hint::black_box(hooked)();
+    // SAFETY: neither function is running, and each patch is a whole function of the `fn() ->
+    // u32` shape.
+    unsafe {
+        patch_in_image(hooked as *mut u8, &HOOK);
+        patch_in_image(unpacked as *mut u8, &UNPACKED);
+    }
+    (
+        before,
+        std::hint::black_box(hooked)(),
+        std::hint::black_box(unpacked)(),
+    )
 }
 
 /// Memory committed where the program asked for no reservation: a page committed with no base and
@@ -390,4 +487,5 @@ fn main() {
     let returned = run_unpacked_stub();
     write(stdout, format!("ttd-fixture: stub returned {returned:x}\n").as_bytes());
     commit_without_reserving();
+    std::hint::black_box(patch_own_image());
 }

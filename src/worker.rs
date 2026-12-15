@@ -4465,6 +4465,22 @@ fn execute(
                 max_steps as usize,
             )
         }
+        EngineOp::TtdWrittenCode {
+            start,
+            end,
+            limit,
+            patience_ms,
+        } => {
+            let clock = WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent());
+            crate::ttd_written::written_code(
+                e,
+                &|| clock.budget_ms(),
+                &|| clock.halt(),
+                start,
+                end,
+                limit as usize,
+            )
+        }
         EngineOp::Registers { all } => registers(e, all),
         EngineOp::WriteRegister {
             name,

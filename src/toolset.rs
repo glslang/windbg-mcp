@@ -30,8 +30,9 @@
 //!   exec            14   22,844  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
-//!   ttd             11   11,246  recording, indexing and querying a Time Travel trace, its
-//!                                  console and where a value came from
+//!   ttd             12   12,932  recording, indexing and querying a Time Travel trace, its
+//!                                  console, where a value came from and the code it wrote
+//!                                  and then ran
 //!   ioctl           11   16,088  driver objects, IRP stacks, reachability, hazards, IOCTL maps,
 //!                                  references to an address, device security and the
 //!                                  whole-driver survey
@@ -41,8 +42,8 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-14** and move with any edit to a description — the
-//! whole surface they are shares of is 111 tools, which is what the rows above sum to.
+//! Those bytes are a measurement of **2026-12-15** and move with any edit to a description — the
+//! whole surface they are shares of is 112 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
@@ -189,6 +190,7 @@ const GROUPS: &[Group] = &[
             "ttd_events",
             "ttd_console",
             "ttd_origin",
+            "ttd_written_code",
         ],
     },
     Group {
@@ -670,7 +672,7 @@ mod tests {
         assert!(set.includes("end_session"));
         assert!(!set.includes("ttd_calls"));
         assert!(!set.includes("debug_batch"));
-        assert_eq!(set.summary(), "14 of 111 tools (session, crash)");
+        assert_eq!(set.summary(), "14 of 112 tools (session, crash)");
     }
 
     #[test]
@@ -681,7 +683,7 @@ mod tests {
         assert!(!set.includes("disassemble"));
         assert_eq!(
             set.summary(),
-            "13 of 111 tools (session, backtrace, registers)"
+            "13 of 112 tools (session, backtrace, registers)"
         );
     }
 
@@ -793,7 +795,7 @@ mod tests {
         // Both name the tool and what is served, because those do not depend on who chose it.
         for said in [&run, &own] {
             assert!(said.contains("`debug_batch`"), "{said}");
-            assert!(said.contains("14 of 111 tools (session, crash)"), "{said}");
+            assert!(said.contains("14 of 112 tools (session, crash)"), "{said}");
         }
     }
 

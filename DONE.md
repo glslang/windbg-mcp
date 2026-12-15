@@ -207,7 +207,8 @@ reads — so the entry records the split as it was measured.
 - [Item 141](#141-dbgscope--windbg-mcp-the-ttd-query-tools-answer-in-prose-with-no-count--done-2026-12-14) — [dbgscope + windbg-mcp] The TTD query tools answer in prose with no count — done (2026-12-14)
 - [Item 145](#145-windbg-mcp-what-a-recorded-program-printed--done-2026-12-14) — [windbg-mcp] What a recorded program printed — done (2026-12-14)
 - [Item 143](#143-windbg-mcp-a-ttd-call-carries-its-argument-words-not-what-they-name--done-2026-12-14) — [windbg-mcp] A TTD call carries its argument words, not what they name — done (2026-12-14)
-- [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position--done-2026-12-15) — [windbg-mcp] A trace's handles and memory map are not answerable at a position — done (2026-12-14)
+- [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position--done-2026-12-15) — [windbg-mcp] A trace's handles and memory map are not answerable at a position — done (2026-12-15)
+- [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran--done-2026-12-15) — [windbg-mcp] Code a recorded program wrote and then ran — done (2026-12-15)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12391,3 +12392,82 @@ worker factories and wait-completion packets come from stubs outside the 46, and
 process allocated in this one, which is how an injected payload arrives, is invisible to calls
 this one made. A trace answer has no row for an address nothing recorded accounts for, rather than
 reporting it free.
+
+## 146. [windbg-mcp] Code a recorded program wrote and then ran — **done** (2026-12-15)
+
+**What happened.** Self-modifying and unpacked code was found by guessing a range and asking
+`ttd_memory` twice — once for writes, once for executes — then lining the two up by hand. The
+entry proposed pointing that pair at item 144's executable regions outside every image.
+
+**What landed** is `ttd_written_code` (`src/ttd_written.rs`), which needs no range and does not
+stop at images. It lists the trace's executes of new or changed code, reads the writes on the
+pages they ran on, and joins the two. Each block it returns is instructions of one version of
+some bytes that a recorded write produced before they ran: where they are, the image they are in
+if any, which version, when and on which thread they first ran, and the instructions that wrote
+them, with when. Code that ran outside every image with no recorded write to it is a second list.
+
+**Images are searched because the entry's plan would have missed the two commonest cases.** A
+packer like UPX unpacks into a section of its own image, and a hook patches one; both are written
+code inside an image. What the image boundary decides is only the second list: unwritten code in
+an image is the image's own, and outside every image it came from somewhere the recording does not
+hold — before it began, another process, the kernel, a mapped file — which is what a process
+another one injected code into looks like. Leaving that list out would answer such a trace with
+nothing.
+
+**Measured on the ARM64 bench, 2026-12-15**, on the analysis fixture:
+
+- **TTD's `c` is change, and `ec` is the query to start from.** With `e`, the stub's six executes
+  (two instructions, run three times); with `ec`, three: the first run of each instruction and the
+  patched one's first run after the patch, and not the unchanged `ret` again. Every row's access
+  type is `Execute` (dbgscope names the letter `code_fetch`). Across the whole trace, counted
+  through `dx`, `ec` gave 34,779 rows where `e` gave 742,895. Over `[0, u64::MAX)` it answers as over the 47-bit user range.
+- **A range query returns what overlaps it**: an execute at the page's start came back for
+  `[page+2, page+3)`. So a write that starts before a run and crosses into it is read.
+- **What costs is the writes, and the query count.** Reading a row costs 12 to 14 µs and a query
+  about 66 ms whatever it returns. Every write in the trace, in one query, was 107,074 rows in
+  1.3 s; one query per run of adjacent executed pages was 188 queries in 12.6 s; runs merged across
+  a mebibyte were 12 queries, 15 writes and 0.8 s. Most of a program's writes go to its stacks and
+  heaps, away from its code, so reading every write grows with how long it ran and reading only
+  the code's pages need not. Merged across 16 MiB it was
+  7 queries and 1,585 writes in 0.5 s, which is where the gap starts to pull data in.
+- **The answer**: four written blocks — the stub as versions 1 and 2, each named by the store
+  that wrote it; the hooked function of the fixture's own image as version 2; the function patched
+  before it first ran as version 1 — and none for the byte beside the stub that never ran. 35,257
+  rows read and 31 writes. One unwritten block that is not the program's: a single `ret` just past
+  `ntdll`'s image, which no module claims and `LdrpCallInitRoutine` called as a thread started.
+
+**How a version is counted, and why.** Per byte, from the earlier rows a row overlaps: none makes
+it version 1, otherwise one more than the highest. TTD's `ec` names a version of an *address*, and
+x86 code rewritten across instruction boundaries would start new instructions inside old ones; the
+overlap rule counts those as rewrites. A block is the instructions of one version, in one image or
+none, less than a page apart. The bytes a row ran are produced byte by byte by the last write to
+each before it ran, so a writer whose bytes were all overwritten before the run is not named.
+
+**What is left, and what it would take.**
+
+- **x86 and x64 are unmeasured**, for item 142's reason: this bench records ARM64 programs only.
+  That an x86 `ec` row is one instruction of its own length is assumed; the overlap rule is
+  written for it and unit-tested, not measured.
+- **A write the recording does not hold produces no block.** Code read into a buffer by the
+  kernel, mapped from a file, or written by another process is not written code; outside every
+  image it is in the unwritten list, and inside an image it is not listed at all.
+- **A program whose code is far larger than this fixture's** reads proportionally more `ec` rows
+  (12 to 14 µs each), and one whose code pages are scattered more than a mebibyte apart pays a
+  query per cluster. The answer says when the clock stopped it.
+
+The proposal this replaced, kept for the record:
+
+**What happens.** Self-modifying and unpacked code is found today by guessing a range and asking
+`ttd_memory` twice — once for writes, once for executes — then lining the two up by hand.
+
+- **What would close it:** for a range, the writes that preceded an execute of the same bytes —
+  writer position and instruction, first execute after it — so "this stub was written at A by B
+  and first ran at C" is one answer. With item 144's memory map it can be pointed at every
+  executable region outside an image instead of at a range the caller has to know.
+- **Why deferred:** item 141's typed accesses and item 144's memory map have landed; neither has
+  been joined to the other.
+- **Where it picks up:** item 141's typed `ttd_memory`, filtered by access kind, pointed at the
+  rows item 144's `virtual_memory` gives on a trace that are executable and outside every image.
+  Each such row names the call that allocated it, before which nothing was written there, and
+  the last call that changed its protection — a place to start looking rather than a bound, since
+  the writes can come before or after it.
