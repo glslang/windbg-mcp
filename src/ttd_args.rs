@@ -18,6 +18,17 @@
 //! preview of it, and not a structure that shows data through a pointer it holds (`WSABUF`), whose
 //! own bytes can stay the same while that data changes.
 //!
+//! **An output of one value is settled by the program's next read of it.** Whether the replay
+//! shows a kernel write at the return depends on the recording, not on the call: the fixture
+//! recorded alone shows `NtCreateFile`'s handle there every time, and recorded beside other
+//! recordings its handle read `NULL` at the return and the real one at the program's first read,
+//! four sequences on. So an output of up to 8 bytes that reads the same at the return as at the
+//! call, or does not read at one of them, is read again where the program next read it, and
+//! [`Argument::read_at`] says where. That read counts only before the thread's next system call,
+//! which could write the same address: the caller makes that bound, and on this fixture the
+//! program's read came before any. A buffer or string is not read again: the program reads one in
+//! pieces, so no single read says what all of it held.
+//!
 //! **A declared size or count bounds every read of what it measures.** The metadata names, for a
 //! parameter, the one holding its size in bytes or its count of elements, and every shape the
 //! table uses is one of these:
@@ -256,6 +267,41 @@ pub(crate) trait Machine {
     fn symbol(&self, address: u64) -> Option<String>;
 }
 
+/// The target as it read at the return, but for one output's bytes, as the program next read
+/// them.
+struct Overlay<'a> {
+    machine: &'a dyn Machine,
+    address: u64,
+    bytes: Vec<u8>,
+}
+
+impl Machine for Overlay<'_> {
+    fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+        let (start, end) = (
+            self.address,
+            self.address.saturating_add(self.bytes.len() as u64),
+        );
+        let last = address.checked_add(size as u64)?;
+        if address >= start && last <= end {
+            let at = (address - start) as usize;
+            return Some(self.bytes[at..at + size].to_vec());
+        }
+        let mut bytes = self.machine.read(address, size)?;
+        for (at, byte) in (address..).zip(bytes.iter_mut()) {
+            if (start..end).contains(&at) {
+                *byte = self.bytes[(at - start) as usize];
+            }
+        }
+        Some(bytes)
+    }
+    fn register(&self, name: &str) -> Option<u64> {
+        self.machine.register(name)
+    }
+    fn symbol(&self, address: u64) -> Option<String> {
+        self.machine.symbol(address)
+    }
+}
+
 /// A function's declared signature, found by the name TTD gives a call.
 pub(crate) struct Signature {
     function: &'static Function,
@@ -318,6 +364,9 @@ pub(crate) struct Argument {
     pub at_return: Option<String>,
     /// The output held the same bytes at the return as at the call, compared over all of it.
     pub unchanged: bool,
+    /// Where [`Self::at_return`] was read when it was not at the return: the program's next read
+    /// of the output (see the module documentation).
+    pub read_at: Option<String>,
     /// What an output pointed at when the call was made, kept to compare with the return.
     before: Option<Snapshot>,
     /// The size or count the argument's parameter declares, as it read at the call.
@@ -453,6 +502,7 @@ impl Signature {
                     meaning: None,
                     at_return: None,
                     unchanged: false,
+                    read_at: None,
                     before: None,
                     extent: None,
                 };
@@ -478,12 +528,18 @@ impl Signature {
     }
 
     /// The outputs, read at the return and compared with what they held at the call.
+    ///
+    /// `next` is the program's next read, after the return and on the call's thread, of `width`
+    /// bytes at an address, when nothing accessed them first: the value it read and where. It is
+    /// asked only about an output of one value that the return cannot settle (see the module
+    /// documentation).
     pub(crate) fn at_return(
         &self,
         words: &[Option<u64>],
         pointer: u64,
         machine: &dyn Machine,
         arguments: &mut [Argument],
+        next: &mut dyn FnMut(u64, u64) -> Option<(u64, String)>,
     ) {
         let decoder = Decoder {
             table: self.table,
@@ -519,7 +575,45 @@ impl Signature {
                 }
                 _ => false,
             };
+            // Bytes that changed across the call are the call's: the return already says.
+            let Some(width) = self.one_value(ty, extent, pointer) else {
+                continue;
+            };
+            if let (Some(before), Some(after)) = (&argument.before, &after)
+                && before.bytes != after.bytes
+            {
+                continue;
+            }
+            let Some((value, at)) = next(word, width) else {
+                continue;
+            };
+            let read = Overlay {
+                machine,
+                address: word,
+                bytes: value.to_le_bytes()[..width as usize].to_vec(),
+            };
+            let decoder = Decoder {
+                table: self.table,
+                pointer,
+                machine: &read,
+            };
+            argument.at_return = Some(decoder.argument(ty, word, extent));
+            argument.unchanged = argument
+                .before
+                .as_ref()
+                .is_some_and(|before| before.whole && before.bytes == read.bytes);
+            argument.read_at = Some(at);
         }
+    }
+
+    /// The width of an output that is one value of up to 8 bytes, which one read can settle.
+    fn one_value(&self, ty: &Ty, extent: Option<Extent>, pointer: u64) -> Option<u64> {
+        let (Ty::Ptr(inner), None) = (ty, extent) else {
+            return None;
+        };
+        self.table
+            .size(inner, pointer)
+            .filter(|size| (1..=8).contains(size))
     }
 
     /// The return value by its declared type, when it says more than the raw word.
@@ -1420,7 +1514,7 @@ mod tests {
             "an output means nothing at the call"
         );
         let at_return = Fake::default().bytes(0x16000, 0x2cu64.to_le_bytes());
-        signature.at_return(&words, 8, &at_return, &mut arguments);
+        signature.at_return(&words, 8, &at_return, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[4].at_return.as_deref(), Some("&0x2c"));
         assert!(!arguments[4].unchanged);
         assert_eq!(
@@ -1431,7 +1525,7 @@ mod tests {
         let nt = super::signature("ntdll!ZwCreateFile").expect("a Zw name finds its Nt signature");
         let words = [Some(0x16000)];
         let mut arguments = nt.at_call(&words, 8, &at_call);
-        nt.at_return(&words, 8, &at_call, &mut arguments);
+        nt.at_return(&words, 8, &at_call, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[0].at_return.as_deref(), Some("&NULL"));
         assert!(arguments[0].unchanged, "{arguments:#?}");
         assert_eq!(
@@ -1441,6 +1535,108 @@ mod tests {
         assert_eq!(
             nt.returned(0, 8, &at_call).as_deref(),
             Some("STATUS_SUCCESS")
+        );
+    }
+
+    /// Recorded beside other recordings, `NtCreateFile`'s handle read `NULL` at the return, as it
+    /// had at the call, and the real one where the program next read it. An output of one value
+    /// the return cannot settle is read there, and says where; one the return shows changed is
+    /// the return's.
+    #[test]
+    fn an_output_of_one_value_the_return_cannot_settle_is_read_where_the_program_next_read_it() {
+        let nt = signature("ntdll!NtCreateFile").unwrap();
+        let words = [Some(0x16000)];
+        let stale = Fake::default().bytes(0x16000, 0u64.to_le_bytes());
+        let mut asked = Vec::new();
+        let mut arguments = nt.at_call(&words, 8, &stale);
+        nt.at_return(&words, 8, &stale, &mut arguments, &mut |address, width| {
+            asked.push((address, width));
+            Some((0xfc, "1C3:48".into()))
+        });
+        assert_eq!(asked, [(0x16000, 8)]);
+        assert_eq!(arguments[0].at_return.as_deref(), Some("&0xfc"));
+        assert!(!arguments[0].unchanged);
+        assert_eq!(arguments[0].read_at.as_deref(), Some("1C3:48"));
+
+        // The program read back what was there before the call: unchanged, and known to be.
+        let mut arguments = nt.at_call(&words, 8, &stale);
+        nt.at_return(&words, 8, &stale, &mut arguments, &mut |_, _| {
+            Some((0, "1C3:48".into()))
+        });
+        assert_eq!(arguments[0].at_return.as_deref(), Some("&NULL"));
+        assert!(arguments[0].unchanged);
+        assert_eq!(arguments[0].read_at.as_deref(), Some("1C3:48"));
+
+        // No read to settle it: as the return showed it, and flagged.
+        let mut arguments = nt.at_call(&words, 8, &stale);
+        nt.at_return(&words, 8, &stale, &mut arguments, &mut |_, _| None);
+        assert_eq!(arguments[0].at_return.as_deref(), Some("&NULL"));
+        assert!(arguments[0].unchanged);
+        assert_eq!(arguments[0].read_at, None);
+
+        // Unreadable at the call: the return alone cannot say it changed.
+        let mut arguments = nt.at_call(&words, 8, &Fake::default());
+        nt.at_return(&words, 8, &stale, &mut arguments, &mut |_, _| {
+            Some((0xfc, "1C3:48".into()))
+        });
+        assert_eq!(arguments[0].at_return.as_deref(), Some("&0xfc"));
+        assert_eq!(arguments[0].read_at.as_deref(), Some("1C3:48"));
+
+        let written = Fake::default().bytes(0x16000, 0xd8u64.to_le_bytes());
+        let mut arguments = nt.at_call(&words, 8, &stale);
+        nt.at_return(&words, 8, &written, &mut arguments, &mut |_, _| {
+            panic!("asked although the return shows the call's write")
+        });
+        assert_eq!(arguments[0].at_return.as_deref(), Some("&0xd8"));
+        assert!(!arguments[0].unchanged);
+        assert_eq!(arguments[0].read_at, None);
+    }
+
+    /// A buffer is read in pieces, so it is never asked about; a count beside it is one value,
+    /// asked about at its own width.
+    #[test]
+    fn a_buffer_is_not_settled_by_one_read_and_a_count_is_at_its_width() {
+        let read = signature("kernelbase!ReadFile").unwrap();
+        let words = [Some(0x44), Some(0x15000), Some(7), Some(0x16000)];
+        let before = Fake::default()
+            .bytes(0x15000, [0u8; 16])
+            .bytes(0x16000, 0u32.to_le_bytes());
+        let mut asked = Vec::new();
+        let mut arguments = read.at_call(&words, 8, &before);
+        read.at_return(&words, 8, &before, &mut arguments, &mut |address, width| {
+            asked.push((address, width));
+            Some((0x1122_3344_0000_0007, "40:2".into()))
+        });
+        assert_eq!(asked, [(0x16000, 4)], "{arguments:#?}");
+        assert_eq!(arguments[3].at_return.as_deref(), Some("&7"));
+        assert_eq!(arguments[3].read_at.as_deref(), Some("40:2"));
+        assert!(arguments[1].unchanged, "the buffer, still flagged");
+        assert_eq!(arguments[1].read_at, None);
+    }
+
+    #[test]
+    fn an_overlay_replaces_only_the_bytes_it_covers() {
+        let fake = Fake::default().bytes(0x100, [1, 2, 3, 4, 5, 6, 7, 8]);
+        let read = Overlay {
+            machine: &fake,
+            address: 0x102,
+            bytes: vec![0xaa, 0xbb],
+        };
+        assert_eq!(
+            read.read(0x100, 8),
+            Some(vec![1, 2, 0xaa, 0xbb, 5, 6, 7, 8])
+        );
+        assert_eq!(read.read(0x103, 2), Some(vec![0xbb, 5]));
+        assert_eq!(read.read(0x200, 2), None);
+        let alone = Overlay {
+            machine: &Fake::default(),
+            address: 0x102,
+            bytes: vec![0xaa, 0xbb],
+        };
+        assert_eq!(
+            alone.read(0x102, 2),
+            Some(vec![0xaa, 0xbb]),
+            "what the program read needs nothing else to have read"
         );
     }
 
@@ -1464,7 +1660,7 @@ mod tests {
         let words = [Some(0x44), Some(0x15000), Some(7), Some(0)];
         let before = Fake::default().bytes(0x15000, [0u8; 16]);
         let mut arguments = read.at_call(&words, 8, &before);
-        read.at_return(&words, 8, &before, &mut arguments);
+        read.at_return(&words, 8, &before, &mut arguments, &mut |_, _| None);
         assert!(arguments[1].unchanged, "{arguments:#?}");
         assert_eq!(
             arguments[1].at_return.as_deref(),
@@ -1473,7 +1669,7 @@ mod tests {
         );
         let filled = Fake::default().bytes(0x15000, *b"payload\0\0\0\0\0\0\0\0\0");
         let mut arguments = read.at_call(&words, 8, &before);
-        read.at_return(&words, 8, &filled, &mut arguments);
+        read.at_return(&words, 8, &filled, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[1].at_return.as_deref(), Some("\"payload\""));
         assert!(!arguments[1].unchanged);
     }
@@ -1600,7 +1796,7 @@ mod tests {
                 .collect::<Vec<_>>(),
         );
         let mut arguments = get.at_call(&words, 8, &fake);
-        get.at_return(&words, 8, &fake, &mut arguments);
+        get.at_return(&words, 8, &fake, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[1].at_return.as_deref(), Some("\"X\""));
         assert!(
             arguments[1].unchanged,
@@ -1644,7 +1840,7 @@ mod tests {
             .wide(0x16000, "Value")
             .bytes(0x15000, [0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
             .bytes(0x18000, 4u32.to_le_bytes());
-        query.at_return(&words, 8, &after, &mut arguments);
+        query.at_return(&words, 8, &after, &mut arguments, &mut |_, _| None);
         assert_eq!(
             arguments[4].at_return.as_deref(),
             Some("00010203"),
@@ -1656,7 +1852,7 @@ mod tests {
             .wide(0x16000, "Value")
             .bytes(0x15000, [0u8; 16])
             .bytes(0x18000, 4u32.to_le_bytes());
-        query.at_return(&words, 8, &stale, &mut arguments);
+        query.at_return(&words, 8, &stale, &mut arguments, &mut |_, _| None);
         assert!(arguments[4].unchanged, "four bytes, all as they were");
         // Room for four, and the call answers with the sixteen it needed: the output is still
         // the four bytes the buffer has.
@@ -1669,7 +1865,7 @@ mod tests {
             .wide(0x16000, "Value")
             .bytes(0x15000, [7u8; 16])
             .bytes(0x18000, 16u32.to_le_bytes());
-        query.at_return(&words, 8, &needed, &mut arguments);
+        query.at_return(&words, 8, &needed, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[4].at_return.as_deref(), Some("07070707"));
 
         // No capacity read at the call: the sixteen the return holds is the size the call needed,
@@ -1678,7 +1874,7 @@ mod tests {
             .wide(0x16000, "Value")
             .bytes(0x15000, [7u8; 16]);
         let mut arguments = query.at_call(&words, 8, &unknown);
-        query.at_return(&words, 8, &needed, &mut arguments);
+        query.at_return(&words, 8, &needed, &mut arguments, &mut |_, _| None);
         let shown = arguments[4].at_return.as_deref().unwrap_or_default();
         assert!(!shown.contains("0707070707"), "{shown}");
 
@@ -1700,7 +1896,7 @@ mod tests {
             ("AB\0Z", "AB\0Y", true),
         ] {
             let mut arguments = get.at_call(&words, 8, &env(before));
-            get.at_return(&words, 8, &env(after), &mut arguments);
+            get.at_return(&words, 8, &env(after), &mut arguments, &mut |_, _| None);
             assert_eq!(
                 arguments[1].unchanged, unchanged,
                 "{before:?} -> {after:?}: {arguments:#?}"
@@ -1722,14 +1918,14 @@ mod tests {
             .bytes(0x15000, wsabuf)
             .bytes(0x17000, *b"xyz");
         let mut arguments = connect.at_call(&words, 8, &before);
-        connect.at_return(&words, 8, &after, &mut arguments);
+        connect.at_return(&words, 8, &after, &mut arguments, &mut |_, _| None);
         assert_eq!(arguments[4].at_return.as_deref(), Some("&\"xyz\""));
         assert!(!arguments[4].unchanged, "{arguments:#?}");
         let create = signature("ntdll!NtCreateFile").unwrap();
         let words = [None, None, None, Some(0x15000)];
         let status = Fake::default().bytes(0x15000, [0u8; 16]);
         let mut arguments = create.at_call(&words, 8, &status);
-        create.at_return(&words, 8, &status, &mut arguments);
+        create.at_return(&words, 8, &status, &mut arguments, &mut |_, _| None);
         assert!(
             arguments[3].unchanged,
             "an IO_STATUS_BLOCK shows only its own bytes"
@@ -1743,11 +1939,11 @@ mod tests {
         changed[64] = 1;
         let after = Fake::default().bytes(0x15000, changed);
         let mut arguments = read.at_call(&words, 8, &before);
-        read.at_return(&words, 8, &after, &mut arguments);
+        read.at_return(&words, 8, &after, &mut arguments, &mut |_, _| None);
         assert!(!arguments[1].unchanged, "{arguments:#?}");
         let words = [Some(0x44), Some(0x15000), Some(4), Some(0)];
         let mut arguments = read.at_call(&words, 8, &before);
-        read.at_return(&words, 8, &before, &mut arguments);
+        read.at_return(&words, 8, &before, &mut arguments, &mut |_, _| None);
         assert!(arguments[1].unchanged, "four bytes compared whole");
     }
 
@@ -1762,14 +1958,14 @@ mod tests {
         let fake = Fake::default().bytes(0x15000, info);
         let words = [Some(0x7000), Some(0x15000), Some(16)];
         let mut arguments = query.at_call(&words, 8, &fake);
-        query.at_return(&words, 8, &fake, &mut arguments);
+        query.at_return(&words, 8, &fake, &mut arguments, &mut |_, _| None);
         assert_eq!(
             arguments[1].at_return.as_deref(),
             Some("0102030405060708090a0b0c0d0e0f10")
         );
         let words = [Some(0x7000), Some(0x15000), Some(48)];
         let mut arguments = query.at_call(&words, 8, &fake);
-        query.at_return(&words, 8, &fake, &mut arguments);
+        query.at_return(&words, 8, &fake, &mut arguments, &mut |_, _| None);
         let whole = arguments[1].at_return.as_deref().unwrap();
         assert!(whole.contains("RegionSize="), "{whole}");
 

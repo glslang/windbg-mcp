@@ -11,6 +11,8 @@
 //! replay to do it, so all three run inside dbgscope's `ttd_excursion` and report where it put the
 //! replay back.
 
+use std::collections::HashMap;
+
 use dbgscope::dbgeng::{
     Bounded, DbgEngError, DebugEngine, Effect, Flow, Instruction, InstructionSet, Interruption,
     Operand, RegisterOperand, ReplayLanding, TtdAccessKind, TtdAccessMask, TtdCall, TtdEventKind,
@@ -189,6 +191,7 @@ fn decode_calls(
         // started on as well as the position, so that thread is put back first.
         let home = e.current_thread_system_id().ok();
         let machine = ReplayMachine { e, budget };
+        let mut system_calls = None;
         let mut decoded = Vec::new();
         let mut stopped = (None, None);
         for (index, signature) in &known {
@@ -196,7 +199,17 @@ fn decode_calls(
                 stopped = (Some(why), None);
                 break;
             }
-            match decode_call(e, &machine, set, pointer, pc, &calls[*index], signature) {
+            let call = &calls[*index];
+            match decode_call(
+                e,
+                &machine,
+                set,
+                pointer,
+                pc,
+                call,
+                &mut system_calls,
+                signature,
+            ) {
                 Ok(Some(call)) => decoded.push((*index, call)),
                 Ok(None) => {}
                 Err(error) => {
@@ -240,6 +253,138 @@ fn decode_calls(
     }))
 }
 
+/// Most system calls listed to bound a next read. Past the last one listed, an output is left as
+/// the return showed it.
+const SYSTEM_CALL_LIMIT: usize = 50_000;
+
+/// Where each thread's calls into `ntdll`'s system-call stubs start, as far as the listing reached:
+/// a value the kernel writes back is written by one, so a read after the thread's next one may be
+/// of what that call wrote.
+#[derive(Debug)]
+pub(crate) struct SystemCalls {
+    /// By unique thread id, in position order.
+    starts: HashMap<u32, Vec<TtdPosition>>,
+    /// The last start the listing speaks for, when it did not list them all.
+    reached: Option<TtdPosition>,
+}
+
+impl SystemCalls {
+    /// Every `ntdll!Nt*` call the recording made, up to [`SYSTEM_CALL_LIMIT`]. `None` when there is
+    /// no time to ask or the query failed, so that nothing is read past a return unbounded.
+    pub(crate) fn list(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>) -> Option<Self> {
+        let timeout = budget()?;
+        let listing = e
+            .ttd_calls(&["ntdll!Nt*"], SYSTEM_CALL_LIMIT, timeout)
+            .ok()?;
+        Some(Self::from_listing(&listing))
+    }
+
+    fn from_listing(listing: &TtdListing<TtdCall>) -> Self {
+        let whole = listing.complete && listing.records.len() as u64 == listing.total;
+        let reached = (!whole).then(|| {
+            listing.records.last().map_or(
+                TtdPosition {
+                    sequence: 0,
+                    steps: 0,
+                },
+                |call| call.start,
+            )
+        });
+        let mut starts: HashMap<u32, Vec<TtdPosition>> = HashMap::new();
+        for call in &listing.records {
+            starts
+                .entry(call.unique_thread_id)
+                .or_default()
+                .push(call.start);
+        }
+        Self { starts, reached }
+    }
+
+    /// Where `thread`'s first system call at or after `after` starts: `Some(None)` when it makes
+    /// none, and `None` when the listing does not reach far enough to say.
+    pub(crate) fn next(&self, thread: u32, after: TtdPosition) -> Option<Option<TtdPosition>> {
+        let found = self
+            .starts
+            .get(&thread)
+            .and_then(|starts| starts.iter().find(|start| **start >= after).copied());
+        match (found, self.reached) {
+            (Some(start), _) => Some(Some(start)),
+            (None, None) => Some(None),
+            (None, Some(_)) => None,
+        }
+    }
+}
+
+/// The windows a next read is looked for in after a return at `end`, cut at `until`: the rest of
+/// the return's sequence, the next fifteen, then up to 256 on, since the read is usually close and
+/// one never made costs every window.
+fn next_read_windows(
+    end: TtdPosition,
+    until: Option<TtdPosition>,
+) -> Vec<(TtdPosition, TtdPosition)> {
+    let at = |sequence: u64| TtdPosition { sequence, steps: 0 };
+    let edges = [
+        end,
+        at(end.sequence.saturating_add(1)),
+        at(end.sequence.saturating_add(16)),
+        at(end.sequence.saturating_add(256)),
+    ];
+    let mut windows = Vec::new();
+    for window in edges.windows(2) {
+        let from = window[0];
+        let to = until.map_or(window[1], |until| until.min(window[1]));
+        if to <= from {
+            break;
+        }
+        windows.push((from, to));
+    }
+    windows
+}
+
+/// The program's next access, on `call`'s thread, to the `width` bytes at `address` after `call`
+/// returned and before `until`: what tells a value the kernel wrote when the replay does not show
+/// it at the return (see [`ttd_args`]).
+pub(crate) fn next_access(
+    e: &DebugEngine,
+    call: &TtdCall,
+    address: u64,
+    width: u64,
+    until: Option<TtdPosition>,
+) -> Result<Option<TtdMemoryAccess>, DbgEngError> {
+    let mask = TtdAccessMask {
+        read: true,
+        write: true,
+        ..TtdAccessMask::default()
+    };
+    for (from, to) in next_read_windows(call.end, until) {
+        let accesses = e.ttd_accesses_in(address..address.saturating_add(width), from, to, mask)?;
+        if let Some(access) = accesses
+            .into_iter()
+            .find(|access| access.unique_thread_id == call.unique_thread_id)
+        {
+            return Ok(Some(access));
+        }
+    }
+    Ok(None)
+}
+
+/// The `width` bytes at `address` as `access` read them: `None` unless it is a read of all of them.
+pub(crate) fn read_value(access: &TtdMemoryAccess, address: u64, width: u64) -> Option<u64> {
+    if access.kind != TtdAccessKind::Read || access.size > 8 || width == 0 || width > 8 {
+        return None;
+    }
+    let offset = address.checked_sub(access.address)?;
+    if offset.checked_add(width)? > access.size {
+        return None;
+    }
+    let mask = if width == 8 {
+        u64::MAX
+    } else {
+        (1u64 << (width * 8)) - 1
+    };
+    Some((access.value >> (offset * 8)) & mask)
+}
+
 /// Makes the thread whose system id is `system` the current one, since a position's registers
 /// are the current thread's and a seek does not choose it. `false` when the session has no such
 /// thread.
@@ -263,7 +408,10 @@ fn select_thread(e: &DebugEngine, system: u32) -> Result<bool, DbgEngError> {
 /// read there, and — when it returned — its outputs and return value read at the end. `None` for
 /// a call the replay cannot be placed at the entry of, on the call's own thread: the convention
 /// says where the arguments are only there, and another thread's registers are not this call's.
-/// The flag says whether every argument's word was read.
+/// The flag says whether every argument's word was read. An output the return cannot settle is
+/// read where the program next read it, before the thread's next system call: `system_calls` is
+/// listed the first time one is needed, and shared by every call decoded.
+#[allow(clippy::too_many_arguments)]
 fn decode_call(
     e: &DebugEngine,
     machine: &ReplayMachine,
@@ -271,6 +419,7 @@ fn decode_call(
     pointer: u64,
     pc: &str,
     call: &TtdCall,
+    system_calls: &mut Option<Option<SystemCalls>>,
     signature: &ttd_args::Signature,
 ) -> Result<Option<DecodedCall>, DbgEngError> {
     use ttd_args::Machine as _;
@@ -286,7 +435,29 @@ fn decode_call(
         if signature.reads_at_return(pointer) {
             e.ttd_seek(call.end)?;
             if select_thread(e, call.thread_id)? {
-                signature.at_return(&words, pointer, machine, &mut arguments);
+                let mut failed = None;
+                let mut next = |address: u64, width: u64| {
+                    let until = system_calls
+                        .get_or_insert_with(|| SystemCalls::list(e, machine.budget))
+                        .as_ref()?
+                        .next(call.unique_thread_id, call.end)?;
+                    match next_access(e, call, address, width, until) {
+                        Ok(access) => access.and_then(|access| {
+                            Some((
+                                read_value(&access, address, width)?,
+                                access.start.to_string(),
+                            ))
+                        }),
+                        Err(error) => {
+                            failed.get_or_insert(error);
+                            None
+                        }
+                    }
+                };
+                signature.at_return(&words, pointer, machine, &mut arguments, &mut next);
+                if let Some(error) = failed {
+                    return Err(error);
+                }
             }
         }
         returned = signature.returned(raw, pointer, machine);
@@ -299,6 +470,7 @@ fn decode_call(
             meaning: argument.meaning,
             at_return: argument.at_return,
             unchanged: argument.unchanged,
+            read_at: argument.read_at,
         })
         .collect();
     Ok(Some((arguments, returned, complete)))
@@ -385,15 +557,19 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
         ));
         for argument in call.arguments.iter().flatten() {
             if let Some(at_return) = &argument.at_return {
-                out.push_str(&format!(
-                    "{:>28}{} at return: {at_return}{}\n",
-                    "",
-                    argument.name,
-                    if argument.unchanged {
-                        " (unchanged since the call: the recording may not hold the write)"
-                    } else {
-                        ""
+                let note = match (&argument.read_at, argument.unchanged) {
+                    (Some(at), false) => format!(" (as the program next read it, at {at})"),
+                    (Some(at), true) => {
+                        format!(" (unchanged since the call, as the program next read it at {at})")
                     }
+                    (None, true) => {
+                        " (unchanged since the call: the recording may not hold the write)".into()
+                    }
+                    (None, false) => String::new(),
+                };
+                out.push_str(&format!(
+                    "{:>28}{} at return: {at_return}{note}\n",
+                    "", argument.name,
                 ));
             }
         }
@@ -2996,6 +3172,117 @@ mod tests {
             classify_handle(0xdead_0000_0000_0088, standard, 4),
             Stream::Stdout
         );
+    }
+
+    #[test]
+    fn a_next_read_counts_only_where_it_read_the_whole_output() {
+        let access = |kind, address, size, value| TtdMemoryAccess {
+            kind,
+            address,
+            size,
+            value,
+            instruction: 0,
+            thread_id: 1,
+            unique_thread_id: 1,
+            start: TtdPosition {
+                sequence: 1,
+                steps: 0,
+            },
+            end: TtdPosition {
+                sequence: 1,
+                steps: 1,
+            },
+        };
+        let read = |address, size, value| access(TtdAccessKind::Read, address, size, value);
+        assert_eq!(read_value(&read(0x100, 8, 0xd8), 0x100, 8), Some(0xd8));
+        assert_eq!(
+            read_value(&read(0x100, 8, 0x1122_3344_5566_7788), 0x104, 4),
+            Some(0x1122_3344),
+            "the upper half of a wider read"
+        );
+        assert_eq!(
+            read_value(&read(0x104, 4, 0xd8), 0x100, 8),
+            None,
+            "its upper half"
+        );
+        assert_eq!(
+            read_value(&read(0x100, 4, 0xd8), 0x100, 8),
+            None,
+            "its lower half"
+        );
+        assert_eq!(
+            read_value(&access(TtdAccessKind::Write, 0x100, 8, 0xd8), 0x100, 8),
+            None,
+            "written over before it was read"
+        );
+    }
+
+    #[test]
+    fn a_next_read_is_bounded_by_the_threads_next_system_call_as_far_as_they_were_listed() {
+        let at = |sequence: u64, steps: u64| TtdPosition { sequence, steps };
+        let call = |start: TtdPosition, thread: u32| TtdCall {
+            function: "ntdll!NtClose".into(),
+            function_address: 0,
+            return_address: 0,
+            return_value: Some(0),
+            parameters: vec![],
+            thread_id: thread,
+            unique_thread_id: thread,
+            start,
+            end: start,
+        };
+        let listing = |records: Vec<TtdCall>, total: u64, complete: bool| TtdListing {
+            total,
+            complete,
+            cut_short: None,
+            records,
+        };
+        let calls = vec![call(at(3, 0), 1), call(at(4, 0), 2), call(at(9, 0), 1)];
+
+        let all = SystemCalls::from_listing(&listing(calls.clone(), 3, true));
+        assert_eq!(all.next(1, at(2, 1)), Some(Some(at(3, 0))));
+        assert_eq!(
+            all.next(1, at(3, 1)),
+            Some(Some(at(9, 0))),
+            "not thread 2's"
+        );
+        assert_eq!(all.next(1, at(9, 1)), Some(None), "none after: unbounded");
+        assert_eq!(all.next(2, at(4, 1)), Some(None));
+
+        // Cut by the limit: the listing speaks for the calls it reached and no further.
+        let cut = SystemCalls::from_listing(&listing(calls.clone(), 7, true));
+        assert_eq!(cut.next(1, at(3, 1)), Some(Some(at(9, 0))));
+        assert_eq!(
+            cut.next(1, at(9, 1)),
+            None,
+            "past what was listed: not known"
+        );
+        assert_eq!(cut.next(2, at(4, 1)), None);
+        let stopped = SystemCalls::from_listing(&listing(calls, 3, false));
+        assert_eq!(stopped.next(2, at(4, 1)), None, "a query cut short");
+    }
+
+    #[test]
+    fn the_windows_a_next_read_is_looked_for_in_stop_at_the_bound() {
+        let at = |sequence: u64, steps: u64| TtdPosition { sequence, steps };
+        assert_eq!(
+            next_read_windows(at(0x10, 1), None),
+            [
+                (at(0x10, 1), at(0x11, 0)),
+                (at(0x11, 0), at(0x20, 0)),
+                (at(0x20, 0), at(0x110, 0))
+            ]
+        );
+        assert_eq!(
+            next_read_windows(at(0x10, 1), Some(at(0x14, 0))),
+            [(at(0x10, 1), at(0x11, 0)), (at(0x11, 0), at(0x14, 0))]
+        );
+        assert_eq!(
+            next_read_windows(at(0x10, 1), Some(at(0x10, 9))),
+            [(at(0x10, 1), at(0x10, 9))],
+            "a system call in the return's own sequence"
+        );
+        assert!(next_read_windows(at(0x10, 1), Some(at(0x10, 1))).is_empty());
     }
 
     #[test]

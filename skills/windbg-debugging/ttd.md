@@ -55,7 +55,9 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   (`"ntdll!Nt*"`). A call to one of about 190 known Win32 and `Nt*` APIs — files, registry,
   processes, memory, modules, pipes, network, crypto — also comes back decoded: every argument by
   name, strings read, flags named, outputs read again at the return, the return value named
-  (`NO_ERROR`, `STATUS_OBJECT_NAME_NOT_FOUND`). An output marked `unchanged` read the same at the
+  (`NO_ERROR`, `STATUS_OBJECT_NAME_NOT_FOUND`). An output of one value (a handle, a size) that
+  the replay does not show changed at the return is read where the program next read it, and
+  `read_at` says where. An output marked `unchanged` and with no `read_at` read the same at the
   return as at the call; for a buffer the kernel filled that usually means the recording does not
   hold the write, not that nothing was written — `ttd_memory` with `mode: "r"` on the buffer finds
   where the program first read it, and what it read. `decode: false` gives the words alone.

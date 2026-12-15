@@ -58,6 +58,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records, so it changes too. `ttd_memory`'s `mode` is refused unless it is TTD's letters `r`, `w`,
   `e` and `c`.
 
+### Fixed
+
+- **`ttd_calls` lists every function a comma-separated `function` names.** The list was handed to
+  TTD as one pattern, and TTD does not split it: measured on ARM64, `kernelbase!CreateFileW,
+  kernelbase!WriteFile` returned the two `CreateFileW` calls alone under a `patterns` naming both.
+  Each name is now its own pattern, and TTD lists the calls to all of them in trace order. Every
+  comma splits, including one inside a template's `<>`, because a list such as `app!pair<*,app!g`
+  leaves a `<` open before a comma that does separate two names, and TTD given that as one pattern
+  listed `g`'s calls and none of `pair`'s. A template instance whose name has a comma is named by
+  a wildcard instead (`app!pair<u64*`); given whole, its halves match no symbol and the query
+  fails.
+- **`ttd_calls` could decode a handle the kernel wrote back as the `NULL` it held before the
+  call.** Decoded outputs were read at the call's return, and whether the replay shows a kernel
+  write there depends on the recording: the TTD tier's fixture recorded alone shows
+  `NtCreateFile`'s handle at the return every time, and recorded beside other recordings — as the
+  tier runs by default — it read `NULL` there in six of eight runs, with the real handle at the
+  program's first read four sequences on. An output of one value up to 8 bytes that reads the same
+  at the return as at the call is now read where the program next read it on the call's thread,
+  and the argument's new `read_at` gives that position. The read counts only if it comes before
+  the thread's next system call through `ntdll`, since that call could have written the same
+  address: in both runs that hid a handle, the program's read came before any. A buffer or string
+  is still read at the return and flagged `unchanged`.
+
 ## [0.25.0] - 2026-12-05
 
 ### Added
@@ -243,15 +266,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **`ttd_calls` lists every function a comma-separated `function` names.** The list was handed to
-  TTD as one pattern, and TTD does not split it: measured on ARM64, `kernelbase!CreateFileW,
-  kernelbase!WriteFile` returned the two `CreateFileW` calls alone under a `patterns` naming both.
-  Each name is now its own pattern, and TTD lists the calls to all of them in trace order. Every
-  comma splits, including one inside a template's `<>`, because a list such as `app!pair<*,app!g`
-  leaves a `<` open before a comma that does separate two names, and TTD given that as one pattern
-  listed `g`'s calls and none of `pair`'s. A template instance whose name has a comma is named by
-  a wildcard instead (`app!pair<u64*`); given whole, its halves match no symbol and the query
-  fails.
 - **The dbgscope pin follows the dependency update that contains the scoped process/thread APIs,**
   rather than the pre-rebase commit from its merged feature branch. That update also moves
   dbgscope's coordinated `windows` / `windows-core` pair to 0.101.0. The newer COM implementation
