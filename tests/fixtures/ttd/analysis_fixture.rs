@@ -62,6 +62,22 @@ unsafe extern "system" {
     fn VirtualProtect(address: *mut c_void, size: usize, protect: u32, old: *mut u32) -> i32;
     fn FlushInstructionCache(process: Handle, address: *const c_void, size: usize) -> i32;
     fn GetCurrentProcess() -> Handle;
+    fn CreateFileMappingW(
+        file: Handle,
+        attributes: *mut c_void,
+        protect: u32,
+        size_high: u32,
+        size_low: u32,
+        name: *const u16,
+    ) -> Handle;
+    fn MapViewOfFile(
+        mapping: Handle,
+        access: u32,
+        offset_high: u32,
+        offset_low: u32,
+        size: usize,
+    ) -> *mut c_void;
+    fn UnmapViewOfFile(address: *const c_void) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -89,6 +105,9 @@ const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as i32 as isize;
 const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const MEM_COMMIT_AND_RESERVE: u32 = 0x3000;
+const MEM_COMMIT: u32 = 0x1000;
+const SEC_RESERVE: u32 = 0x400_0000;
+const FILE_MAP_WRITE: u32 = 2;
 const PAGE_READWRITE: u32 = 0x04;
 const PAGE_EXECUTE_READ: u32 = 0x20;
 
@@ -310,6 +329,40 @@ fn run_unpacked_stub() -> u32 {
     }
 }
 
+/// Memory committed where the program asked for no reservation: a page committed with no base and
+/// `MEM_COMMIT` alone, which the kernel reserves as well; and a view of a section created
+/// `SEC_RESERVE`, which is reserved until a page is committed into it.
+#[inline(never)]
+fn commit_without_reserving() {
+    // SAFETY: each page written is committed first; the view is unmapped and the section closed
+    // once, and the page left committed is never freed.
+    unsafe {
+        let alone =
+            VirtualAlloc(std::ptr::null_mut(), 0x2000, MEM_COMMIT, PAGE_READWRITE) as *mut u8;
+        if !alone.is_null() {
+            std::ptr::write_volatile(alone, 1);
+        }
+        let section = CreateFileMappingW(
+            usize::MAX as Handle,
+            std::ptr::null_mut(),
+            PAGE_READWRITE | SEC_RESERVE,
+            0,
+            0x1_0000,
+            std::ptr::null(),
+        );
+        if section.is_null() {
+            return;
+        }
+        let view = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, 0) as *mut u8;
+        if !view.is_null() {
+            VirtualAlloc(view.cast(), 0x1000, MEM_COMMIT, PAGE_READWRITE);
+            std::ptr::write_volatile(view, 1);
+            UnmapViewOfFile(view.cast());
+        }
+        CloseHandle(section);
+    }
+}
+
 fn main() {
     // SAFETY: standard handles are queried, never closed.
     let (stdout, stderr) = unsafe {
@@ -336,4 +389,5 @@ fn main() {
 
     let returned = run_unpacked_stub();
     write(stdout, format!("ttd-fixture: stub returned {returned:x}\n").as_bytes());
+    commit_without_reserving();
 }

@@ -25073,6 +25073,97 @@ fn ttd_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls()
     // It frees nothing it was not seen allocating, so the map's count is its own, not the handles'.
     assert_eq!(map["recorded"]["unmatched"], 0, "{map}");
 
+    // Memory committed where no reservation was asked for. A page committed with no base and
+    // `MEM_COMMIT` alone, which the kernel reserves as well: an allocation of its own, with a base.
+    // And a view of a section created `SEC_RESERVE`: reserved until a page is committed into it,
+    // and then only that page. Every region is read before any is asserted, so a failing run
+    // prints them all.
+    let commits = calls_where(&allocs, "flAllocationType", "MEM_COMMIT");
+    let given = |call: &Value| {
+        argument(call, "lpAddress")["value"]
+            .as_str()
+            .and_then(hex)
+            .filter(|address| *address != 0)
+    };
+    let alone = commits
+        .iter()
+        .find(|call| given(call).is_none())
+        .expect("the page committed with no base is listed");
+    let into_view = commits
+        .iter()
+        .find(|call| given(call).is_some())
+        .expect("the page committed into the view is listed");
+    let page_alone = alone["returned"]
+        .as_str()
+        .and_then(hex)
+        .expect("an address");
+    let view = given(into_view).expect("an address");
+    let region_at = |server: &mut Server, address: u64| {
+        recorded_state(
+            server,
+            &session,
+            "virtual_memory",
+            json!({ "address": format!("{address:#x}") }),
+        )
+    };
+    goto(&mut server, &session, &alone["end"]);
+    let committed_alone = region_at(&mut server, page_alone);
+    goto(&mut server, &session, &into_view["start"]);
+    let reserved_view = region_at(&mut server, view);
+    goto(&mut server, &session, &into_view["end"]);
+    let committed_page = region_at(&mut server, view);
+    let reserved_rest = region_at(&mut server, view + 0x1000);
+
+    let region = &committed_alone["regions"][0];
+    assert_eq!(
+        region["allocation_base"].as_str().and_then(hex),
+        Some(page_alone),
+        "its own allocation: {committed_alone}"
+    );
+    assert_eq!(region["state"], "committed", "{committed_alone}");
+    assert_eq!(region["kind"], "private", "{committed_alone}");
+    assert_eq!(
+        region["allocation_protection"]["flags"],
+        json!(["read_write"]),
+        "{committed_alone}"
+    );
+    let region = &reserved_view["regions"][0];
+    assert_eq!(
+        region["base"].as_str().and_then(hex),
+        Some(view),
+        "{reserved_view}"
+    );
+    assert_eq!(
+        region["state"], "reserved",
+        "nothing committed yet: {reserved_view}"
+    );
+    assert_eq!(region["kind"], "mapped", "{reserved_view}");
+    assert!(region["protection"].is_null(), "{reserved_view}");
+    assert_eq!(
+        region["allocation_protection"]["flags"],
+        json!(["read_write"]),
+        "{reserved_view}"
+    );
+    let region = &committed_page["regions"][0];
+    assert_eq!(region["state"], "committed", "{committed_page}");
+    assert_eq!(
+        region["end"].as_str().and_then(hex),
+        Some(view + 0x1000),
+        "the one page committed: {committed_page}"
+    );
+    assert_eq!(
+        region["allocation_base"].as_str().and_then(hex),
+        Some(view),
+        "{committed_page}"
+    );
+    let region = &reserved_rest["regions"][0];
+    assert_eq!(region["state"], "reserved", "{reserved_rest}");
+    assert_eq!(
+        region["allocation_base"].as_str().and_then(hex),
+        Some(view),
+        "{reserved_rest}"
+    );
+
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);
 }

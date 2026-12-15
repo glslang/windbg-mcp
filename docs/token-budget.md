@@ -348,7 +348,7 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g4437239e-dirty.ab9a9e8f` — item 144's branch after its first review round; they move with
+   `0.25.0+g4437239e-dirty.1f9e9164` — item 144's branch after its first review round; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -584,7 +584,7 @@ None of these is a bug. They are recorded because they were invisible, and
    `recorded` block — add 2,593 B of output schema to those 766 B, moving the payload
    **576,084 -> 579,443 B** and leaving 6,557 B (1.1%). These are `tests/golden/tool_budget.json`
    as re-recorded on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g4437239e-dirty.ab9a9e8f` — item 144's branch after its first review round.
+   `0.25.0+g4437239e-dirty.1f9e9164` — item 144's branch after its first review round.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
