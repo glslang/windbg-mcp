@@ -81,6 +81,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address: in both runs that hid a handle, the program's read came before any. A buffer or string
   is still read at the return and flagged `unchanged`.
 
+- **`ttd_calls` left a hidden output unsettled when ntdll's own helpers ran before the program
+  read it.** The next read that settles an output counts only before the thread's next system
+  call, and those were found by listing `ntdll!Nt*`, which also matches ntdll's `Ntdll*` helpers.
+  Measured on ARM64, `NtdllpFreeStringRoutine` ran four steps after `NtOpenKey` returned and before
+  the program read the handle it wrote. Those helpers are no longer counted, and each thread's
+  system calls are now ordered by where they start rather than by the listing's order. Item 144's
+  handle table exposed this: its answer stayed incomplete in 4 of 13 parallel runs of the TTD tier.
+
 ## [0.25.0] - 2026-12-05
 
 ### Added

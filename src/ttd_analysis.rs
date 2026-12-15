@@ -291,11 +291,19 @@ impl SystemCalls {
             )
         });
         let mut starts: HashMap<u32, Vec<TtdPosition>> = HashMap::new();
-        for call in &listing.records {
+        for call in listing
+            .records
+            .iter()
+            .filter(|call| names_a_system_call(&call.function))
+        {
             starts
                 .entry(call.unique_thread_id)
                 .or_default()
                 .push(call.start);
+        }
+        // Each thread's first call after a return is found by its start, not the listing's order.
+        for starts in starts.values_mut() {
+            starts.sort_unstable();
         }
         Self { starts, reached }
     }
@@ -313,6 +321,17 @@ impl SystemCalls {
             (None, Some(_)) => None,
         }
     }
+}
+
+/// Whether a function `ntdll!Nt*` matched is a system call. ntdll's own helpers named `Ntdll*`
+/// match it too and are not: measured on ARM64, `NtdllpFreeStringRoutine` ran four steps after
+/// `NtOpenKey` returned and before the program read the handle it wrote, so counting it as a
+/// system call left that handle unsettled.
+fn names_a_system_call(function: &str) -> bool {
+    let name = function.rsplit_once('!').map_or(function, |(_, name)| name);
+    !name
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ntdll"))
 }
 
 /// The windows a next read is looked for in after a return at `end`, cut at `until`: the rest of
@@ -3258,8 +3277,25 @@ mod tests {
             "past what was listed: not known"
         );
         assert_eq!(cut.next(2, at(4, 1)), None);
-        let stopped = SystemCalls::from_listing(&listing(calls, 3, false));
+        let stopped = SystemCalls::from_listing(&listing(calls.clone(), 3, false));
         assert_eq!(stopped.next(2, at(4, 1)), None, "a query cut short");
+
+        // ntdll's own helpers match `ntdll!Nt*` and are not system calls.
+        let helper = TtdCall {
+            function: "ntdll!NtdllpFreeStringRoutine".into(),
+            ..call(at(2, 5), 1)
+        };
+        let with_helper = vec![calls[0].clone(), helper, calls[2].clone()];
+        let with_helper = SystemCalls::from_listing(&listing(with_helper, 3, true));
+        assert_eq!(with_helper.next(1, at(2, 1)), Some(Some(at(3, 0))));
+        assert!(names_a_system_call("ntdll!NtOpenKey") && names_a_system_call("NtClose"));
+        assert!(!names_a_system_call("ntdll!NtdllpAllocateStringRoutine"));
+        assert!(!names_a_system_call("NTDLL!NTDLLDEFWINDOWPROC_W"));
+
+        // Listed out of order, a thread's next call is still the earliest after the return.
+        let shuffled = vec![calls[2].clone(), calls[1].clone(), calls[0].clone()];
+        let shuffled = SystemCalls::from_listing(&listing(shuffled, 3, true));
+        assert_eq!(shuffled.next(1, at(2, 1)), Some(Some(at(3, 0))));
     }
 
     #[test]
