@@ -28,11 +28,13 @@ under `~/Library/Caches/com.apple.python`, not beside the source.
 
 **Evidence stays out of the repository and out of temporary folders.** Relative paths in the
 skill's commands are relative to the skill directory. A relative `--out` therefore writes
-Microsoft binaries and PDBs into the checkout, where `git diff HEAD` does not see them and
-`git status` is the only thing that does. Commit only what
-[the acceptance record](../../docs/cve-patch-diff-acceptance.md) already commits: normalised
-captures under `docs/samples/`, with opaque IDs and temporary paths rewritten, and no DLLs, PDBs
-or credentials. Anything under `/private/tmp` is lost to routine cleanup. The BinDiff build behind
+Microsoft binaries and PDBs into the checkout, where `git diff HEAD` does not see them. Plain
+`git status` lists a DLL but not a PDB, driver or executable, because `.gitignore` excludes
+`*.pdb`, `*.sys` and `*.exe`; `git status --ignored` shows them too. Commit the kinds of file
+[the acceptance record](../../docs/cve-patch-diff-acceptance.md) commits under `docs/samples/`,
+such as its acquisition evidence (source URLs, hashes, download manifests) and normalised
+captures with opaque IDs and temporary paths rewritten. Never commit DLLs, PDBs or credentials.
+Anything under `/private/tmp` is lost to routine cleanup. The BinDiff build behind
 that record was lost that way, and the next CVE run had to rebuild it before it could compare
 anything.
 
