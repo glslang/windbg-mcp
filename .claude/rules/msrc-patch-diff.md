@@ -19,8 +19,12 @@ the server never serves.
 **CI lints its Markdown and runs none of its Python.** `skills/**/*.md` is in the markdownlint
 globs; no workflow runs `scripts/test_evidence.py`. Run the tests from the skill directory with
 `python3 -B -m unittest discover -s scripts`. For a new test, invert the condition it covers in a
-throwaway copy and watch it fail. Use `-B`: a source file swapped back with its old mtime can make
-Python run the stale `.pyc`.
+throwaway copy and watch it fail. Run the copy with
+`python3 -B -X pycache_prefix="$(mktemp -d)" -m unittest discover -s scripts`. `-B` only stops
+`.pyc` files from being written. A cached one whose recorded mtime and size match a same-size
+mutant still runs instead of the mutant, so the test stays green and the mutation looks missed.
+Deleting `__pycache__` does not reliably prevent this: Apple's `/usr/bin/python3` keeps its cache
+under `~/Library/Caches/com.apple.python`, not beside the source.
 
 **Evidence stays out of the repository and out of temporary folders.** Relative paths in the
 skill's commands are relative to the skill directory. A relative `--out` therefore writes
