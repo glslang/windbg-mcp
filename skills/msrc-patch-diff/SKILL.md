@@ -154,6 +154,13 @@ A CVE comparison does not authorize loading the candidate driver, resuming a tar
 or creating an exploit trigger. If no suitable module/session is available, keep
 live handoff `not_run` and complete the static report.
 
+A debugger host of another architecture cannot supply a process running the selected
+build, and loading the downloaded file into one would execute it. `open_dump` of the
+selected build's file gives an image target whose module carries the same identity.
+A guarded read there that equals the file's bytes, plus the other build's refusal,
+exercises coordinate translation and the identity guard without executing anything.
+Record it as a separate image-file handoff item, never as the live one.
+
 Cancellation, edit/rebase/close races, restart and quit while active are separate
 opt-in checks on disposable views. A completed diff does not pass them. Native
 Ultimate acceptance stays `tentative` unless an actual run becomes available;
