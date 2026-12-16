@@ -45,16 +45,23 @@ is the selected model for this defensive patch-comparison workflow.
    product's Microsoft update history, as of the research date. Exclude Insider
    and optional previews. Record KBs, dates, OS builds and source links. File version
    ordering, PE timestamps and index upload dates do not establish release order.
-   A component's file version need not equal the OS build.
+   A component's file version need not equal the OS build. When the pair carries a
+   byte-identical component, for example back-to-back out-of-band updates, record
+   the shared SHA-256 as the result instead of running a comparison on it.
 4. Check whether the pair crosses the fix boundary. If both include the fix, retain
    the requested stable comparison and add the first fixed update versus its last
    applicable stable predecessor. Label the two purposes. MSRC's `Supercedence`
    is a candidate predecessor, not proof of adjacency or an unpatched component.
-   Explain intervening previews, backports or ambiguity.
+   Explain intervening previews, backports or ambiguity. A preview immediately
+   before the fixed update may be compared with it as a third, labelled narrowing
+   pair, which separates that preview's changes from the fixed update's own.
 5. Identify filenames from MSRC affected files, Microsoft KB file lists, package
    manifests or component documentation. If MSRC names only a subsystem, label
    inferred files as **candidates**. Changes in a cumulative update do not by
-   themselves identify the CVE fix.
+   themselves identify the CVE fix. The helper's `timeline` lists every indexed
+   update of one lane with each file hash, so it shows which files of a subsystem
+   changed hash at the boundary. A changed hash can still be a rebuild with
+   identical code.
 
 Read [references/acquisition.md](references/acquisition.md) for commands, package
 fallbacks and the worked CVE-2026-83498 example.
@@ -82,7 +89,21 @@ identity and hash. Finish analysis with `wait_for_analysis` for each companion I
 
 Check `similarity_status` for the optional ABI-compatible export helper and
 user-installed BinDiff. Follow the companion's setup if either is missing; do not
-switch to Ultimate or install BinDiff implicitly.
+switch to Ultimate or install BinDiff implicitly. Binary Ninja's bundled
+`libbindiff_similarity.dylib` is its native provider, not the BinDiff 8 CLI that
+the external backend runs, so ask `similarity_status` instead of inferring either
+from installed files. On 6.0.10905 Personal, `similarity_status` reports the native
+backend unavailable and requiring Ultimate. Without a backend the comparison is
+`not_run`; report any substitute diff separately, outside acceptance. The
+[acquisition reference](references/acquisition.md#external-bindiff-build) has the
+source and rebuild steps for the BinDiff 8 CLI used in acceptance.
+
+If the companion's listener does not start, read **WinDbg MCP > Status**. After a
+companion update it will not start while BN's user `site-packages` holds other
+versions of its pinned dependencies. Resolve them, or use a disposable user
+directory, then restart BN. `pip install --target` leaves the replaced version's
+`*.dist-info` folder behind, so `importlib.metadata` then finds both versions;
+remove the old one.
 
 - Record capabilities, input identities, hashes and generations. For acceptance,
   also capture function names/types/comments, defined types and analysis bytes
@@ -109,6 +130,15 @@ Write `report.md` and a JSON manifest beside raw MSRC records, release evidence,
 download manifests and comparison captures. Include reproducible commands, backend
 versions, changed-function coordinates and limitations. Treat observed text/control
 flow changes as candidates until independently tied to the CVE.
+
+One update often fixes several CVEs in one binary. List the other CVEs in the same
+CVRF document for that component, and match change sites against them by CWE and
+CVSS vector before naming one. Say which CVEs no site accounts for, and which
+advisory details, such as an FAQ's trigger, no site explains. A newly added WIL
+feature flag (`__WilFeatureTraits_Feature_<id>` with its `__private_IsEnabled`
+call) gating a check marks a staged fix site. A changed function with an unchanged
+instruction count often differs only in WPP message numbers or line-number
+constants: those locate the edited source file and are not fixes.
 
 Record each acceptance item as `passed`, `failed`, `not_run` or `tentative`, with
 artifact paths. Creating the skill or downloading files does not pass comparison

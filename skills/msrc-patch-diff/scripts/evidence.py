@@ -147,17 +147,89 @@ def inventory_rows(data, arch, windows, kb):
     return sorted(rows, key=lambda row: row["sha256"])
 
 
-def inventory(args):
-    name = filename(args.filename)
-    kb = checked(args.kb.upper(), r"KB[0-9]+", "KB")
-    url = f"{INDEX[args.arch]}/by_filename_compressed/{name}.json.gz"
+def indexed_lanes(data, arch):
+    return sorted(
+        {
+            lane
+            for entry in data.values()
+            if entry.get("fileInfo", {}).get("machineType") == MACHINES[arch]
+            for lane in entry.get("windowsVersions", {})
+        }
+    )
+
+
+def timeline_rows(data, arch, windows):
+    """Every indexed update of one lane carrying this file, oldest first."""
+    rows = []
+    for sha, entry in data.items():
+        info = entry.get("fileInfo", {})
+        if info.get("machineType") != MACHINES[arch]:
+            continue
+        for lane, updates in entry.get("windowsVersions", {}).items():
+            for kb, update in updates.items():
+                meta = update.get("updateInfo", {})
+                if windows != lane and windows not in meta.get("otherWindowsVersions", []):
+                    continue
+                checked(sha, r"[a-f0-9]{64}", "index SHA-256")
+                rows.append(
+                    {
+                        "kb": kb,
+                        "release_date": meta.get("releaseDate"),
+                        "heading": meta.get("heading"),
+                        "indexed_windows": lane,
+                        "sha256": sha,
+                        "file_version": info.get("version"),
+                    }
+                )
+    rows.sort(key=lambda row: (str(row["release_date"]), row["kb"], row["sha256"]))
+    previous = None
+    for row in rows:
+        row["changed_from_previous_row"] = previous is not None and row["sha256"] != previous
+        previous = row["sha256"]
+    return rows
+
+
+def load_index(name, arch, out):
+    url = f"{INDEX[arch]}/by_filename_compressed/{name}.json.gz"
     raw, final = fetch(url, MAX_METADATA)
-    (args.out / "index.json.gz").write_bytes(raw)
+    (out / "index.json.gz").write_bytes(raw)
     with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
         data = stream.read(MAX_METADATA + 1)
     if len(data) > MAX_METADATA:
         raise ValueError("decompressed metadata exceeded size limit")
-    rows = inventory_rows(json.loads(data), args.arch, args.windows, kb)
+    return json.loads(data), provenance(url, final, raw)
+
+
+def timeline(args):
+    name = filename(args.filename)
+    data, source = load_index(name, args.arch, args.out)
+    rows = timeline_rows(data, args.arch, args.windows)
+    save_json(
+        args.out / "timeline.json",
+        {
+            "filename": name,
+            "architecture": args.arch,
+            "windows": args.windows,
+            "source": source,
+            "note": "index metadata: confirm order and Preview/OOB labels in Microsoft's update history",
+            "rows": rows,
+        },
+    )
+    for row in rows:
+        mark = "*" if row["changed_from_previous_row"] else " "
+        print(f"{mark} {row['release_date']} {row['kb']} {row['sha256'][:12]} "
+              f"{row['file_version']} | {row['heading']}")
+    if not rows:
+        raise ValueError(
+            f"no {args.windows} rows; indexed lanes: {', '.join(indexed_lanes(data, args.arch)) or 'none'}"
+        )
+
+
+def inventory(args):
+    name = filename(args.filename)
+    kb = checked(args.kb.upper(), r"KB[0-9]+", "KB")
+    data, source = load_index(name, args.arch, args.out)
+    rows = inventory_rows(data, args.arch, args.windows, kb)
     save_json(
         args.out / "inventory.json",
         {
@@ -165,7 +237,7 @@ def inventory(args):
             "architecture": args.arch,
             "windows": args.windows,
             "kb": kb,
-            "source": provenance(url, final, raw),
+            "source": source,
             "entries": rows,
         },
     )
@@ -174,7 +246,8 @@ def inventory(args):
     )
     if not rows:
         raise ValueError(
-            "exact artifact missing from index; consult the Microsoft package/file list"
+            "exact artifact missing from index; consult the Microsoft package/file list "
+            f"(indexed lanes: {', '.join(indexed_lanes(data, args.arch)) or 'none'})"
         )
 
 
@@ -281,15 +354,21 @@ def main():
     inv.add_argument("--arch", choices=INDEX, required=True)
     inv.add_argument("--windows", required=True)
     inv.add_argument("--kb", required=True)
+    tl = commands.add_parser("timeline")
+    tl.add_argument("filename")
+    tl.add_argument("--arch", choices=INDEX, required=True)
+    tl.add_argument("--windows", required=True)
     dl = commands.add_parser("download")
     dl.add_argument("--inventory", type=Path, required=True)
     dl.add_argument("--sha256", required=True)
-    for command in (ms, inv, dl):
+    for command in (ms, inv, tl, dl):
         command.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         args.out.mkdir(parents=True, mode=0o700, exist_ok=False)
-        {"msrc": msrc, "inventory": inventory, "download": download}[args.command](args)
+        {"msrc": msrc, "inventory": inventory, "timeline": timeline, "download": download}[
+            args.command
+        ](args)
     except (ValueError, KeyError, TypeError, OSError, urllib.error.URLError) as error:
         print(f"{args.command} failed: {error}", file=sys.stderr)
         return 1
