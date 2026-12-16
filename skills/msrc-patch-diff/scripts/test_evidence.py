@@ -226,6 +226,35 @@ class EvidenceTests(unittest.TestCase):
             len(evidence.inventory_rows(data, "x64", "11-24H2", "KB123")), 2
         )
 
+    def test_timeline_orders_lane_updates_and_marks_hash_changes(self):
+        def update(date, shared=()):
+            return {"updateInfo": {"releaseDate": date, "heading": date,
+                                   "otherWindowsVersions": list(shared)}}
+
+        data = {
+            "a" * 64: {
+                "fileInfo": {"machineType": 0x8664, "version": "1"},
+                "windowsVersions": {"11-24H2": {
+                    "KB2": update("2026-06-09"), "KB3": update("2026-06-23")}},
+            },
+            "b" * 64: {
+                "fileInfo": {"machineType": 0x8664, "version": "2"},
+                "windowsVersions": {"11-24H2": {"KB4": update("2026-07-14", ["11-25H2"])}},
+            },
+            "c" * 64: {
+                "fileInfo": {"machineType": 0xAA64, "version": "2"},
+                "windowsVersions": {"11-24H2": {"KB4": update("2026-07-14")}},
+            },
+        }
+        rows = evidence.timeline_rows(data, "x64", "11-24H2")
+        self.assertEqual([r["kb"] for r in rows], ["KB2", "KB3", "KB4"])
+        self.assertEqual(
+            [r["changed_from_previous_row"] for r in rows], [False, False, True]
+        )
+        self.assertEqual([r["kb"] for r in evidence.timeline_rows(data, "x64", "11-25H2")], ["KB4"])
+        self.assertEqual(evidence.timeline_rows(data, "x64", "11-23H2"), [])
+        self.assertEqual(evidence.indexed_lanes(data, "arm64"), ["11-24H2"])
+
     def test_symbol_url_uses_padded_timestamp_and_unpadded_image_size(self):
         self.assertEqual(
             evidence.symbol_url("A.DLL", {"timestamp": 0x123AB, "virtualSize": 0x3000}),
