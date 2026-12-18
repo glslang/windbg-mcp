@@ -35,10 +35,9 @@ right.**
   waits on `Session::execution_changed`, which is what the filing task moves. Nothing touches that
   watch when a run *starts* unless `reader` says so — so without the bump in its `Resumed` arm the
   call sleeps until the run **ends**, answers `running: true` about a run that is over, and reports
-  no bound left. That shipped in this branch's second draft, when a `select!` over both signals
-  became "read the milestone, then wait on the slot", and **every ordering test still passed**: the
-  one that sends the milestone and the reply together is satisfied whichever wakes it. What caught
-  it was CI's debugger tier, as a call that took exactly as long as its target ran. The assertion
+  no bound left. **Every ordering test passes without the bump** — the one that sends the milestone
+  and the reply together is satisfied whichever wakes it; CI's debugger tier shows it as a call
+  that takes exactly as long as its target runs. The assertion
   that states the property is `a_run_is_handed_back_while_the_target_is_still_moving` — it sends
   the milestone and **no** reply, so a call that waits on the stop cannot pass it.
 
@@ -93,7 +92,7 @@ or never started, and there is no third outcome where the teardown waits.
 
 **The same door is closed on EOF**, which is the path with the sharper version of the reason. When
 the supervisor dies the worker's reader falls out of its loop and asks the engine to release the
-target, waiting `ABRUPT_EXIT_RELEASE` — five seconds, against a run that may have an hour left. So
+target, waiting `ABRUPT_EXIT_RELEASE` — eight seconds, against a run that may have an hour left. So
 that path calls `stop_resuming` too, before it queues the release. Without it the wait expires
 against a worker that is working perfectly and the process exits with the target never released:
 exactly the halted live kernel that release exists to prevent, on the one path where nobody is left
@@ -147,10 +146,9 @@ the one place a bar can be used, so a bar for a job that already ran is kept for
 one `u64`, against the alternative of tracking which jobs *have* run, which is the same set the
 other way up.
 
-**Both of those were mine, one commit apart, and they are the same mistake.** Reasoning about the
-sequence a caller intends rather than the states that can actually arrive: ids arrive in allocation
-order, and a break arrives while its run is still queued. Neither survived contact with "what if
-this task is descheduled here".
+**Both of those are the same mistake**: reasoning about the sequence a caller intends rather than
+the states that can actually arrive. Ids need not arrive in allocation order, and a break need not
+arrive while its run is still queued — ask "what if this task is descheduled here".
 
 **And the outcome is a variant, not a `bool`, because its two readers ask different questions.**
 `Output::raised` carries `proto::Interrupted`. `break_in.requested` asks *is this run going to
@@ -211,8 +209,8 @@ budget ran out.
 `execution_moved()`. `start_execution` waits on the *slot* and reads the channel at the top of its
 loop, so a bump published first can wake it on another runtime thread while the channel is still
 empty — it finds nothing, sees the run still going, consumes the only notification and sleeps until
-the run **ends**. That is the same bug this branch shipped once already, arriving the second time
-through a two-line ordering rather than a missing wake. `answer_one_resume` mirrors the order for
+the run **ends** — the missing-bump bug above, reached through a two-line ordering rather than a
+missing wake. `answer_one_resume` mirrors the order for
 that reason: a double that publishes differently has stopped standing in for the thing it doubles.
 
 **The stop's typed half rides on `Output::stop`, not `Output::data`.** Same shape and reason as

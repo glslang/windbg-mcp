@@ -63,12 +63,11 @@ last built into `target\release`, the checkout moves without rebuilding, and a `
 guest updates neither. A fresh timestamp on a binary built from a branch nobody remembers is
 indistinguishable from a current one.
 
-**Re-measuring means stopping the service**, because it holds `target\release\windbg-mcp.exe` open
-and a build otherwise fails at the final replace with `Access is denied (os error 5)` — after
-compiling successfully, so it reads as a flake. `sc stop windbg-mcp`, build, `sc start windbg-mcp`.
-Check free space first (`Get-PSDrive C`): this guest fills up, and a release build that runs out
-dies inside `rustc-LLVM ERROR: IO failure on output stream`, which names no disk.
-`target\debug\incremental` is the usual culprit and is regenerable and git-ignored.
+**Re-measuring means rebuilding and restarting the service**, because it holds
+`target\release\windbg-mcp.exe` open and a build otherwise fails at the final replace with
+`Access is denied (os error 5)` — after compiling successfully, so it reads as a flake. Follow
+*The service shape* in `.claude/CLAUDE.md`: it checks for live sessions before the stop, uses
+`sc.exe` (bare `sc` is `Set-Content` in PowerShell), and covers the free-space check.
 
 And **a narrowed surface must be captured from a listener serving that spec.** Filtering a full
 `tools/list` by name leaves the cross-references the server strips for a client that cannot see the

@@ -9,8 +9,8 @@ paths:
 
 Two files, not one. A tool is declared in `src/server.rs` as always, and its name also goes in a
 **group** in `src/toolset.rs` — the table behind `--tools`, which advertises a named subset of the
-surface because 70% of the 75,547-byte tool surface is prose a model needs and cannot be trimmed
-(`docs/token-budget.md` finding 8).
+surface because most of the tool surface is prose a model needs and cannot be trimmed
+(`docs/token-budget.md` finding 8; `docs/tool-surface.md` has the current sizes).
 
 Forgetting the second half fails in the one direction nothing would notice: the *default* surface
 is every tool, so the new tool works everywhere you would try it, and it is missing only from a
@@ -20,8 +20,9 @@ There is no such thing as a tool in two groups, and a group named after a tool i
 test, because `Toolset::parse` resolves group names first and would decide it silently.
 
 Four rules worth knowing before touching it. **`session` is in every surface** whatever the spec
-says, because every other tool routes by a `session_id` this server alone issues — so `--tools
-crash` is thirteen tools and 11,714 B is the floor. **Output schemas carry no prose at all**
+says, because every other tool routes by a `session_id` this server alone issues — so the
+`session` group is the floor of every surface (`docs/tool-surface.md` has the counts and bytes).
+**Output schemas carry no prose at all**
 (`src/schema.rs`): declare one with `schema::constraints_of`, never rmcp's `schema_for_output`, or
 the tool ships every doc comment in its `$defs` closure and the wire ceiling notices. That call is
 also what supplies the root `type: "object"` a discriminated union does not generate and rmcp does

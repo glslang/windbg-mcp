@@ -71,30 +71,15 @@ the same question in a doc and in a guard. The rest about the code share **one**
 a **read**, not a grep, so if you are about to reason about a subsystem from search results alone,
 open the rule first.
 
-**They share a scope because per-rule scoping was measured and did not pay.** Review on
-[#285](https://github.com/glslang/windbg-mcp/pull/285) filed **nine** findings that were one file
-whose editor a rule binds and whose `paths:` did not name it, spread across rounds one to nine, and
-six more were found by enumerating rather than waiting for the next round. There was no end to them
-because this crate's files are entangled: every tool call crosses `server.rs`, `engine.rs`,
-`proto.rs` and `worker.rs`, so most rules bind most of them. Measured at the restructure, against
-the 72,396 bytes of all eight then, `engine.rs` already loaded
-**89%**, `worker.rs` and `server.rs` 69%, `proto.rs` 62%. Eleven hand-maintained lists were buying
-11–38% on the files anyone actually edits, at a review round for each one that was wrong. One scope
-buys that back by leaving nothing to get wrong. Where the laziness still pays is the other axis, and
-it is untouched: a session that touches no Rust never loads the code rules at all, and picks up at
-most the narrow ones. Measured after round twelve: **77,169 B** against **6,496 B** —
-a measurement rather than an invariant, since any edit to a rule moves it, and the second of those
-figures was already stale by 30 bytes when first written here, and staler again since
-`measurement-provenance.md` grew the code scope. **Both predate `secure-kernel-live.md`**, and
-rather than restate them from a definition nobody wrote down, here is one that says what it
-counts: a `src/**/*.rs` edit loads the ten code rules plus `measurement-provenance.md`, which is
-**97,109 B** measured 2026-10-10. How many narrow rules fire is
-deliberately not stated: the globs intersect (`examples/README.md` matches two rules, `build.rs` **twelve** — ten code rules, `cargo-and-dependencies.md` and `measurement-provenance.md`; counted from the frontmatter 2026-10-10, and it said eleven for nine code rules before `secure-kernel-live.md` was added),
-and two attempts to give the exact composition were both wrong, one in the commit that fixed the
-other. `/handoff` carries the method and what went wrong with it.
+**They share a scope because per-rule scoping was measured and did not pay**: every tool call
+crosses `server.rs`, `engine.rs`, `proto.rs` and `worker.rs`, so most code rules bind most code
+files, and hand-maintained per-rule lists kept missing a file a rule binds. The saving that still
+pays is the other axis: a session that touches no Rust never loads the code rules. The globs
+intersect, so do not state how many rules a given file loads; `/handoff` carries the
+measurements and what went wrong with them.
 
-So the *Covers* column is the index. The ten are split by **subject**, not by which files trip
-them — read it to pick the one you want.
+So the *Covers* column is the index. The ten code rules are split by **subject**, not by which
+files trip them — read it to pick the one you want.
 
 | Rule (`.claude/rules/`) | Loads when you touch | Covers |
 |---|---|---|
@@ -290,9 +275,9 @@ running. The procedure is:
    git -C <repo> status --short
    ```
    **Read that first and stop if it prints anything.** `reset --hard` discards uncommitted tracked
-   work without asking, and a shared bench's tree is dirty more often than not — this session put
-   files there with `scp` repeatedly. Checking *after* the reset, which this step did until review
-   caught it, cannot report what the reset destroyed: it shows a clean tree and calls it safe.
+   work without asking, and a shared bench's tree is often dirty — files copied there with `scp`,
+   for one. Checking *after* the reset cannot report what the reset destroyed: it shows a clean
+   tree and calls it safe.
    Commit, stash or copy the work aside, then:
    ```console
    git -C <repo> fetch <url> <branch-or-sha>
@@ -300,7 +285,7 @@ running. The procedure is:
    git -C <repo> log --oneline -1
    ```
    `&&` is deliberately not used to chain these: it is a PowerShell 7 operator and a parse error in
-   5.1, which is the shell this section's reader may well be in — the same trap as `sc` below.
+   5.1, which is the shell this section's reader may well be in — the same trap as `sc` above.
    Fetch **over HTTPS by URL**: this guest's `origin` is an SSH remote with no key on it, so a plain
    `git fetch` fails with *"make sure you have the correct access rights"* — which reads as a
    permissions problem and is a missing key. Giving the URL avoids reconfiguring their remote
@@ -313,11 +298,11 @@ running. The procedure is:
    `--install-service`, which is why `README.md`'s install ends `Start-Service windbg-mcp`; the
    *path* it was installed from is the machine-specific half, and `sc.exe qc` prints that.
 4. **Check free space before building.** This guest fills up, and the failure names a compiler bug
-   rather than a disk (`rustc-LLVM ERROR: IO failure on output stream`). Measured today:
+   rather than a disk (`rustc-LLVM ERROR: IO failure on output stream`). Measured 2026-09-18:
    **2.0 GB** free against a 9.79 GB `target\debug\incremental`; deleting that one directory —
    regenerable, git-ignored, and *not* `target\release`, which is the service's image — gave
    11.0 GB back.
-5. **`cd <repo>` first, then `cargo build --release`.** No rename: the path is free. 34.7s here.
+5. **`cd <repo>` first, then `cargo build --release`.** No rename: the path is free.
    The `git -C <repo>` above updates that checkout **without changing the shell's directory**, so a
    bare `cargo build` run from anywhere else either finds no manifest or — worse — builds a
    different checkout and restarts the service on it. The staging paths below are relative to
@@ -385,9 +370,8 @@ This project is also installable as a user-scope Claude Code plugin (`windbg-mcp
 is a snapshot of the last *published* release and does **not** track working-tree edits.
 
 **Which server your session is talking to is a property of the setup, so this file does not say —
-`claude mcp list` does.** It has now been wrong twice by asserting one: it claimed a local build,
-then an HTTP service on a forwarded loopback port, and on the bench that wrote this sentence it is a
-**stdio** command. All three are ordinary. The plugin's own manifest
+`claude mcp list` does.** A local stdio build, the plugin, and an HTTP service on a forwarded
+loopback port are all ordinary. The plugin's own manifest
 ([`.claude-plugin/plugin.json`](../.claude-plugin/plugin.json)) declares **stdio**, running
 `${CLAUDE_PLUGIN_ROOT}/target/release/windbg-mcp.exe` — but the same binary serves HTTP under
 `--listen`, as a foreground listener or a service, reached directly or through a forward, and a host
