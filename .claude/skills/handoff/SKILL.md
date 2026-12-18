@@ -19,7 +19,7 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   it loads only when Claude reads a file it covers. A new subsystem note goes in the rule whose
   **subject** it belongs to; the scope is not part of that choice, for the reason below.
 
-  **`paths:` is one shared scope for the nine code rules, and that is a decision rather than
+  **`paths:` is one shared scope for the ten code rules, and that is a decision rather than
   laziness.** Each was first scoped to the files named in its own title, which is the natural thing
   to do and was wrong fifteen times: nine filed as review findings across rounds one to nine of
   [#285](https://github.com/glslang/windbg-mcp/pull/285), six more found by enumerating rather than
@@ -63,9 +63,10 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   the restructure and must not be "corrected" against today's sizes, or they stop matching the
   total they were computed from.
 
-  The three rules that are *not* about this server's code keep narrow scopes, and should: their
-  **subjects** are disjoint from the code's, so scoping them is one obvious judgement each rather
-  than a per-file list, and no round has filed a scope finding against any of the three.
+  The four rules that are *not* about this server's code (`cargo-and-dependencies`,
+  `markdown-and-docs`, `powershell-scripts`, `msrc-patch-diff`) keep narrow scopes, and should:
+  their **subjects** are disjoint from the code's, so scoping them is one obvious judgement each
+  rather than a per-file list. `measurement-provenance` binds both scopes.
 
   **Their globs do overlap, and that is fine** — the sentence here used to say they "overlap
   nothing", which is simply false and was a review finding in its own right.
@@ -81,8 +82,8 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   the eval scripts, which are Python. That is deliberate — its stderr-draining rule is about
   driving this server from *any* script — but the rule's name undersells it.
 - **`.claude/skills/*/SKILL.md`** — the procedures: `tiers`, `review-round`, `live-kernel`,
-  `eval-bench`, and this file. A skill's body costs nothing until it is invoked, so length is
-  cheap here and expensive in `CLAUDE.md`. Its `description` is the whole of how it gets found —
+  `live-hypervisor`, `eval-bench`, and this file. A skill's body costs nothing until it is
+  invoked, so length is cheap here and expensive in `CLAUDE.md`. Its `description` is the whole of how it gets found —
   that line is in context every session, and the body is not.
 - **`FOLLOWUPS.md`** — numbered items still **open**, each saying what would close it, why it was
   deferred, and where it picks up. Its header enumerates clusters and needs a line whenever an item

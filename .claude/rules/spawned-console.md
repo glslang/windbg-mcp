@@ -7,10 +7,9 @@ paths:
 
 ## The console a spawned child is given (`engine::without_a_console_window`)
 
-Worker stderr now travels through a private pipe forwarded by the supervisor, so the inherited
-stderr failure below is historical for workers. Console sharing remains unchanged, and this
-helper is also used by the TTD recorder. Do not restore inherited worker stderr: an unresolved
-orphan would hold the MCP host's stream open after supervisor exit.
+Worker stderr travels through a private pipe forwarded by the supervisor (`engine::spawn_worker`).
+Do not restore inherited worker stderr: an unresolved orphan would hold the MCP host's stream open
+after supervisor exit. This helper is also used by the TTD recorder, whose stderr is inherited.
 
 **A console-subsystem child of a console-*less* parent gets a brand-new, visible console**, and a
 GUI MCP client starts a stdio server without a console — so until #273 every worker spawn put a
@@ -21,14 +20,12 @@ none.
 
 **The flag is conditional, and that is the whole of the change rather than a nicety.**
 `CREATE_NO_WINDOW` does not suppress a console — it suppresses the *window*, by giving the child a
-console of its **own** — and a worker's stderr is inherited. A console handle handed to a process
-attached to a different console is re-bound to that one: measured, the child's `WriteFile` reports
-success with bytes written and no error, and the text lands in its own invisible console instead of
-the terminal, while a child that inherits the console writes where the operator is looking.
-Unconditional, the flag therefore deletes every worker log line from a terminal-run server —
-silently, and against the workflow `.claude/rules/powershell-scripts.md` documents ("leave stderr inherited; it lands in your
-terminal") — and makes `logbridge`'s "they are still on the server's stderr" untrue. So it goes on
-exactly where it changes something.
+console of its **own** — and a child that inherits stderr (the TTD recorder; not a worker) then
+loses it. A console handle handed to a process attached to a different console is re-bound to that
+one: measured, the child's `WriteFile` reports success with bytes written and no error, and the
+text lands in its own invisible console instead of the terminal, while a child that inherits the
+console writes where the operator is looking. Unconditional, the flag therefore silently deletes
+that child's output from a terminal-run server. So it goes on exactly where it changes something.
 
 Four things to know before touching it.
 
@@ -45,7 +42,8 @@ Four things to know before touching it.
   with no window is ordinary: a ConPTY has none — Windows Terminal, and this repo's own test
   harness, where the call answers 0 for a process attached to a live console with three processes
   in it — and neither has a console created by `CREATE_NO_WINDOW` one level up. It would apply the
-  flag to precisely the worker whose stderr would then be lost. `GetConsoleProcessList` answers the
+  flag to precisely the children that share such a console, and a child whose stderr is inherited
+  would then lose it. `GetConsoleProcessList` answers the
   question actually being asked, and returns 0 with `ERROR_INVALID_HANDLE` where there is no
   console (measured from a GUI-subsystem process, which Windows gives none).
 - **A test that only looks for a window waves the unconditional version through**, since it opens

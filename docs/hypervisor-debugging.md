@@ -168,11 +168,13 @@ does not occur until the next `WaitForEvent`. The teardown sequence is the leadi
 but the exact cause and the replacement sequence's live behavior remain unproven. Do not interpret
 `target_left_running: true` as independent evidence of hypervisor execution.
 
-The development branch now pins a candidate dbgscope change: remove breakpoints with checked
+The development branch then pinned a candidate dbgscope change: remove breakpoints with checked
 typed calls, execute the engine's fixed `qd` path, require that the engine no longer holds a target,
 then perform passive cleanup. Failure before cleanup reports resume as unconfirmed rather than
 deriving success from `SetExecutionStatus`. Explicit teardown and owning-engine drop share this
-path. The server's message also requests an independent guest-health check.
+path. The server's message also requests an independent guest-health check. That path, with the
+break-in drain added before the `qd`, is what the pinned dbgscope runs; the drain was validated
+[on four processors on 2026-09-21](#2026-09-21-four-processors-and-the-stop-each-of-the-others-owes).
 
 Local tests cover the no-target guard, the postcondition, breakpoint cleanup, and quit/detach
 leaving a disposable attached user-mode process alive. A later lab diagnostic stalled during

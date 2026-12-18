@@ -75,7 +75,7 @@ what was asked for; the distribution over draws is the measurement.
 
 **The Claude Code row needs four fences or it measures something else.** `--strict-mcp-config` (or
 it falls back to the editor's registered `windbg-vm`, whose credential is a different client and
-gets the whole 51-tool surface — the surface axis then measures nothing); `--disallowedTools` for
+gets the whole surface — the surface axis then measures nothing); `--disallowedTools` for
 the built-ins (or it answers a question about a sample dump by grepping this repository);
 `ENABLE_TOOL_SEARCH=false` (or MCP tool schemas are deferred and fetched with `ToolSearch`, so the
 surface costs that row almost nothing while every other row pays in full); and a **neutral working

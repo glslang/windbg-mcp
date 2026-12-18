@@ -292,9 +292,10 @@ the engine locates with `nt`'s symbols. That symptom was read as an ARM64 engine
 while (issue #142); it is not one, and an engine with symbols reads x64 and ARM64 dumps alike. It is **not** store-package-only, which
 this repo believed for a while: Visual Studio Build Tools ships it, including an ARM64 build, at
 `…\BuildTools\DIA SDK\bin\arm64\msdia140.dll`. Copy it next to the exe (`target\release`, and
-`target\debug` for the smoke tiers — **and `target\debug\deps` if a *unit* test loads the engine**,
-which is where libtest's binaries actually run from; this guidance said `target\debug` alone until a
-2026-08-26 test met System32's engine and failed with an error about something else entirely).
+`target\debug` for the smoke tiers — **and beside the unit-test binary if a *unit* test loads the
+engine**, whose directory depends on the Cargo version: `/tiers` (*A gate that is not in
+`mcp_smoke` at all*) says how to find it. Without it the test loads System32's engine and fails
+with an error about something else entirely).
 **Warm the cache once** afterwards — attach and `.reload /f nt`
 — because the first fetch takes minutes and everything around it times out, which reads convincingly
 as the parser having made things worse.
