@@ -127,14 +127,15 @@ loads `./.claude/CLAUDE.md` as project instructions exactly as it loads `./CLAUD
 
 ## Updating the running windbg MCP after code changes
 
-**A rebuild does not reach the server your session is talking to until that process is replaced, and
-while it runs from this checkout `cargo build --release` fails at its last step.** It compiles
-everything, then cannot replace `target\release\windbg-mcp.exe`, which the running server holds open:
-`Access is denied (os error 5)`. What to do about it depends on whether Claude Code started that
-server over stdio or it is a Windows service behind `--listen`.
+**A rebuild does not reach the server your session is talking to until that process is replaced, so do
+not run a plain `cargo build --release` in the checkout it runs from.** That usually compiles everything
+and then fails to replace `target\release\windbg-mcp.exe`, which the server is running:
+`Access is denied (os error 5)`. When it does replace it, the server refuses new sessions until it is
+restarted. What to do instead depends on whether Claude Code started that server over stdio or it is a
+Windows service behind `--listen`.
 
 **`/redeploy`** says how to tell which one you have, gives both procedures, and shows how to prove
-which build is answering. Invoke it before you rename that file or stop the service: a stop ends every
+which build is answering. Invoke it before you build there or stop the service: a stop ends every
 client's debug sessions, not only yours, and a preserved worker (*What this is*, above) outlives it
 still holding its target.
 
