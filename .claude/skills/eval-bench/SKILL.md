@@ -84,7 +84,7 @@ not comparable with the ollama rows — its own system prompt is most of it — 
 so rather than quoting it.
 
 **A model "inventing" tools on a narrowed surface is almost always this server advertising them,
-and there were two channels; both are narrowed now.** The `instructions` string went per-client
+and every channel found so far is narrowed.** The `instructions` string went per-client
 with item 40, and a *tool's description* with item 41 - the descriptions of tools a `crash` client
 **is** served used to name `modules` (`open_dump`), `debug_batch` (`interrupt`, `end_session`),
 `backtrace` (`crash_triage`) and `go` (`interrupt`), five references on an eleven-tool surface.
@@ -93,7 +93,7 @@ and **13 of the remainder named exactly those five**, which is what item 41 then
 metric is still `unserved` rather than "hallucinated", and it still measures the server before it
 measures the model. One call in 61 was a genuine invention, which is the floor.
 
-**It is now two columns, `taught+wanted`** (item 43), split by the task's own `possible_on`: a
+**It is two columns, `taught+wanted`** (item 43), split by the task's own `possible_on`: a
 reach off the surface on a task this surface *can* answer against one on a task it cannot. Summed
 they hide each other, which is the whole argument — re-graded, item 41's fix is `4+10 -> 0+6`, an
 elimination of the half it was aimed at rather than a 57% improvement in a total.

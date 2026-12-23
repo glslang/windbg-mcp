@@ -23,8 +23,8 @@ Worker termination does not resume/detach a target; see `docs/sessions.md`.
 `windbg-mcp` is a Rust MCP server (`rmcp`; stdio, or HTTP under `--listen`) exposing
 **WinDbg/DbgEng** for live user-mode,
 kernel, crash-dump, and Time Travel Debugging (TTD) work. The low-level DbgEng bindings come from
-the sibling crate [`dbgscope`](https://github.com/glslang/dbgscope) (a **path/git dependency we grow
-ourselves** — do not add third-party DbgEng crates).
+the sibling crate [`dbgscope`](https://github.com/glslang/dbgscope) (a **git dependency we grow
+ourselves**, pinned to a `rev` — do not add third-party DbgEng crates).
 
 **A new DbgEng primitive is a typed `dbgscope` method**, returning `Result<_, DbgEngError>` rather
 than `panic!`/`.expect`, never the `execute` text hatch. It is here rather than in
@@ -97,7 +97,7 @@ files trip them — read it to pick the one you want.
 | `tool-surface.md` | any `src/` or `tests/` Rust, or `build.rs` | adding a tool: the second file, output schemas carrying no prose, per-client surfaces, `TOOL_NOTES`/`SUMMARY_NOTES` |
 | `listener-clients.md` | any `src/` or `tests/` Rust, or `build.rs` | several clients on one listener: credentials, per-client surfaces, ambient identity, the lease, driving `2026-07-28` by hand |
 | `transcripts.md` | any `src/` or `tests/` Rust, or `build.rs` | `WINDBG_MCP_TRANSCRIPT`, what it records that stderr cannot, and `--render-cast` |
-| `secure-kernel-live.md` | any `src/` or `tests/` Rust, or `build.rs` | driving the seven live tools: the `extra` group, quiet-to-arm against busy-to-stop, CR3 discovered rather than asserted, the step's root, per-VP debug registers, what a passing run does *not* establish, and what the M7.2 join can and cannot decide from a capped or interval-only capture |
+| `secure-kernel-live.md` | any `src/` or `tests/` Rust, or `build.rs` | driving the live-control tools: the `extra` group, quiet-to-arm against busy-to-stop, CR3 discovered rather than asserted, the step's root, per-VP debug registers, what a passing run does *not* establish, and what the M7.2 join can and cannot decide from a capped or interval-only capture |
 
 | Skill (`.claude/skills/`) | Invoke when |
 |---|---|
@@ -195,9 +195,10 @@ To rebuild and load the new code without stopping the session:
    This builds the `dbgscope` revision pinned in `Cargo.lock` and writes a fresh
    `target\release\windbg-mcp.exe`. If this `windbg-mcp` change depends on a newly pushed
    `dbgscope` commit, move the pin first — edit the `rev` in `Cargo.toml`, then
-   `cargo update -p dbgscope` — and commit both with the `windbg-mcp` change (see below: the update
-   command alone does **not** move a `rev` pin). The running server keeps executing the *old* code from the
-   renamed `.stale` file until its connection is recycled.
+   `cargo update -p dbgscope` — and commit both with the `windbg-mcp` change (the update command
+   alone does **not** move a `rev` pin: `.claude/rules/cargo-and-dependencies.md`). The running
+   server keeps executing the *old* code from the renamed `.stale` file until its connection is
+   recycled.
 3. **Load the new binary** by reconnecting the server: `/mcp` → reconnect `windbg` (or restart
    Claude Code). Only after this reconnect do the windbg tools run the new code.
 4. Once reconnected (the old process is gone), delete `target/release/windbg-mcp.exe.stale`. Do
@@ -206,7 +207,9 @@ To rebuild and load the new code without stopping the session:
 A worker is spawned by re-executing the supervisor's *own* image, so a supervisor running from the
 renamed `.stale` file spawns workers from it too — old code stays consistently old, which is what
 you want. It also means `.stale` can be held by more than one process: reconnecting ends the
-supervisor, and its workers exit with it, so step 4 is still just "after the reconnect".
+supervisor, and its workers exit with it, so step 4 is still just "after the reconnect" — unless a
+preserved worker (*What this is*, above) outlives it and keeps the file open. Recover that one as
+`docs/sessions.md` says; do not kill it to free the file.
 
 ### The service shape (as measured on an ARM64 guest, 2026-09-18)
 
@@ -232,12 +235,15 @@ reach the real thing, which is how a runbook written from an ssh session ships a
 silently for everyone reading it in a PowerShell window.
 
 So **the rename dance is unnecessary and the `/mcp` reconnect is useless**: stopping the service
-frees the exe outright, and reconnecting only reopens a socket to whatever process the SCM is
-running. The procedure is:
+frees the exe (unless a preserved worker holds it, step 1), and reconnecting only reopens a socket
+to whatever process the SCM is running. The procedure is:
 
 1. **Check for live sessions first**, and **not with `session_status` alone.** Stopping the service
    kills the supervisor, and its workers exit with it, so every open target goes — including other
-   people's. There is no `.stale` equivalent here: the old code does not survive the stop.
+   people's. There is no `.stale` equivalent here: the old code does not survive the stop. **The
+   exception is a preserved worker** (*What this is*, above): an unresolved remote kernel or live
+   Secure Kernel session outlives the stop, keeps its target and holds the exe, and the count below
+   misses one left by an earlier supervisor. Recover it first, as `docs/sessions.md` says.
 
    `session_status` answers for **the calling client only** (`Sessions::snapshot` filters
    `s.owner == caller`, deliberately — another client's handles would be unusable and listing them
@@ -345,8 +351,8 @@ machine-specific, `AGENTS.md` keeps them out of version control, and the reposit
 which is how a sandbox guest's name reached a tracked file once and had to be taken out again.
 
 A worker is still re-executed from the supervisor's own image, so the consistency argument above
-holds — but here the supervisor is gone the moment you stop it, so there is no window in which old
-and new coexist.
+holds — but here the supervisor is gone the moment you stop it, so old and new coexist only while a
+preserved worker (step 1) is still running.
 
 
 ## Local verification (no session restart needed)
@@ -382,7 +388,7 @@ service restart.
 What is durable, and worth knowing before you look: the **plugin is a snapshot of the last published
 release**, so a plugin-provided server never runs your working tree however many times you rebuild.
 A plugin is enabled per machine through `enabledPlugins` in `.claude/settings.local.json`, which
-`.gitignore` excludes along with the rest of `.claude/*` bar `rules/` and `skills/` — so anything
+`.gitignore` excludes along with the rest of `.claude/*` bar `CLAUDE.md`, `rules/` and `skills/` — so anything
 about that file's contents is a statement about one working copy and does not belong here.
 
 Keep machine-specific server wiring out of version control. The registration lives in

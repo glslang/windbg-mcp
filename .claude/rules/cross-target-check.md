@@ -7,7 +7,7 @@ paths:
 
 ## Verifying from a machine with no Windows
 
-**The whole crate type-checks from the Mac, which this repo believed it could not.** `cargo
+**The whole crate type-checks from the Mac.** `cargo
 check` does not link, so `rustup target add x86_64-pc-windows-msvc` (and the `aarch64` one) is
 enough to run `cargo check --target <msvc> --all-targets` and `cargo clippy` over `src/`,
 `tests/` *and* the dependency, on a machine with no Windows anywhere. It takes seconds and needs

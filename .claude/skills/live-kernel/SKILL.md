@@ -50,7 +50,7 @@ spend an afternoon on it. The wiring that works is a TCP socket between two gues
 - on the target, `ARM PL011 Serial Port Device (COM1)` in **`Error`** state with no name from
   `GetPortNames()` is correct — that is the kernel debugger owning the port
 
-Three traps on that bench, each of which cost real time:
+Traps on that bench, each of which cost real time:
 
 - **`kd -b` is no longer supported** — the docs say so in those words, and it is silently a no-op,
   so a `kd -k … -b` probe sits at `no_debuggee` against a *running* target and looks like a dead
@@ -141,7 +141,7 @@ loaded before the debugger dialled in is in the target and absent from `lm` — 
 **Read a driver's IOCTL codes out of its own dispatch — do not take them from a published list.**
 This build's are not the ones HEVD's widely-quoted table gives, and the code that table calls the
 null dereference is `FREE_UAF_OBJECT` here. Sending the wrong one is not always harmless: several
-of them corrupt the kernel silently. The dispatch walk earlier in this section and `decode_ioctl`
+of them corrupt the kernel silently. The dispatch walk later in this section and `decode_ioctl`
 are how to read them; on ARM64 the switch is a chain of `sub wN, wM, #0x222, lsl #12` against a
 literal, and each case block's `DbgPrintEx` format string names the handler.
 
@@ -157,7 +157,7 @@ transcript, where one key previously ended up replicated across hundreds of reco
 `WINDBG_MCP_PROFILE_<NAME>` or `%USERPROFILE%\.windbg-mcp\profiles.json`; raw `connection` still
 works for a target nothing is configured for, and is the last resort rather than the quick option.
 
-A raw `connection` now also reaches a second place: with recording on (`.claude/rules/transcripts.md`) it is written to the
+A raw `connection` also reaches a second place: with recording on (`.claude/rules/transcripts.md`) it is written to the
 server's own transcript file, scrubbed to `key=<redacted>`. That backstop is not a reason to pass
 one. A profile keeps the key out of the request, so there is nothing for either transcript to
 redact, and redaction is a thing that has to keep working while a key never sent cannot leak.
@@ -180,7 +180,7 @@ worked while the guest sat at that break, and ended cleanly (`released: true`). 
 `0:00:00.453`. That looks like a freeze and is not one -- **the guest ran for 16 milliseconds and
 stopped again.** A resume that failed advances zero. Sixteen milliseconds is the guest resuming,
 reaching the *next* KD break-in, and halting there with no debugger left to continue it: the
-`kdnic.sys` settling break-ins described above, which is why that paragraph says to `go` through
+`kdnic.sys` settling break-ins described below, which is why that paragraph says to `go` through
 them until boot proceeds.
 
 **It does not reproduce once the guest is up.** Thirteen teardowns at `~6s`, `16s`, `17.9s`, `24s`,
@@ -196,9 +196,10 @@ ending the session, or accept that a guest detached inside that window waits for
 
 **Two things the incident is still good for.**
 
-`end_session` genuinely could not say which happened, and now can. `dbgscope::end_session` resumes
-and actively detaches a live kernel on purpose -- its comment is explicit that a passively detached
-one "stays FROZEN, one CPU halted, the rest spinning" -- but it discarded the resume's answer, and
+`end_session` genuinely could not say which happened, and now can. `dbgscope::end_session` at that
+time resumed and actively detached a live kernel (it now sends `qd`:
+`.claude/rules/session-teardown.md`) -- its comment was explicit that a passively detached one
+"stays FROZEN, one CPU halted, the rest spinning" -- but it discarded the resume's answer, and
 the worker filled `target_left_running` from `attached_to_a_live_process()`, which reads the
 attached-*process* table and is false for a kernel. A resumed kernel and a closed dump therefore
 gave the same answer. Both are fixed; a kernel now reports `true` or `false` and says `qd` when it
@@ -206,11 +207,10 @@ is the latter. **That defect is real and was never what this incident showed** -
 succeeded.
 
 And **do not read `worker_terminated` as the tell**: it is `!matches!(outcome, AlreadyGone | Stale)`,
-so it is `true` after an ordinary successful release too. An earlier draft of this note said the
-opposite, and `DONE.md`'s own entry on `DEBUG_END_PASSIVE` had already said it correctly.
+so it is `true` after an ordinary successful release too.
 
 So after ending a live-kernel session there are two questions, and the result answers one of them.
-**A resume that failed is now in the result**: `target_left_running` is `false` and the text names
+**A resume that failed is in the result**: `target_left_running` is `false` and the text names
 `qd`, and a supervisor teardown with no caller logs the same at `error!`. What the result cannot
 separate is ran-on from resumed-and-re-broke -- both are `true`, because both resumed, and only the
 guest's **uptime across the gap** tells them apart. A guest found at almost the uptime it was left

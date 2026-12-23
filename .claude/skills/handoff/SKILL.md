@@ -46,7 +46,7 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   **State that as a bound, never as a composition.** Two goes at the exact wording were both review
   findings: "and nothing else" (the narrow rule loads too), then "the one narrow rule its subject
   matches" — which was written one commit *after* the paragraph below documenting that
-  `examples/README.md` matches two rules and `build.rs` nine. The globs intersect by design, so any
+  `examples/README.md` and `build.rs` each match several rules. The globs intersect by design, so any
   sentence counting how many fire has to be re-derived against them, and the saving does not need
   the count: what it rests on is the code rules not firing.
 
@@ -68,8 +68,7 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   their **subjects** are disjoint from the code's, so scoping them is one obvious judgement each
   rather than a per-file list. `measurement-provenance` binds both scopes.
 
-  **Their globs do overlap, and that is fine** — the sentence here used to say they "overlap
-  nothing", which is simply false and was a review finding in its own right.
+  **Their globs do overlap, and that is fine.**
   `cargo-and-dependencies` names `build.rs`, which is also in the code scope; `powershell-scripts`
   names `examples/**`, which catches `examples/README.md` alongside `markdown-and-docs`'s
   `**/*.md`. Both are wanted: `build.rs` is a build input *and* the file the PE version resource
@@ -86,11 +85,10 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   invoked, so length is cheap here and expensive in `CLAUDE.md`. Its `description` is the whole of how it gets found —
   that line is in context every session, and the body is not.
 - **`FOLLOWUPS.md`** — numbered items still **open**, each saying what would close it, why it was
-  deferred, and where it picks up. Its header enumerates clusters and needs a line whenever an item
-  is added.
+  deferred, and where it picks up. It opens with an index, so a new item needs a line there.
 - **`DONE.md`** — the same entries once they land, kept in full and **under the number they were
-  filed with**. Closing an item is therefore a *move*: out of `FOLLOWUPS.md`, out of its cluster
-  list, and into `DONE.md` **with an index line**, which is the only list of what has closed. An
+  filed with**. Closing an item is therefore a *move*: out of `FOLLOWUPS.md` **and its index**, and
+  into `DONE.md` **with an index line**, which is the only list of what has closed. An
   item that is **half** landed or **declined** stays put — the first because the entry
   narrows to what is left, the second because what it proposed did not land and the reopening
   condition is the content.
@@ -104,8 +102,8 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   `FOLLOWUPS.md`'s header answers *which file*, above every entry, for whoever followed one there.
   What keeps that from rotting is a test rather than the rule:
   `engine::every_followups_citation_names_an_item_that_exists` reads every text file in the
-  repository and fails if a cited number is in neither file, if one number is in both, or if
-  `DONE.md`'s index has fallen out of step with its own entries. It was raised as a review finding
+  repository and fails if a cited number is in neither file, if one number is in both, or if either
+  file's index has fallen out of step with its own entries. It was raised as a review finding
   on the split ([#270](https://github.com/glslang/windbg-mcp/pull/270)) with the sweep as its
   proposed fix; the fact was right and the remedy was the expensive half of it.
 - **[`docs/smoke-test.md`](../../../docs/smoke-test.md)** — what each tier claims, per test, with budgets.
@@ -123,7 +121,7 @@ next file is there*.
 eight of #285 were three consecutive findings of exactly this, none of them about the thing being
 explained and all of them about the tidy line at the end of it: "a docs session loads `CLAUDE.md`
 and nothing else" (it loads the matching narrow rule too), the three narrow rules "overlap nothing"
-(`build.rs` is in nine scopes, `examples/README.md` in two), and a commit message claiming a change
+(`build.rs` and `examples/README.md` are each in several scopes), and a commit message claiming a change
 "closes the class" (the next round reopened it). Each was written *after* the accurate paragraph
 above it, as a summary — and summarising is where the qualifier gets dropped, because a crisp line
 reads better than a true one. The tell is a sentence with **nothing**, **every**, **always**,
@@ -162,9 +160,10 @@ has gone wrong here, each of which produced a confident wrong edit or came one s
 - **`cat A 2>/dev/null || cat B` prints contents without saying whose.** That is how the
   markdownlint config came to be written down as `.markdownlint-cli2.jsonc`, which does not exist
   here; it is `.markdownlint.jsonc`.
-- **The `FOLLOWUPS.md` header drifts silently, because nothing reads it.** It has claimed "twelve"
-  while enumerating fourteen, and has twice stopped short of items already written. Match its
-  `items N–M` spans against the `## N.` headings mechanically rather than counting by eye.
+- **The origin record at the end of `FOLLOWUPS.md` drifts silently, because nothing reads it.** A
+  test holds both files' indexes to their entries, but not the `items N–M` spans under *Where these
+  items came from*. Match those against the `## N.` headings in both files mechanically rather than
+  counting by eye.
 - **A number that looks stale may be right.** "The four assertions that read a *target*" survives
   five tests gating on those conditions, because the four are the ones opening `NATIVE_SAMPLE` and
   the fifth is deliberately separate — counting `skip` call sites would have "fixed" it wrongly.
@@ -215,7 +214,7 @@ way was mine.
 `DONE.md` and everything under **`.claude/`** are absent from all four — and note `skills/**` is
 the *shipped* plugin skill, not `.claude/skills/`, which is this repo's own working guidance and is
 unlinted like the rest. Point the linter at them anyway and it reports pre-existing errors —
-**fourteen in `CLAUDE.md` alone, measured 2026-09-27**, where this line said ten —
+**fourteen in `CLAUDE.md` alone, measured 2026-09-27** —
 fence and list spacing, nothing that renders wrongly — so neither a clean run nor a dirty one tells
 you anything about an edit you just made here.
 

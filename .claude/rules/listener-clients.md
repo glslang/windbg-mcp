@@ -121,7 +121,7 @@ enforced.
 **What rmcp does with session ids, which the ownership answer now leans on.** Two facts, both in
 `<rmcp>/src/transport/streamable_http_server/tower.rs` — `<rmcp>` being the directory `cargo
 metadata` reports for the pinned version, never a path assembled by hand, for the reason
-`.claude/rules/cargo-and-dependencies.md` gives (this line named `rmcp-3.1.2` for three releases
+`.claude/rules/cross-target-check.md` gives (this line named `rmcp-3.1.2` for three releases
 after the pin had moved past it):
 
 - a legacy `initialize` **always** mints one — `create_session()` then `spawn_session_worker`, with no
@@ -156,7 +156,7 @@ name what is missing. Before believing any protocol-level claim about `--listen`
 that produced it: the rmcp source is on the Mac and needs no Windows build, at
 `<rmcp>/src/transport/streamable_http_server/tower.rs`, where `<rmcp>` is the directory
 `cargo metadata` reports for the pinned version rather than one assembled by hand — see
-`.claude/rules/cargo-and-dependencies.md` for why that distinction has teeth.
+`.claude/rules/cross-target-check.md` for why that distinction has teeth.
 
 **A listener test that needs a real engine worker belongs in the debugger tier**, however cheap it
 looks — the protocol tier's contract is "no debugger target". An attach cannot *park* without

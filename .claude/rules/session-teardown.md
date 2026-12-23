@@ -7,7 +7,7 @@ paths:
 
 ## What ending a session does to its target (`FOLLOWUPS.md` item 51)
 
-**Remote-kernel uncertainty is now a preservation boundary.** A timed-out attach or unconfirmed
+**Remote-kernel uncertainty is a preservation boundary.** A timed-out attach or unconfirmed
 release becomes `KernelUnresolved`; late replies cannot reopen it. Do not kill its worker during
 end, idle/capacity reclamation, lease expiry, shutdown, or worker EOF. Only explicit
 `end_session { session_id, kernel_handoff_pid }` may terminate it, using the owned child handle and
@@ -60,7 +60,7 @@ teardown. Changes belong in dbgscope's typed `end_session`, never a raw-command 
 server.
 
 **Three different things, and which one is decided by the opener rather than by the target type.**
-A dump or a trace is closed. A live kernel is resumed and actively detached. A process
+A dump or a trace is closed. A live kernel goes through the quit path above. A process
 `attach_process` attached to is actively detached and **left running**; one `launch` created is
 terminated with the session. All of it happens inside dbgscope's `end_session`, from what the
 **opener** recorded — DbgEng cannot be asked, since `GetDebuggeeType` answers

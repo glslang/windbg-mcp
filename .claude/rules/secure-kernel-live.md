@@ -7,14 +7,14 @@ paths:
 
 ## Driving a live Secure Kernel session, and the orderings that are not guessable
 
-Everything here was learned by running the seven live tools against a real VBS guest and getting it
+Everything here was learned by running the live-control tools against a real VBS guest and getting it
 wrong first. None of it is visible from the signatures, and each one costs a run — a run that
 pauses somebody's VM and may leave a target held — so it is written down rather than rediscovered.
 The provider and the guest are the operator's (`docs/secure-kernel/live-control-provider.md`); what
 follows is this server's half.
 
-**The tool group is `extra`, so the default surface does not serve it.** `securekernel` is the only
-group marked that way, which means a client that asks for nothing gets every *ordinary* group and
+**The tool group is `extra`, so the default surface does not serve it.** `securekernel` is marked
+that way, as `managed` is, which means a client that asks for nothing gets every *ordinary* group and
 none of the group's tools (twenty-three; `src/toolset.rs` has the current count). The refusal is `-32602` naming `--tools`, which reads like a
 configuration mistake rather than a missing capability — and an **unset** `WINDBG_MCP_TOOLS`
 produces it just as surely as a narrowed one. **On stdio the command line is the only way to widen
@@ -180,11 +180,13 @@ between them. A reboot could make the saved GPA absent, so the tier alone makes 
 before the wait begins.** A non-trace continue with slots installed is `continue_to_breakpoints`;
 with none it is `continue_running` (`LiveControl::continue_running_until`), a free run that arms
 nothing and that only `request_break_until`, teardown or the recovery deadline ends. The facade's
-`WaitWaker::begin(activity, breakable)` takes `!trace`: for a `g` a Ctrl+Break sets the
+`WaitWaker::begin` takes a `BreakInPolicy`. For a `g` it is `Rendezvous`: a Ctrl+Break sets the
 activity's break request *before* the scoped interrupt is spawned, which is the only way the
-dispatcher's interrupted wait answers `BreakWake` and the engine thread runs `break_on_demand`;
-for a `t` it never sets it, so the break-in stays a cancellation into recovery, because a trace
-step's expected stop is its own successor and break-on-demand needs a natural running arm.
+dispatcher's interrupted wait answers `BreakWake` and the engine thread runs `break_on_demand`.
+For a `t` it is `Cancel`, which never sets it, so the break-in stays a cancellation into recovery,
+because a trace step's expected stop is its own successor and break-on-demand needs a natural
+running arm. The third, `Defer`, is a `g` that is displacing one of DbgEng's own breakpoints: the
+break-in waits for that single step instead of interrupting it.
 Mutation-verified 2026-10-25: removing the flag from `request` fails
 `a_break_in_during_a_go_requests_the_rendezvous_before_it_interrupts`. Both routes reuse the
 qualified direct M1/M2 paths, and M8.2 measured them live through the facade on three clean K3

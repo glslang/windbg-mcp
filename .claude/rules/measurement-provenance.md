@@ -49,7 +49,7 @@ The case this exists for: the surface figures in
 [`docs/apple-foundation-models.md`](../../docs/apple-foundation-models.md) were captured from a
 listener answering **0.16.0** while the tree was **0.18.0** and the VM's own checkout sat on a
 third, unrelated branch. The gap was visible the whole time and misread — `crash` measured
-18,396 B against the 19,078 B [`docs/tool-surface.md`](../../docs/tool-surface.md) records, and a
+18,396 B against the 19,078 B [`docs/tool-surface.md`](../../docs/tool-surface.md) recorded then, and a
 3.6% difference was explained away as a serialisation detail for a full review round before anyone
 asked which build had answered. Two smells, both of which should go straight to `serverInfo`:
 

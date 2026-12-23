@@ -12,10 +12,10 @@ Two files, not one. A tool is declared in `src/server.rs` as always, and its nam
 surface because most of the tool surface is prose a model needs and cannot be trimmed
 (`docs/token-budget.md` finding 8; `docs/tool-surface.md` has the current sizes).
 
-Forgetting the second half fails in the one direction nothing would notice: the *default* surface
-is every tool, so the new tool works everywhere you would try it, and it is missing only from a
-**narrowed** surface. `mcp_smoke::every_tool_belongs_to_exactly_one_group` is the join that catches
-it — it starts a server with all eight group names and asserts that equals the whole `tools/list`.
+Forget the second half and the tool is served only under `--tools all`: the *default* surface is an
+explicit set, every ordinary group's tools, so an ungrouped tool is missing from it and from every
+**narrowed** one. `mcp_smoke::every_tool_belongs_to_exactly_one_group` is the join that catches
+it — it starts a server with every group name and asserts that equals what `--tools all` serves.
 There is no such thing as a tool in two groups, and a group named after a tool is refused by a unit
 test, because `Toolset::parse` resolves group names first and would decide it silently.
 
@@ -43,9 +43,9 @@ tool but the always-served ones, and `no_description_names_a_tool_the_client_can
 build if a new tool's prose points at one its own single-tool spec does not serve. Three
 consequences when you add one. The invariant is checked on `--tools <that tool>` and nowhere else,
 because that is the tightest surface it can be served on and every wider one is covered by
-construction. **Group bytes no longer add up to a surface's**: `crash` is 19,078 B against the
-20,244 its two groups sum to in `docs/token-budget.md` (2026-09-07), since narrowing shortens what stays as well
-as dropping what goes. Neither of those two figures is worth checking by hand:
+construction. **Group bytes do not add up to a narrowed surface's**: `crash` is served smaller than
+the sum of its two groups in `docs/token-budget.md`, since narrowing shortens what stays as well
+as dropping what goes. The figures there are not worth checking by hand:
 `every_documented_surface_figure_matches_the_served_surface` reads the tables in `src/toolset.rs`,
 `docs/tool-surface.md` and `docs/token-budget.md` and compares every count, byte total and
 percentage in them against a server it starts — so a group that grows fails `cargo test` with the

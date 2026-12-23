@@ -38,7 +38,12 @@ everything before it succeeded. If you are driving the binary by hand rather tha
 `cargo test`, the next run **silently executes the old code**, which reads as the change not
 working. Kill it **by path, not by name**: the registered release server is the same image, and taking it
 down with `/IM` drops every session it holds — which for a live kernel leaves the guest frozen (see
-the KDNET notes in `.claude/skills/live-kernel/SKILL.md`). Only the processes under `target\debug`:
+the KDNET notes in `.claude/skills/live-kernel/SKILL.md`).
+
+**Not while a preserved worker may be among them.** An unresolved remote kernel or live Secure
+Kernel worker stays alive on purpose and runs this same image, and the filter below cannot tell it
+from the rest. Recover that one first, as `docs/sessions.md` says. Then, only the processes under
+`target\debug`:
 
 ```pwsh
 Get-Process windbg-mcp -ErrorAction SilentlyContinue |
@@ -79,7 +84,7 @@ opens the sample dump through DbgEng, set the gate first (PowerShell, not `VAR=1
 $env:WINDBG_MCP_SMOKE_DUMP = "1"; cargo test --test mcp_smoke
 ```
 
-That tier now also covers the process-per-session behaviour end to end: two sessions coexisting, a
+That tier also covers the process-per-session behaviour end to end: two sessions coexisting, a
 kernel attach parked on a dead port being preserved until explicit PID-confirmed handoff, and
 ordinary dump workers not outliving the connection. Unresolved remote kernels intentionally
 survive automatic cleanup; synthetic dead-port tests must own and clean up their exact worker
@@ -178,6 +183,11 @@ tier: the KD endpoint being owned by the worker is a UDP claim, the key-redactio
 to look for, and the two **pool** tests need an x64 target because the walker decodes x64 pool
 descriptors. Each says so when it stands down; none of them passes quietly.
 
+**The 32-bit tier has no variable.** Its gate is a 32-bit `dbgeng.dll` in an `x86` directory beside
+the binary under test. `cargo test` builds the 32-bit worker itself and copies the engine from
+`target\release\x86` when it is there; with no engine the tier stands down. `docs/smoke-test.md`
+(*The 32-bit managed target tier*) has the setup.
+
 ## A gate that is not in `mcp_smoke` at all
 
 `sksym::tests::an_image_resolves_its_own_symbols_with_no_debuggee` is a **unit** test in
@@ -209,8 +219,9 @@ is the `windbg-mcp.exe` in `target\debug`, where the bundle already is.
 
 ## The Secure Kernel capture tier
 
-`a_secure_kernel_capture_opens_as_a_session_and_answers_about_its_vtl1` drives the four
-`securekernel` tools against a real checkpoint (`FOLLOWUPS.md` item 103, gate S3), and its gate is a
+`a_secure_kernel_capture_opens_as_a_session_and_answers_about_its_vtl1` drives the four capture
+tools (`open_sk_capture`, `sk_modules`, `sk_read_memory`, `sk_symbol`) against a real checkpoint
+(`FOLLOWUPS.md` item 103, gate S3), and its gate is a
 **file**:
 
 ```pwsh
@@ -250,7 +261,7 @@ what say it is wired into the funnel every call passes.
 
 ## The live Secure Kernel tier
 
-This tier drives the seven typed live-control tools through one worker against an explicitly
+This tier drives a typed live-control session through one worker against an explicitly
 disposable VBS VM. It is both `#[ignore]`d and gated by a private JSON file, so ordinary `cargo test`
 cannot stop a guest even when an old environment variable remains set:
 
