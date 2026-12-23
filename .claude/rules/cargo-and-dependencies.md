@@ -15,8 +15,8 @@ change, which never loads this file.)
 
 **`cargo update -p dbgscope` does not move the pin.** `Cargo.toml` names a 40-character `rev`, so
 the update command only re-resolves *that* revision; the pin is moved by editing the `rev` and then
-running `cargo update -p dbgscope` to refresh `Cargo.lock`. Commit both. (This file used to say the
-update command alone was enough, which silently leaves you building the old code.)
+running `cargo update -p dbgscope` to refresh `Cargo.lock`. Commit both. The update command alone
+silently leaves you building the old code.
 
 **Develop against the feature branch, not a `[patch]`.** Push the dbgscope branch and point
 `Cargo.toml`'s `rev` at that branch commit while iterating: it needs no local checkout on the build

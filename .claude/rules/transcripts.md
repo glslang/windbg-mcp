@@ -8,12 +8,12 @@ paths:
 ## Recording a session while debugging this server
 
 `WINDBG_MCP_TRANSCRIPT=<path>` makes the supervisor write a JSONL record of every tool call, every
-session transition, every timeout and every worker death (`src/record.rs`; the README has the
-format). It is off unless the variable is set, and it is often the fastest way to answer "what
+session transition, every timeout and every worker death (`src/record.rs`; `docs/transcripts.md` has
+the format). It is off unless the variable is set, and it is often the fastest way to answer "what
 actually happened in that session" — the `tracing` stream on stderr is prose about the *server* and
 interleaves both roles, while this is values about the *session*, keyed by session and request.
 
-Two things worth knowing when using it here:
+Worth knowing when using it here:
 
 - **It records the supervisor's view.** A worker inherits the variable and ignores it (the role
   check in `main` runs first), so there is exactly one writer and no interleaving. A fact that

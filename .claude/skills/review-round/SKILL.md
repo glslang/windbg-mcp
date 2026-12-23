@@ -58,7 +58,7 @@ gap to fill with a trigger.
 **A `Completed` row closes Codex's review, not the round, and the other reviewer's state is
 observable rather than a waiting game.** CodeRabbit publishes one check per head whose *description*
 is the state: `Review completed` once its findings are in, `Review rate limited` when it did not
-review that head and never will. Both sit in a `success` bucket, which is why the rule above is to
+review that head and never will. Both sit in a `success` bucket, which is why the rule below is to
 read the reason text.
 
 ```console
@@ -92,14 +92,11 @@ file is when to stop working them at all — a reading you record, not a judgeme
 upward.
 
 **Codex is the bot to watch, and CodeRabbit's green is not evidence.** Its check reports `pass` with
-*"Review rate limited"* beside it when it has not reviewed at all. Measured on
-[#349](https://github.com/glslang/windbg-mcp/pull/349): across the PR's eight commits it filed **no
-reviews and no findings** — `pulls/<n>/reviews` has not one CodeRabbit entry — while its check read
-`pass` the whole way. All six findings there came from Codex. So read that check's reason text
-rather than its bucket. **That measurement stands and its conclusion no longer does**: since #349 it
-has filed real findings on four heads across three PRs, so treat it as a reviewer that is often
-absent rather than one that never runs, and wait on its *description* as the settle above says — a
-bounded wait, because `Review rate limited` is itself a terminal answer. Still do not offer to
+*"Review rate limited"* beside it when it has not reviewed at all: on
+[#349](https://github.com/glslang/windbg-mcp/pull/349) it read `pass` across eight commits with no
+review filed. So read that check's reason text rather than its bucket, treat it as a reviewer that is
+often absent rather than one that never runs, and wait on its *description* as the settle above says —
+a bounded wait, because `Review rate limited` is itself a terminal answer. Still do not offer to
 re-trigger it.
 
 **They also circle the same topic, and contradict each other and themselves across rounds.** A bot
@@ -206,7 +203,7 @@ produced it twice in one PR ([#189](https://github.com/glslang/windbg-mcp/pull/1
 paragraph** of one `FOLLOWUPS.md` entry, and every one of the five named an operation the paragraph
 had left *out* of a set — never one it had put in. The paragraph was an enumeration of which engine
 ops can outlive their caller; it was rewritten four times and wrong four times, each round naming
-another arm, because `EngineOp` has 34 of them and only `worker.rs` knows which are bounded.
+another arm, because `EngineOp` has dozens of them and only `worker.rs` knows which are bounded.
 
 What ended it was not a better list but noticing the **asymmetry**: an inclusion is a claim about one
 op and is checkable on its own, while an exclusion is a claim about *every* path through that op —
@@ -233,7 +230,7 @@ nothing covered it. Before deleting, name every property the code provides; afte
 the ones you meant to keep.
 
 **A test can stage exactly the right scenario, run, and pass because a *neighbouring* rule covers
-it.** Not a vacuous assertion — the paragraph above about capability gates is the case that never
+it.** Not a vacuous assertion — an assertion behind a gate (`/tiers` has the gates) is the case that never
 runs; this one runs, asserts the right thing, and is green for the wrong reason, so reading it tells
 you nothing. The only way to find out is to **break the rule the test claims to pin and confirm that
 test fails**. If it stays green it is riding on something else; find what, and pick a construction

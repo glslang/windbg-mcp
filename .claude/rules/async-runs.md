@@ -16,7 +16,7 @@ still. What `EngineOp::Resume` changes is only *when the reply crosses the pipe*
 executes, reports `WorkerMessage::Resumed`, and stays in `settle` for the whole run; the milestone
 is what lets `continue_async` return.
 
-**Which makes the supervisor the owner of the whole thing, and there are three places it has to be
+**Which makes the supervisor the owner of the whole thing, and these are the places it has to be
 right.**
 
 - **The slot is filled before the job is queued**, not when the milestone lands
@@ -157,8 +157,7 @@ asks *did this request raise it*, for which only `Raised` is. One flag made thos
 whichever reader lost had a plausible wrong answer — a second `break_in` reading as a run that could
 not be stopped, or a transcript crediting a cause that never happened. `false` on `requested` now
 has one meaning: the run had already finished. A break that could not be **delivered** is an error
-instead, which it previously was not: a lost worker came back as `requested: false` and read exactly
-like the benign race.
+instead, so a lost worker does not read like the benign race.
 
 **Two smaller things that will look like bugs if you do not know them.** The bound is the caller's
 `max_run_ms` and **not** the call timeout, deliberately: the point of the tool is that the caller

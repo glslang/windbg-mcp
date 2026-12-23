@@ -76,8 +76,9 @@ fatal; what actually catches a supervisor and a worker disagreeing is the build 
 
 **Which is also the trap while editing this on a bench.** That check refuses an
 `x86\windbg-mcp.exe` built from *any* other state of the tree, and on a dirty tree the identity
-carries a digest over the uncommitted diff of `build.rs`'s `INPUTS` — `src`, `tests`, `build.rs`
-and the two manifests — so `cargo fmt` moves it as surely as a code change does. **And so does
+carries a digest over the uncommitted diff of `build.rs`'s `INPUTS` — `src`, `tests`, `build.rs`,
+the two manifests, `skills` and the `docs/` pages the skills bundle — so `cargo fmt`, or an edit to a
+shipped skill, moves it as surely as a code change does. **And so does
 `git commit`**, in the direction nobody expects: committing takes the diff to empty, so the
 identity goes from `<commit>-dirty.<digest>` to a clean `<commit>` and the worker built minutes
 earlier under the digest is refused. Measured on
@@ -133,8 +134,8 @@ disagree, and the worker needs no new protocol to say what it is. Why the 32-bit
 start is a **server** fact and is logged by the supervisor that tried it, not put in the caller's
 summary.
 
-**The tier for it makes its own target**, which is why it now covers anything: it was gated on a
-supplied dump for as long as it existed, so CI never ran it. `csc.exe` ships with every stock
+**The tier for it makes its own target**, because a tier gated on a supplied dump never runs in CI.
+`csc.exe` ships with every stock
 Windows, so the two tests compile a `-platform:x86` C# program that dumps *itself* — a 32-bit
 process loads the 32-bit `dbghelp.dll`, where a 64-bit writer aimed at the same target produces a
 dump reporting the host's architecture — and the other test attaches to that same program running.

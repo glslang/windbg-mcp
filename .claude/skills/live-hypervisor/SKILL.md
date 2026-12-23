@@ -444,8 +444,8 @@ safe — an extra one is another bounded run to interpret, not a stop consumed.
    next step is then asking a frozen kernel to detach itself. Twenty seconds was not enough on
    2026-09-22 and the hypervisor had to be resumed a second time; check `session_status` rather
    than assuming the run is still going.
-2. **`end_session` the NT session** — it resumes and actively detaches a live kernel, and needs a
-   machine that can execute to do it.
+2. **`end_session` the NT session** — it spends the stops NT still owes and sends `qd` (*What the
+   teardown does*, below), and needs a machine that can execute to do it.
 3. **`end_session` the hypervisor session.**
 4. **Read guest health from outside the debugger**, twice, for boot identity and advancing uptime.
 
@@ -496,8 +496,8 @@ The hypervisor smoke tier is the bounded, repeatable version of the attach/inspe
 sequence, and `WINDBG_MCP_SMOKE_HYPERVISOR_BREAKPOINT_HIT=1` adds the breakpoint hit. Drive it with
 `examples/hypervisor_detach_regression.ps1`, which does the WinRM health checks this file keeps
 insisting on, per cycle, and refuses the breakpoint-hit half on a multiprocessor guest unless
-`-AllowMultiprocessor` says you know what it owes and can recover it. `/tiers` has how to turn the
-tier on; `docs/hypervisor-debugging.md` is the long-form investigation record behind the
+`-AllowMultiprocessor` says you know what it owes and can recover it. `docs/smoke-test.md` has how
+to turn the tier on; `docs/hypervisor-debugging.md` is the long-form investigation record behind the
 measurements quoted here.
 
 **What every number here is:** one lab, one guest, one engine build (server `0.19.0+g023a294a`),
