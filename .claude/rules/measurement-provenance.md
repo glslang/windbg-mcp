@@ -63,9 +63,10 @@ last built into `target\release`, the checkout moves without rebuilding, and a `
 guest updates neither. A fresh timestamp on a binary built from a branch nobody remembers is
 indistinguishable from a current one.
 
-**Re-measuring means rebuilding and restarting the service**, because it holds
-`target\release\windbg-mcp.exe` open and a build otherwise fails at the final replace with
-`Access is denied (os error 5)` — after compiling successfully, so it reads as a flake. Follow
+**Re-measuring means rebuilding and restarting the service**, because the running process keeps its
+old code whatever happens to the file. A plain build under it usually fails at the final replace with
+`Access is denied (os error 5)`, after compiling successfully, so it reads as a flake. It can also
+succeed, and then the file's version names a build that nothing is running yet. Follow
 **`/redeploy`**: it checks for live sessions before the stop, uses `sc.exe` (bare `sc` is
 `Set-Content` in PowerShell), covers the free-space check, and ends by proving which build answers.
 

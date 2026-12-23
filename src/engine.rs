@@ -5316,9 +5316,11 @@ fn worker_gone(id: &str) -> String {
 
 /// Locates the executable to spawn workers from.
 ///
-/// The supervisor re-executes *itself*, so worker and server can never drift apart in version or
-/// in protocol. The override exists for tests, which run from a harness binary rather than from
-/// the server.
+/// The supervisor re-executes the path it was started from, so worker and server are normally one
+/// build. **Normally, because that path outlives the file.** Renaming or replacing the exe under a
+/// running supervisor leaves `current_exe` naming the original path (measured 2026-12-23), so after
+/// a rebuild this answers with the new build, and the handshake turns that worker away. The
+/// override exists for tests, which run from a harness binary rather than from the server.
 ///
 /// **One target type does not take this image**, and [`worker_images`] is where that is decided:
 /// a 32-bit user dump needs a 32-bit engine, which needs a 32-bit *process*, which cannot be this
@@ -5413,8 +5415,9 @@ fn x86_worker_image(default: &Path) -> Option<PathBuf> {
         return None;
     }
     // This build's own file name first, then the released one. They are the same in a release
-    // layout; they differ while the running image has been renamed out of the way for a rebuild,
-    // and a stale 32-bit worker is worse than none.
+    // layout; they differ when the server was started from a copy under another name, and a stale
+    // 32-bit worker is worse than none. Renaming the file under a running server changes neither:
+    // see [`worker_exe`].
     let named = default.file_name().map(|name| dir.join(name));
     named
         .into_iter()
@@ -12394,12 +12397,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A renamed running image still finds the released worker name.
+    /// A server started under another name still finds the released worker name.
     ///
-    /// This is the `.stale` rebuild dance: the supervisor is executing `windbg-mcp.exe.stale`, so
-    /// its own file name names nothing under `x86\`. Falling back to the released name is what
-    /// keeps a 32-bit dump routed during it — and the order matters the other way round too, so a
-    /// worker named after *this* build is preferred to one that merely shares the release's name.
+    /// That is an older build run from the file it was kept in, such as `windbg-mcp.exe.stale`,
+    /// whose name names nothing under `x86\`. It is not a server whose exe was renamed while it ran,
+    /// which goes on asking under its original name ([`worker_exe`]). The order matters the other way
+    /// round too, so a worker named after *this* build is preferred to one that merely shares the
+    /// release's name.
     #[test]
     fn a_renamed_supervisor_still_finds_the_released_worker() {
         let dir = tempdir();

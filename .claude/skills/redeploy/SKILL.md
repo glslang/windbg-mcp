@@ -1,6 +1,6 @@
 ---
 name: redeploy
-description: Load rebuilt code into the running windbg-mcp server - telling a stdio registration from a Windows service behind `--listen`, checking for live sessions before a stop, building while the old server still runs, restaging the 32-bit worker, and proving which build is answering. Use when a change has to reach the registered server, when updating or restarting the bench's service, or when `cargo build --release` fails with `Access is denied (os error 5)`.
+description: Load rebuilt code into the running windbg-mcp server - telling a stdio registration from a Windows service behind `--listen`, checking for live sessions before a stop, building while the old server still runs, restaging the 32-bit worker, and proving which build is answering. Use when a change has to reach the registered server, before any `cargo build --release` in the checkout a running server uses, when updating or restarting the bench's service, or when that build fails with `Access is denied (os error 5)`.
 ---
 
 # Loading rebuilt code into the running server
@@ -10,10 +10,13 @@ verification* in `.claude/CLAUDE.md`). And a server the *plugin* provides is out
 this: it runs the last published release, whatever you rebuild (*Plugin vs. dev build*, same file).
 
 **There are two shapes, and which one you are in decides the procedure.** Both run
-`target\release\windbg-mcp.exe` and hold it open, so `cargo build --release` fails either way at its
-last step with `Access is denied (os error 5)`, *after* compiling successfully. Either way the path
-is freed by **renaming** the exe: Windows will not delete or overwrite a running image, but it will
-rename one. What differs is what loads the new code, and whose debug sessions that ends:
+`target\release\windbg-mcp.exe`, and a plain `cargo build --release` over a running exe can go two
+ways. Usually it compiles everything and then fails with `Access is denied (os error 5)`, because
+Windows will not delete the last name of a running exe. But a version bump or a Cargo update can leave
+the old exe a second name in Cargo's own folders. Then the build succeeds, and puts the new exe under a
+server still running the old one. So both shapes first give the exe a second name themselves,
+`windbg-mcp.exe.stale`. That lets the build replace it, and keeps the old build as the way back. What
+differs is what loads the new code, and whose debug sessions that ends:
 
 | | **stdio** | **service over `--listen`** |
 |---|---|---|
@@ -72,21 +75,17 @@ The same number twice means it is the service. A mismatch means the endpoint you
 *not* that service, and stopping it releases somebody else's targets while changing nothing about
 yours.
 
-## Between the rename and the restart
+## Between the build and the restart
 
-The old server keeps running its old code from the renamed file, and the sessions it already holds
-are unaffected. **A new open may be refused, though, so keep this gap short.** Every session needs a
-new worker process, and the supervisor finds the image for it with `std::env::current_exe()`
-(`engine::worker_exe`). Rust's documentation says a platform may answer with the path the program was
-*loaded* from rather than its new name, and on Windows the call is `GetModuleFileNameW`. If it does,
-the old supervisor starts whatever is at `target\release\windbg-mcp.exe` by then: nothing until the
-build finishes, and afterwards the new build, which it turns away when the two build identities
-differ (*"the engine worker at … is build …, and this server is build …"*).
+**Once the new exe is in place, the old server refuses new sessions, so restart soon after the build.**
+The sessions it already holds carry on, and can be ended as usual. A new one needs a new worker
+process, which the supervisor starts from `std::env::current_exe()` (`engine::worker_exe`). On Windows
+that stays the path the server was started from, whatever has happened to the file since. So the old
+supervisor starts the new build, and turns it away when the two build identities differ: *"the engine
+worker at … is build …, and this server is build …"*. The answer to that is to finish the restart, not
+to debug the open.
 
-**That is read from source and has not been measured here.** The comment on
-`engine::tests::a_renamed_supervisor_still_finds_the_released_worker` assumes the opposite, that
-workers keep coming from the `.stale` file. Whichever is true, the answer to an open refused that way
-is to finish the restart, not to debug the open.
+Measured on the ARM64 bench guest on 2026-12-23, with a 0.24.0 server whose exe was replaced by 0.25.0.
 
 ## The stdio shape
 
@@ -94,18 +93,17 @@ is to finish the restart, not to debug the open.
 unresolved remote kernel or live Secure Kernel session has to be recovered first, while this server
 still owns it, as `docs/sessions.md` says. No new server can adopt one.
 
-1. **Rename the locked exe out of the way:**
+1. **Give the running exe a second name:**
 
    ```console
-   mv target/release/windbg-mcp.exe target/release/windbg-mcp.exe.stale
+   fsutil hardlink create target/release/windbg-mcp.exe.stale target/release/windbg-mcp.exe
    ```
 
-2. **Build into the free path** with `cargo build --release`. This builds the `dbgscope` revision
-   pinned in `Cargo.lock`. If the change depends on a newly pushed `dbgscope` commit, move the pin
-   first and commit both together: edit the `rev` in `Cargo.toml`, then `cargo update -p dbgscope`,
-   which alone does **not** move a `rev` pin (`.claude/rules/cargo-and-dependencies.md`). For a large
-   change, run the build once *before* the rename as well. It compiles everything and fails only at
-   the replace, which keeps the gap after the rename short.
+2. **Build** with `cargo build --release`. This builds the `dbgscope` revision pinned in `Cargo.lock`.
+   If the change depends on a newly pushed `dbgscope` commit, move the pin first and commit both
+   together: edit the `rev` in `Cargo.toml`, then `cargo update -p dbgscope`, which alone does **not**
+   move a `rev` pin (`.claude/rules/cargo-and-dependencies.md`). If either command fails, step 5 below
+   says what to do.
 3. **Load the new binary** by reconnecting: `/mcp`, then reconnect `windbg` (or restart Claude Code).
    Only after this do the tools run the new code. Prove it before you open a session, since each one
    adds a row:
@@ -125,12 +123,12 @@ still owns it, as `docs/sessions.md` says. No new server can adopt one.
    code from that file.
 
 If this host has a 32-bit worker in `target\release\x86\`, the rebuild has stranded that too. Rebuild
-it as in step 5 below and, after the reconnect, swap it in with step 7's rename and copy.
+it as in step 4 below and, after the reconnect, swap it in with step 7's rename and copy.
 
 **The delete can be refused**, because reconnecting ends the supervisor and its workers but not a
 preserved worker (*What this is* in `.claude/CLAUDE.md`), which may be running from that file. Recover
 that one as `docs/sessions.md` says, and do not kill it to free the file. Until then leave the file
-alone, and use another suffix for the next rename.
+alone, and use another suffix next time.
 
 ## The service shape
 
@@ -156,10 +154,9 @@ for everyone reading it in a PowerShell window.
 `&&`: it is a PowerShell 7 operator and a parse error in 5.1, and a stop at the end of a chain is one
 nobody looked at first.
 
-The order below, building before the stop, ran on the ARM64 bench guest on 2026-09-24. That run did
-not cover the 32-bit worker in steps 5 and 7, since none was staged there, or the way back in step 8.
-Both are reasoned from the identity check rather than measured. The other readings are from the same
-guest on 2026-09-18.
+These steps ran on the ARM64 bench guest on 2026-12-23, the way back in step 8 included. The 32-bit
+worker in steps 4 and 7 did not, since none is staged there: that part is reasoned from the identity
+check rather than measured. Undated readings are from the same guest on 2026-09-18.
 
 ### 1. See what a stop would end
 
@@ -228,7 +225,7 @@ Fetch **over HTTPS by URL**. The bench guest's `origin` is an SSH remote with no
 problem and is a missing key. Giving the URL avoids reconfiguring their remote (`dbgscope`'s remote
 there is already HTTPS and fetches fine).
 
-### 3. Build once with the service still up
+### 3. Get ready to build
 
 **Check free space first.** The bench guest fills up, and the failure names a compiler bug rather
 than a disk (`rustc-LLVM ERROR: IO failure on output stream`). Measured 2026-09-18: **2.0 GB** free
@@ -240,29 +237,9 @@ changing the shell's directory**, so a bare `cargo build` run from anywhere else
 manifest or, worse, builds a different checkout and restarts the service on it. The paths below are
 relative to `<repo>` for the same reason.
 
-```console
-cargo build --release
-```
+### 4. Build the 32-bit worker, if this host has one
 
-**Expect one particular failure**: `failed to remove file … Access is denied (os error 5)`.
-Everything has compiled by then, so this is the pre-warm that keeps the next step short. Any other
-error is a real one, and nothing about the running service has been touched yet.
-
-### 4. Rename the exe and build again
-
-```console
-ren target\release\windbg-mcp.exe windbg-mcp.exe.stale
-cargo build --release
-```
-
-With the pre-warm done, this build took about 30 seconds. If it fails, rename `.stale` back: the
-service never stopped. If the *rename* fails because a `.stale` is already there, delete that one
-first, and if the delete is refused, a preserved worker may still be running from it: leave it and
-pick another suffix.
-
-### 5. Rebuild the 32-bit worker, if this host has one
-
-**Step 4 did not rebuild it, and the identity check will reject the old one.** `x86\windbg-mcp.exe`
+**Step 5 does not build it, and the identity check will reject the old one.** `x86\windbg-mcp.exe`
 is a second target triple Cargo does not build for you, and the build identity on
 `WorkerMessage::Ready` refuses a worker built from *any* other state of the tree. **A commit changes
 the identity**, not just a code change, since it digests the uncommitted diff of `build.rs`'s
@@ -277,12 +254,31 @@ cargo build --release --target i686-pc-windows-msvc
 
 That lands in the triple's own directory, not in the `x86\` subdirectory the loader rule needs, so it
 still has to be copied. **Not yet**: until the stop, the old supervisor would turn the new worker away
-exactly as the new one will turn away the old.
+exactly as the new one will turn away the old. It is built before step 5 because that build is the one
+after which the old server refuses new sessions.
 
 **Skip this step, and the first two lines of step 7, on a host with no
-`target\release\x86\windbg-mcp.exe`.** The bench guest had none when checked on 2026-09-18. Nothing is
+`target\release\x86\windbg-mcp.exe`.** The bench guest had none when checked on 2026-12-23. Nothing is
 stranded there: a 32-bit target opens in the 64-bit build, and only SOS is lost. Setting up a 32-bit
 worker for the first time is a separate job that also needs a 32-bit engine: see `docs/install.md`.
+
+### 5. Give the running exe a second name, then build
+
+```console
+fsutil hardlink create target\release\windbg-mcp.exe.stale target\release\windbg-mcp.exe
+cargo build --release
+```
+
+The service goes on running the old build, which is now the `.stale` file. When this build finishes it
+starts refusing new sessions (*Between the build and the restart*), so go straight on to step 6.
+
+**If the first command says the file already exists**, that is the `.stale` of an earlier redeploy.
+Delete it and repeat. If the delete is refused, a preserved worker may still be running from it: leave
+it and pick another suffix.
+
+**If the build fails on the code**, the running service has not been touched. Fix it and build again,
+without the first command. **If it still ends in `Access is denied`**, this host will not replace a
+running exe that way. Delete `.stale`, rename the exe to that name instead, and build again.
 
 ### 6. Look again, then stop
 
@@ -294,7 +290,7 @@ sc.exe query windbg-mcp
 ```
 
 **The second line is what says `STOPPED`.** `sc.exe stop` prints the state at the moment of the
-request, which is still `RUNNING`, and the gap is not always brief: a stop ends the accept loop and
+request, `RUNNING` or `STOP_PENDING`, and the gap is not always brief: a stop ends the accept loop and
 *then* releases every target, which on a host holding a live kernel is minutes. `STOP_PENDING` is not
 stopped, and connections already accepted are served until the process exits. The name is fixed by
 `--install-service`, which is why `README.md`'s install ends `Start-Service windbg-mcp`. The *path* it
@@ -302,8 +298,8 @@ was installed from is the machine-specific half, and `sc.exe qc` prints that.
 
 ### 7. Stage the 32-bit worker, then start
 
-The first two lines are only for a host that did step 5. The rename keeps the old worker for the way
-back in step 8. If a `.stale` is already there, do as in step 4:
+The first two lines are only for a host that did step 4. The rename keeps the old worker for the way
+back in step 8. If a `.stale` is already there, do as in step 5:
 
 ```console
 ren target\release\x86\windbg-mcp.exe windbg-mcp.exe.stale
@@ -319,7 +315,7 @@ the new process's version:
 
 ```pwsh
 $svc = (Get-CimInstance Win32_Service -Filter "Name='windbg-mcp'").ProcessId
-(Get-Process -Id $svc).MainModule.FileVersionInfo.ProductVersion    # 0.19.0+g18c958fa on 2026-09-24
+(Get-Process -Id $svc).MainModule.FileVersionInfo.ProductVersion    # 0.25.0+g5fc52ad8 on 2026-12-23
 ```
 
 It has to name step 2's commit, with no `-dirty`. **Ask the new pid only.** That property is read from
@@ -327,7 +323,8 @@ the file at the process's path, not from its memory, so for a process started *b
 replaced it can name a build that process is not running.
 
 Then make one MCP call. The `serverInfo.version` in the `initialize` reply is compiled into the code
-that is answering, so it is the authority if the two disagree. **There is nothing to do on the client
+that is answering, so it is the authority if the two disagree. Claude Code writes that reply to the
+file named by `--debug-file`, as `serverVersion`. **There is nothing to do on the client
 first**: a tunnel survives the restart (it forwards a port, and only the far end went away), and the
 next tool call reconnects on its own. Measured: an `open_dump` straight after `sc.exe start` succeeded
 with no `/mcp` reconnect.
