@@ -40,19 +40,30 @@ with an unrelated service beside it. What settles it is which process holds the 
 **The registered URL gives the *local* port, which need not be the server's.** A forward is
 `-L <local>:<host>:<remote>`, and `ssh` treats the two ports as separate fields. Comparing the URL's
 port against the service would then reject the right service, or, if an unrelated one listens on the
-*local* number, match that one and send you to stop it. So read the remote port out of the forward,
-on the client:
+*local* number, match that one and send you to stop it. So ask, on the client, who holds the URL's
+port, and read the forward from that process:
 
 ```console
-$ ps -Ao args= | grep -oE '\-L [0-9]+:[^ ]+'
--L 9000:127.0.0.1:8765                  # local 9000 -> the server's 8765
+$ lsof -nP -iTCP:9000 -sTCP:LISTEN                  # on Windows, Get-NetTCPConnection as below
+COMMAND   PID ...
+ssh     41207 ...
+$ ps -ww -o args= -p 41207
+ssh -f -N -L 9000:127.0.0.1:8765 <user>@<guest>     # local 9000 -> the server's 8765
 ```
 
-With no forward, the URL's own port is the one. Then ask who holds **that** port, on the server's
-machine:
+**If `ssh` holds it there is a forward, whatever its command line shows.** `-L9000:…`, `-NL 9000:…`
+and a bind address in front are all accepted. A forward can also come from `~/.ssh/config`, and then
+`ssh -G <host>` prints it as `localforward`. Or it was added to a connection that was already open,
+and then neither shows it: ask whoever set it up. So do not search the process list for `-L` and take
+an empty answer as no forward. An empty answer from `lsof` does not say that either, since it leaves
+out other users' processes. Repeat it with `sudo`, and if it is still empty the tunnel is down.
+
+There is no forward on the client when the URL names another machine, or when the server itself holds
+the port, and then the URL's own port is the one. Once you have the server's port, ask who holds it on
+the server's machine:
 
 ```pwsh
-$remote = 8765                                                           # from the forward, not the URL
+$remote = 8765                                                           # the forward's, if there is one
 (Get-NetTCPConnection -LocalPort $remote -State Listen).OwningProcess    # the listener's pid
 (Get-CimInstance Win32_Service -Filter "Name='windbg-mcp'").ProcessId    # the service's pid
 ```
@@ -92,8 +103,19 @@ is to finish the restart, not to debug the open.
    change, run the build once *before* the rename as well. It compiles everything and fails only at
    the replace, which keeps the gap after the rename short.
 3. **Load the new binary** by reconnecting: `/mcp`, then reconnect `windbg` (or restart Claude Code).
-   Only after this do the tools run the new code. Step 8's version check below proves it here too, on
-   the new process's pid.
+   Only after this do the tools run the new code. Prove it before you open a session, since each one
+   adds a row:
+
+   ```pwsh
+   Get-Process windbg-mcp |
+     Select-Object Id, StartTime, @{n='Build'; e={$_.MainModule.FileVersionInfo.ProductVersion}} |
+     Sort-Object StartTime
+   ```
+
+   **Read the row that started at your reconnect.** If there is none, the reconnect did not start a
+   new server. Its build has to name the commit you built, and a `-dirty.<digest>` after that is right
+   if you built uncommitted work. Do not read an older row: the version comes from the file at the
+   process's path, so an old process can show the new build.
 4. **Delete `windbg-mcp.exe.stale`** once the old process is gone, and not before: it demand-pages
    code from that file.
 
@@ -115,7 +137,7 @@ this repository is public, so it is shown with placeholders. Read your own from 
 $ sc.exe qc windbg-mcp     # on the server's machine
 BINARY_PATH_NAME : <repo>\target\release\windbg-mcp.exe --service --listen 127.0.0.1:<port>
 START_TYPE       : 2   AUTO_START          SERVICE_START_NAME : LocalSystem
-$ ps aux | grep ssh        # on the client, to find the forward
+$ ps -ww -o args= -p <pid> # on the client, for the pid that holds the URL's port (above)
 ssh -f -N -L <local>:127.0.0.1:<remote> <user>@<guest>
 ```
 
@@ -129,9 +151,10 @@ for everyone reading it in a PowerShell window.
 `&&`: it is a PowerShell 7 operator and a parse error in 5.1, and a stop at the end of a chain is one
 nobody looked at first.
 
-The order below, building before the stop, ran on the ARM64 bench guest on 2026-09-24. No 32-bit
-worker was staged there, so where steps 5 and 7 put it is reasoned from the identity check rather
-than measured. The other readings are from the same guest on 2026-09-18.
+The order below, building before the stop, ran on the ARM64 bench guest on 2026-09-24. That run did
+not cover the 32-bit worker in steps 5 and 7, since none was staged there, or the way back in step 8.
+Both are reasoned from the identity check rather than measured. The other readings are from the same
+guest on 2026-09-18.
 
 ### 1. See what a stop would end
 
@@ -279,11 +302,12 @@ was installed from is the machine-specific half, and `sc.exe qc` prints that.
 
 ### 7. Stage the 32-bit worker, then start
 
-The first two lines are only for a host that did step 5, and `mkdir` only for one without the
-directory:
+The first two lines are only for a host that did step 5. The rename keeps the old worker for the way
+back in step 8. If a `.stale` is already there, do as in step 4. If there is no old worker, skip the
+rename, and `mkdir target\release\x86` first if the directory is missing too:
 
 ```console
-mkdir target\release\x86
+ren target\release\x86\windbg-mcp.exe windbg-mcp.exe.stale
 copy target\i686-pc-windows-msvc\release\windbg-mcp.exe target\release\x86\
 sc.exe start windbg-mcp
 ```
@@ -309,8 +333,11 @@ first**: a tunnel survives the restart (it forwards a port, and only the far end
 next tool call reconnects on its own. Measured: an `open_dump` straight after `sc.exe start` succeeded
 with no `/mcp` reconnect.
 
-Only then delete `target\release\windbg-mcp.exe.stale`. Until you do, it is the way back: stop the
-service, swap the names, start it. If the delete is refused, see the end of *The stdio shape*.
+Only then delete `target\release\windbg-mcp.exe.stale`, and the one in `x86\` if step 7 made it.
+**Until you do, they are the way back, and they go back together**: count the sessions and stop as in
+step 6, swap the names in both directories, then start. The old server turns the new 32-bit worker
+away, so swapping only the server's own exe costs every 32-bit target its SOS. If a delete is refused,
+see the end of *The stdio shape*.
 
 **Do not paste a bench's own wiring into this file.** The hostname, account and port are
 machine-specific, `AGENTS.md` keeps them out of version control, and the repository is public, which
