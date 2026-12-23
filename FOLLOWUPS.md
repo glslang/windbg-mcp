@@ -91,6 +91,7 @@ reopen it). An unmarked line is simply open.
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
+- [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2489,6 +2490,36 @@ written.
 - **Where it picks up:** `src/ttd_analysis.rs` (`trace_one`, `adjacent_register_write`,
   `scan_for_writer`) and dbgscope's `ttd_previous_access`, `ttd_accesses_in`.
 
+## 147. [windbg-mcp] Edits to an untracked file do not move the build identity
+
+**Repo:** `windbg-mcp`. **Origin:** a review finding on
+[#580](https://github.com/glslang/windbg-mcp/pull/580), 2026-12-23.
+
+`build.rs` tells two dirty builds of one commit apart by a digest over `git diff HEAD` for its
+`INPUTS`, and that diff leaves out files git does not track. So once a new file is wired in, every
+later edit to it builds a different binary under the same name: a new `src/*.rs` behind its `mod`
+line, or a new page of a served skill behind its line in `src/skills.rs`. Cargo's watch list does see
+the edit, so the build is right and only its identity is wrong. Checked in a throwaway repository
+with the same `git diff`: two versions of an untracked file gave one digest, and running
+`git add -N` on it gave another.
+
+The first build with the new file still reads as dirty, because the tracked line that names the file
+changed. What is lost is telling the next build from that one. That is what the digest was added for,
+and the check on `WorkerMessage::Ready` relies on it: an `x86\windbg-mcp.exe` built before such an
+edit is accepted by a server built after it.
+
+**What would close it:** add the untracked files under `INPUTS` to the digest, each path with its
+contents (`git ls-files --others --exclude-standard` lists them), and a test that edits one twice and
+gets two identities. The test needs that logic somewhere it can call, since `build.rs` is a crate of
+its own. One choice comes with it: an untracked file that reaches no binary, such as a scratch test
+under `tests/`, would then mark a build dirty.
+
+**Why deferred:** it takes two builds of one working tree that differ only in a file nobody has added
+yet, and nothing is known to have gone wrong through it. Until it is closed, `git add -N` on a new
+input is enough.
+
+**Where it picks up:** `revision` and `fingerprint` in `build.rs`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2506,6 +2537,10 @@ data or text.
 Item 140 — now in [`DONE.md`](./DONE.md) — came from checking M6's claim against the mechanism it named: the
 existing one-return contradiction is valuable, but it is not a multi-frame
 Moonwalk construction (2026-11-07).
+
+Item 147 came from the review of [#580](https://github.com/glslang/windbg-mcp/pull/580) on
+2026-12-23. The reviewer wanted a rule about editing shipped skills to warn about new ones too. The
+rule was right as it stood, and the gap it pointed at was in `build.rs`.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
