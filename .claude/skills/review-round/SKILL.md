@@ -144,19 +144,20 @@ The asymmetry to hold on to: a bot reads this diff without the argument that pro
 good at *what the code does* and unreliable about *what it should cost*. Check the premise against
 the tree, and price the remedy yourself.
 
-**Declining is a normal outcome, and where the reason goes depends on whether the decline shaped a
-change.** If you are committing anyway — you took the fact and rejected the remedy — the reason
-belongs in *that* commit message, because the next round will raise it again against code that by
-then looks deliberate, and nothing else will record why it is the way it is. If nothing changed,
-there is nothing to attach a reason to and nothing to protect: repeating the decline next round
-costs a sentence, so tell whoever is driving the work and leave it there. Do not manufacture a
-commit, and do not argue with the bot in a reply — neither is read by the round that follows.
+**Declining is a normal outcome, and the reason goes where its two readers look.** Whoever reads the
+PR sees the finding, so **reply on it** in a sentence or two, saying it was declined and why: a
+finding with no visible response cannot be told from one nobody read. The next review round does not
+read replies, so if you are committing anyway — you took the fact and rejected the remedy — put the
+reason in *that* commit message too, because the round will raise it again against code that by then
+looks deliberate, and nothing else will record why it is the way it is. If nothing changed, the reply
+is enough: do not manufacture a commit to carry the reason, and do not argue with the bot past that
+one reply.
 
 **A finding about *prose* is acted on only if the prose is wrong, or inconsistent with the code.**
 Everything else — rewording, hedging, "consider splitting this rule across the three files that
-state it" — is declined, which by the rule above means no commit and no reply: nothing changed.
-**Say it to whoever is driving the work**, in one line, so the count of what was waved through
-stays visible to them rather than only to you.
+state it" — is declined, which by the rule above means a one-line reply and no commit.
+**Say it to whoever is driving the work as well**, in one line, so the count of what was waved
+through stays visible to them rather than only to you.
 
 The rule exists because the review pressure here is almost entirely on sentences: across #196, #198
 and #199, **every** bot finding was about one, and none was about the code those PRs changed. Most
