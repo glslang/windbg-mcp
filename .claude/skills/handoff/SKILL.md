@@ -81,7 +81,7 @@ on #159 and #170, *"what is covered, what is not"* on #155.
   the eval scripts, which are Python. That is deliberate — its stderr-draining rule is about
   driving this server from *any* script — but the rule's name undersells it.
 - **`.claude/skills/*/SKILL.md`** — the procedures: `tiers`, `review-round`, `live-kernel`,
-  `live-hypervisor`, `eval-bench`, and this file. A skill's body costs nothing until it is
+  `live-hypervisor`, `eval-bench`, `redeploy`, and this file. A skill's body costs nothing until it is
   invoked, so length is cheap here and expensive in `CLAUDE.md`. Its `description` is the whole of how it gets found —
   that line is in context every session, and the body is not.
 - **`FOLLOWUPS.md`** — numbered items still **open**, each saying what would close it, why it was

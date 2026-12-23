@@ -13,8 +13,8 @@ therefore needs no `SOURCES` entry, and a tool name written into it decides noth
 clients are offered a skill. But `build.rs` lists all of `skills` in `INPUTS`, and the dirty stamp is
 a digest of `git diff HEAD` over those inputs. An uncommitted edit to this skill's Python or
 Markdown stamps the server `-dirty.<digest>`, and committing it moves the stamp again. On a tree
-that also serves a bench, that is the 32-bit worker identity trap in `CLAUDE.md`, set off by a skill
-the server never serves.
+that also serves a bench, that is the 32-bit worker identity trap in
+`.claude/rules/worker-architecture.md`, set off by a skill the server never serves.
 
 **CI lints its Markdown and runs none of its Python.** `skills/**/*.md` is in the markdownlint
 globs; no workflow runs `scripts/test_evidence.py`. Run the tests from the skill directory with

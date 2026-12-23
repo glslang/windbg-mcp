@@ -66,8 +66,8 @@ indistinguishable from a current one.
 **Re-measuring means rebuilding and restarting the service**, because it holds
 `target\release\windbg-mcp.exe` open and a build otherwise fails at the final replace with
 `Access is denied (os error 5)` — after compiling successfully, so it reads as a flake. Follow
-*The service shape* in `.claude/CLAUDE.md`: it checks for live sessions before the stop, uses
-`sc.exe` (bare `sc` is `Set-Content` in PowerShell), and covers the free-space check.
+**`/redeploy`**: it checks for live sessions before the stop, uses `sc.exe` (bare `sc` is
+`Set-Content` in PowerShell), covers the free-space check, and ends by proving which build answers.
 
 And **a narrowed surface must be captured from a listener serving that spec.** Filtering a full
 `tools/list` by name leaves the cross-references the server strips for a client that cannot see the

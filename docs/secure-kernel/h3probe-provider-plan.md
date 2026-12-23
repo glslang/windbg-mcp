@@ -151,7 +151,7 @@ Today `control_transport` and `live_transport` are command lines matched exactly
 
 That is the wrong way, for a reason specific to this server: the provider would be whatever image
 the policy names, not the image the worker is running. Under the stdio update procedure in
-`.claude/CLAUDE.md`, the running supervisor is the renamed `.stale` file while
+`.claude/skills/redeploy/SKILL.md`, the running supervisor is the renamed `.stale` file while
 `target\release\windbg-mcp.exe` is a newer build. A provider spawned from the path would pair two
 builds, and no check compares them: the build identity is checked on `WorkerMessage::Ready`, not on
 providers.
