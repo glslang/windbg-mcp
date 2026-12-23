@@ -347,8 +347,9 @@ This phase is a **gate**. It needs no VM and should be finished before any lab w
 1. Install WinDbg 1.2606.22001.0 or newer.
 2. Re-bundle the engine DLLs beside the server executable, following "Bundling the WinDbg engine" in
    [install.md](../install.md). A connected MCP session holds those DLLs open through its workers, so
-   replacing them needs the same rename-then-reconnect sequence that `CLAUDE.md` documents for the
-   executable itself. Confirm the new `dbgeng.dll` file version afterwards.
+   replacing them needs the same rename-then-reconnect sequence that
+   `.claude/skills/redeploy/SKILL.md` documents for the executable itself. Confirm the new
+   `dbgeng.dll` file version afterwards.
 3. Run `kdnet.exe -?` from the new package and record the actual `-s` syntax verbatim, along with
    any subcommands it introduces. Do not carry forward the syntax assumed in this document.
 4. Record the new WinDbg version, the new engine file version, and the date.
