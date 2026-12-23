@@ -1340,8 +1340,7 @@ normalized and ordered by their own sequence numbers, the hypervisor round trips
 VTL1 record with a decision per stage, the unmatched and ambiguous sets with their candidates as
 sequence ranges, the marks that stop a complete verdict, the per-chain cross-checks of the fields
 M4 and M6 both carry, and the first-stage field table; `--m7-join-table` renders a bounded table
-from that record and from nothing else. `target/codex-m7/join-m7-run.py` assembles the input from
-a run's `report.json` and leaves `join-input.json`, `join.json` and `join.txt` beside it.
+from that record and from nothing else.
 
 How it decides. Within a layer the order is the sequence number and nothing else, so arrival order
 cannot change a decision. Across layers a point order is used only when the admission is `point`

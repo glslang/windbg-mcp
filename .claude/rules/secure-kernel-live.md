@@ -195,12 +195,11 @@ boots on 2026-10-28 (the roadmap's M8.2 record). The ignored
 `open_sk_debugger` is `extra` and the generic tools it drives are ordinary.
 
 **The M7.2 join decides nothing a capture cannot prove, and three of its readings surprise.**
-`windbg-mcp --m7-join` (`src/skjoin.rs`) joins the three drained traces offline;
-`target/codex-m7/join-m7-run.py` runs it over a run directory. In the nested lab the admission is
-`interval_only`, because M6's worker samples K3's counter, so every M5 stage comes back ambiguous
-with all round trips as candidates however clean the run, and only the M4 stage can pair, by
-rank, when one window certainly contains the other and both traces are complete runs of the same
-length. A trace that reached its capacity is not a complete run, so the three K3 qualification
+`windbg-mcp --m7-join` (`src/skjoin.rs`) joins the three drained traces offline. In the nested lab
+the admission is `interval_only`, because M6's worker samples K3's counter, so every M5 stage comes
+back ambiguous with all round trips as candidates however clean the run, and only the M4 stage can
+pair, by rank, when one window certainly contains the other and both traces are complete runs of the
+same length. A trace that reached its capacity is not a complete run, so the three K3 qualification
 records, all at capacity, pair nothing. And a round trip with no recorded return bounds nothing
 when its trace was capped or still armed: the trace stopping says nothing about where the VP was,
 and the first draft let a capped hypervisor trace's last open call enclose every later VTL1 phase
