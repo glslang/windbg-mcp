@@ -90,6 +90,10 @@ is to finish the restart, not to debug the open.
 
 ## The stdio shape
 
+**Call `session_status` before you start.** The reconnect in step 3 ends this client's sessions, and an
+unresolved remote kernel or live Secure Kernel session has to be recovered first, while this server
+still owns it, as `docs/sessions.md` says. No new server can adopt one.
+
 1. **Rename the locked exe out of the way:**
 
    ```console
@@ -115,12 +119,13 @@ is to finish the restart, not to debug the open.
    **Read the row that started at your reconnect.** If there is none, the reconnect did not start a
    new server. Its build has to name the commit you built, and a `-dirty.<digest>` after that is right
    if you built uncommitted work. Do not read an older row: the version comes from the file at the
-   process's path, so an old process can show the new build.
+   process's path, so an old process can show the new build. If your client shows the `initialize`
+   reply, the `serverInfo.version` in it settles the question (step 8).
 4. **Delete `windbg-mcp.exe.stale`** once the old process is gone, and not before: it demand-pages
    code from that file.
 
-If this host has a 32-bit worker in `target\release\x86\`, the rebuild has stranded that too. Step 5
-below says how to rebuild it. Copy it in after the reconnect.
+If this host has a 32-bit worker in `target\release\x86\`, the rebuild has stranded that too. Rebuild
+it as in step 5 below and, after the reconnect, swap it in with step 7's rename and copy.
 
 **The delete can be refused**, because reconnecting ends the supervisor and its workers but not a
 preserved worker (*What this is* in `.claude/CLAUDE.md`), which may be running from that file. Recover
@@ -274,15 +279,10 @@ That lands in the triple's own directory, not in the `x86\` subdirectory the loa
 still has to be copied. **Not yet**: until the stop, the old supervisor would turn the new worker away
 exactly as the new one will turn away the old.
 
-**It also needs a 32-bit `dbgeng.dll` beside it, and without one the copy buys nothing.**
-`engine::x86_worker_image` returns `None` unless both files are in `x86\`, and that check is not
-caution. The engine is an import-table dependency the loader resolves *before `main`*, so a worker
-with no engine next to it does not fail to open a dump; it fails to **start**, as a loader error with
-no Rust in it. Without the pair, an x86 target still opens in the 64-bit build and only SOS is lost,
-which is deliberate and not a failure (`.claude/rules/worker-architecture.md`).
-
-The bench guest had no `target\release\x86\` at all when checked on 2026-09-18, so there this step is
-for whoever wants 32-bit sessions with SOS, and skipping it strands nothing.
+**Skip this step, and the first two lines of step 7, on a host with no
+`target\release\x86\windbg-mcp.exe`.** The bench guest had none when checked on 2026-09-18. Nothing is
+stranded there: a 32-bit target opens in the 64-bit build, and only SOS is lost. Setting up a 32-bit
+worker for the first time is a separate job that also needs a 32-bit engine: see `docs/install.md`.
 
 ### 6. Look again, then stop
 
@@ -303,8 +303,7 @@ was installed from is the machine-specific half, and `sc.exe qc` prints that.
 ### 7. Stage the 32-bit worker, then start
 
 The first two lines are only for a host that did step 5. The rename keeps the old worker for the way
-back in step 8. If a `.stale` is already there, do as in step 4. If there is no old worker, skip the
-rename, and `mkdir target\release\x86` first if the directory is missing too:
+back in step 8. If a `.stale` is already there, do as in step 4:
 
 ```console
 ren target\release\x86\windbg-mcp.exe windbg-mcp.exe.stale
@@ -335,9 +334,9 @@ with no `/mcp` reconnect.
 
 Only then delete `target\release\windbg-mcp.exe.stale`, and the one in `x86\` if step 7 made it.
 **Until you do, they are the way back, and they go back together**: count the sessions and stop as in
-step 6, swap the names in both directories, then start. The old server turns the new 32-bit worker
-away, so swapping only the server's own exe costs every 32-bit target its SOS. If a delete is refused,
-see the end of *The stdio shape*.
+step 6, swap the names wherever there is a `.stale`, then start. The old server turns the new 32-bit
+worker away, so swapping only the server's own exe costs every 32-bit target its SOS. If a delete is
+refused, see the end of *The stdio shape*.
 
 **Do not paste a bench's own wiring into this file.** The hostname, account and port are
 machine-specific, `AGENTS.md` keeps them out of version control, and the repository is public, which
