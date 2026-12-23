@@ -92,6 +92,7 @@ reopen it). An unmarked line is simply open.
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
+- [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2520,6 +2521,39 @@ input is enough.
 
 **Where it picks up:** `revision` and `fingerprint` in `build.rs`.
 
+## 148. [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
+
+**Repo:** `windbg-mcp`. **Origin:** the first real run of `/redeploy`, 2026-12-23.
+
+`builtin:h3probe` runs this server's own exe as the control and memory providers of a live Secure
+Kernel session. It is a reserved name, and not a command line, so that a provider is the same build as
+the worker that starts it ([the plan](docs/secure-kernel/h3probe-provider-plan.md), *Naming them in
+the policy*). But `builtin_command` finds the exe with `current_exe()`, and on Windows that stays the
+path a process was started from after the file there has been renamed or replaced (measured
+2026-12-23). A worker whose exe has been replaced therefore starts the new build as its provider.
+
+It takes a session that `open_sk_live_control` opened before the exe was replaced and that is first
+armed afterwards, because the first arm starts the providers and the open does not. Nothing compares
+the two builds then: a provider announces its protocol revision and its target, and two builds can
+share a revision. [`m8-debugger.md`](docs/secure-kernel/m8-debugger.md) says the opposite, that a stale
+supervisor cannot launch a newer executable from the release path. A session opened after the
+replacement is not affected, because its worker is turned away first.
+
+The pairing is read from the code and from what `current_exe()` was measured to answer. No Secure
+Kernel session was run through it.
+
+**What would close it:** have `builtin_command` pass the worker's `BUILD_VERSION`, and have both
+provider roles refuse to start when their own differs, as the supervisor does for a worker on
+`WorkerMessage::Ready`. An exe from before that argument refuses it as unknown. The arguments are read
+before any device is opened, so a test can start a role with another build's identity and expect the
+refusal, with no Secure Kernel target. The sentence in `m8-debugger.md` then has to name that check.
+
+**Why deferred:** the window is narrow, and `/redeploy` has a live Secure Kernel session recovered
+before the build. Nothing is known to have gone wrong through it.
+
+**Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
+`prepare_pending` in `src/skdispatch.rs`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2541,6 +2575,9 @@ Moonwalk construction (2026-11-07).
 Item 147 came from the review of [#580](https://github.com/glslang/windbg-mcp/pull/580) on
 2026-12-23. The reviewer wanted a rule about editing shipped skills to warn about new ones too. The
 rule was right as it stood, and the gap it pointed at was in `build.rs`.
+
+Item 148 came from the first real run of `/redeploy` the same day. The build replaced the exe under the
+running service, which raised the question of what else an old process starts from that path.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
