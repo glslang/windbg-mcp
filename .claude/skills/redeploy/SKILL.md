@@ -278,7 +278,9 @@ it and pick another suffix.
 
 **If the build fails on the code**, the running service has not been touched. Fix it and build again,
 without the first command. **If it still ends in `Access is denied`**, this host will not replace a
-running exe that way. Delete `.stale`, rename the exe to that name instead, and build again.
+running exe that way. Delete `.stale`, rename the exe to that name instead, and build again. If that
+build fails, rename `.stale` back before anything else: with nothing at the path, the running server
+refuses new sessions and no new one can start.
 
 ### 6. Look again, then stop
 
