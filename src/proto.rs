@@ -1495,369 +1495,6 @@ impl HeapOp {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn kernel_attach_options_survive_the_worker_wire() {
-        for enabled in [false, true] {
-            for managed_peer in [false, true] {
-                let op = EngineOp::AttachKernel {
-                    connection: Connection::new("net:port=50000,key=1.2.3.4"),
-                    experimental_break_on_connect: enabled,
-                    managed_secure_kernel_peer: managed_peer,
-                };
-                let encoded = serde_json::to_value(&op).unwrap();
-                let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
-                assert!(matches!(
-                    decoded,
-                    EngineOp::AttachKernel {
-                        experimental_break_on_connect,
-                        managed_secure_kernel_peer,
-                        ..
-                    } if experimental_break_on_connect == enabled
-                        && managed_secure_kernel_peer == managed_peer
-                ));
-            }
-        }
-    }
-
-    #[test]
-    fn stack_lineage_context_and_thread_survive_the_worker_wire() {
-        for context in [
-            crate::lineage::ContextSource::Current,
-            crate::lineage::ContextSource::StoredException,
-        ] {
-            for thread_system_id in [None, Some(0x1234)] {
-                let op = EngineOp::StackLineage {
-                    frames: 64,
-                    thread_system_id,
-                    context,
-                };
-                let encoded = serde_json::to_value(&op).unwrap();
-                let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
-                assert!(matches!(
-                    decoded,
-                    EngineOp::StackLineage {
-                        frames: 64,
-                        thread_system_id: decoded_thread_system_id,
-                        context: decoded_context,
-                    } if decoded_thread_system_id == thread_system_id && decoded_context == context
-                ));
-            }
-        }
-    }
-
-    /// Every op that *carries* a caller's patience must hand it out, and no other op may claim to.
-    ///
-    /// Checked against the serialized form rather than against a second list, because that is the
-    /// one thing a hand-written `match` cannot get out of step with: the field is either in the
-    /// JSON this op crosses the pipe as, or it is not. `Pool` is the reason — it reached the worker
-    /// with no patience at all, and the walk took dbgscope's 120s default however long its caller
-    /// was actually willing to wait ([#75](https://github.com/glslang/windbg-mcp/issues/75)).
-    #[test]
-    fn an_op_that_carries_a_deadline_hands_it_to_the_pump() {
-        let mut ops = vec![
-            EngineOp::UnboundedCommand {
-                command: "lm".into(),
-            },
-            EngineOp::BoundedCommand {
-                command: "s -b 0 L?0x1000 41".into(),
-                patience_ms: 0,
-            },
-            EngineOp::Registers { all: false },
-            EngineOp::CurrentLocation { patience_ms: 0 },
-            EngineOp::Evaluate {
-                expression: "@rip".into(),
-                context: None,
-                patience_ms: 0,
-            },
-            EngineOp::Symbols {
-                query: SymbolQuery::Exact {
-                    name: "nt!KeBugCheckEx".into(),
-                },
-                context: None,
-                patience_ms: 0,
-            },
-            EngineOp::InspectType {
-                module: "nt".into(),
-                name: "_EPROCESS".into(),
-                address: None,
-                max_bytes: 4096,
-                context: None,
-                patience_ms: 0,
-            },
-            EngineOp::Locals {
-                context: crate::structured::ContextSelector {
-                    process: None,
-                    thread: None,
-                    frame: Some(0),
-                },
-                limit: 128,
-                patience_ms: 0,
-            },
-            EngineOp::SetSourcePath {
-                path: "C:\\src".into(),
-                append: false,
-            },
-            EngineOp::Backtrace {
-                frames: 32,
-                context: None,
-                source: true,
-                patience_ms: 0,
-            },
-            EngineOp::Disassemble {
-                address: None,
-                count: 16,
-                source: true,
-                patience_ms: 0,
-            },
-            EngineOp::SetBreakpoint {
-                coordinate: None,
-                expression: "nt!KeBugCheckEx".into(),
-                command: None,
-                one_shot: false,
-                pass_count: None,
-                watch: None,
-                patience_ms: 0,
-            },
-            EngineOp::ReadMemory {
-                coordinate: None,
-                address: "0x1000".into(),
-                size: 1024 * 1024,
-                patience_ms: 0,
-            },
-            EngineOp::WriteMemory {
-                coordinate: None,
-                address: "0x1000".into(),
-                data: vec![0x90],
-                expected: Some(vec![0xcc]),
-                context: None,
-                patience_ms: 0,
-            },
-            EngineOp::modules(None, None, true),
-            EngineOp::Pool {
-                query: PoolOp::census(None, None),
-                patience_ms: 0,
-            },
-            EngineOp::Heap {
-                query: HeapOp::list(None),
-                patience_ms: 0,
-            },
-            EngineOp::CrashTriage {
-                frames: 16,
-                analyze: true,
-                patience_ms: 0,
-            },
-            EngineOp::HangTriage {
-                process: None,
-                process_limit: 32,
-                thread_limit: 64,
-                frames: 16,
-                patience_ms: 0,
-            },
-            EngineOp::VirtualMemory {
-                process: None,
-                address: None,
-                start: 0,
-                end: None,
-                limit: 128,
-                patience_ms: 0,
-            },
-            EngineOp::SearchMemory {
-                process: None,
-                start: 0x1000,
-                size: 0x1000,
-                pattern: MemoryPattern::Bytes {
-                    kind: "bytes".into(),
-                    bytes: vec![0x41],
-                },
-                limit: 64,
-                patience_ms: 0,
-            },
-            EngineOp::Handles {
-                process: None,
-                handle: None,
-                after: None,
-                limit: 128,
-                patience_ms: 0,
-            },
-            EngineOp::TtdCalls {
-                patterns: vec!["kernelbase!WriteFile".into()],
-                limit: 50,
-                decode: true,
-                patience_ms: 0,
-            },
-            EngineOp::TtdMemory {
-                start: 0x1000,
-                end: 0x1008,
-                access: "rw".into(),
-                limit: 50,
-                patience_ms: 0,
-            },
-            EngineOp::TtdEvents {
-                limit: 50,
-                patience_ms: 0,
-            },
-            EngineOp::TtdConsole {
-                all_handles: false,
-                limit: 200,
-                patience_ms: 0,
-            },
-            EngineOp::TtdOrigin {
-                at: Some(TtdAt {
-                    sequence: 0x36,
-                    steps: 0x202b,
-                }),
-                location: OriginQuery::Memory {
-                    address: 0x1000,
-                    size: 1,
-                },
-                max_steps: 32,
-                patience_ms: 0,
-            },
-            EngineOp::TtdOrigin {
-                at: None,
-                location: OriginQuery::Register { name: "w8".into() },
-                max_steps: 32,
-                patience_ms: 0,
-            },
-            EngineOp::TtdWrittenCode {
-                start: 0,
-                end: u64::MAX,
-                limit: 50,
-                patience_ms: 0,
-            },
-            EngineOp::SkCallTraceArm {
-                label: Some("known-call-1".into()),
-                limit: 4,
-                patience_ms: 0,
-            },
-            EngineOp::Walk(
-                WalkOp::new(Some(vec!["0x1000".into()]), None, None, None, None, None)
-                    .expect("a one-address walk"),
-            ),
-            EngineOp::Batch(BatchOp {
-                budget_ms: 1_000,
-                patience_ms: 0,
-                steps: Vec::new(),
-                always: Vec::new(),
-            }),
-            EngineOp::Resume {
-                command: "g".into(),
-                timeout_ms: 60_000,
-            },
-            EngineOp::Interrupt { job: None },
-            EngineOp::EndSession,
-        ];
-        for op in &mut ops {
-            let carries = serde_json::to_string(&op)
-                .expect("every op is plain data")
-                .contains("patience_ms");
-            let handed = op.patience_slot().is_some();
-            assert_eq!(
-                carries, handed,
-                "{op:?} carries patience_ms={carries} but hands it out={handed}; the supervisor \
-                 fills in exactly what this returns, so the two disagreeing is a deadline that is \
-                 never set"
-            );
-        }
-    }
-
-    /// And what it hands out is the field the worker then reads, not a copy of it.
-    #[test]
-    fn the_slot_the_pump_writes_is_the_one_that_crosses_the_pipe() {
-        let mut op = EngineOp::Pool {
-            query: PoolOp::find_tag("Tgsm".into(), None, None, None, None),
-            patience_ms: 0,
-        };
-        *op.patience_slot().expect("a pool query carries one") = 42_000;
-        let EngineOp::Pool { patience_ms, .. } = op else {
-            unreachable!("still a pool query")
-        };
-        assert_eq!(patience_ms, 42_000);
-    }
-
-    #[test]
-    fn a_find_tag_match_threshold_does_not_change_its_rendering_limit() {
-        let Some(threshold) = NonZeroU32::new(3) else {
-            unreachable!()
-        };
-        let PoolOp::FindTag {
-            stop_after_matches,
-            limit,
-            ..
-        } = PoolOp::find_tag("Tgsm".into(), None, None, Some(threshold), Some(1))
-        else {
-            unreachable!("still a tag query")
-        };
-        assert_eq!(stop_after_matches.map(NonZeroU32::get), Some(3));
-        assert_eq!(limit, 1);
-    }
-
-    /// The module listing's cap is the supervisor's to apply, like the allocator ones — so a
-    /// worker is told a number rather than an intention, and the default cannot differ between
-    /// the two roles.
-    #[test]
-    fn a_module_listings_row_cap_is_applied_before_crossing_the_worker_pipe() {
-        let EngineOp::Modules {
-            limit,
-            filter,
-            refresh,
-            ..
-        } = EngineOp::modules(Some("nt".into()), None, false)
-        else {
-            unreachable!("still a module listing")
-        };
-        assert_eq!(limit, DEFAULT_MODULE_ROWS as usize);
-        assert_eq!(
-            filter.as_deref(),
-            Some("nt"),
-            "the pattern is the worker's to normalise"
-        );
-        assert!(!refresh, "a caller who asked for none gets none");
-
-        let EngineOp::Modules { limit, refresh, .. } =
-            EngineOp::modules(None, Some(u32::MAX), true)
-        else {
-            unreachable!()
-        };
-        assert_eq!(limit, MAX_MODULE_ROWS as usize);
-        assert!(
-            refresh,
-            "the resynchronisation is the caller's to ask for and is passed through as asked"
-        );
-
-        // And never nothing: a listing carrying no rows at all would leave the note counting
-        // unloaded images it says are listed above it.
-        let EngineOp::Modules { limit, .. } = EngineOp::modules(None, Some(0), false) else {
-            unreachable!()
-        };
-        assert_eq!(limit, 1);
-    }
-
-    #[test]
-    fn heap_defaults_and_row_caps_are_applied_before_crossing_the_worker_pipe() {
-        let HeapOp::Allocations { state, limit, .. } =
-            HeapOp::allocations(None, None, None, None, None, None, Some(u32::MAX))
-        else {
-            unreachable!()
-        };
-        assert!(matches!(state, HeapStateFilter::Allocated));
-        assert_eq!(limit, MAX_ROWS as usize);
-
-        let HeapOp::Census { limit, .. } = HeapOp::census(None, None, None) else {
-            unreachable!()
-        };
-        assert_eq!(limit, 40);
-        let HeapOp::Diagnostics { limit, .. } = HeapOp::diagnostics(None, None, None, None) else {
-            unreachable!()
-        };
-        assert_eq!(limit, 60);
-    }
-}
-
 /// A request down the worker's stdin. `id` is echoed on every message the op produces.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkerRequest {
@@ -2400,5 +2037,368 @@ impl Output {
 impl From<String> for Output {
     fn from(text: String) -> Self {
         Self::text(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kernel_attach_options_survive_the_worker_wire() {
+        for enabled in [false, true] {
+            for managed_peer in [false, true] {
+                let op = EngineOp::AttachKernel {
+                    connection: Connection::new("net:port=50000,key=1.2.3.4"),
+                    experimental_break_on_connect: enabled,
+                    managed_secure_kernel_peer: managed_peer,
+                };
+                let encoded = serde_json::to_value(&op).unwrap();
+                let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
+                assert!(matches!(
+                    decoded,
+                    EngineOp::AttachKernel {
+                        experimental_break_on_connect,
+                        managed_secure_kernel_peer,
+                        ..
+                    } if experimental_break_on_connect == enabled
+                        && managed_secure_kernel_peer == managed_peer
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn stack_lineage_context_and_thread_survive_the_worker_wire() {
+        for context in [
+            crate::lineage::ContextSource::Current,
+            crate::lineage::ContextSource::StoredException,
+        ] {
+            for thread_system_id in [None, Some(0x1234)] {
+                let op = EngineOp::StackLineage {
+                    frames: 64,
+                    thread_system_id,
+                    context,
+                };
+                let encoded = serde_json::to_value(&op).unwrap();
+                let decoded: EngineOp = serde_json::from_value(encoded).unwrap();
+                assert!(matches!(
+                    decoded,
+                    EngineOp::StackLineage {
+                        frames: 64,
+                        thread_system_id: decoded_thread_system_id,
+                        context: decoded_context,
+                    } if decoded_thread_system_id == thread_system_id && decoded_context == context
+                ));
+            }
+        }
+    }
+
+    /// Every op that *carries* a caller's patience must hand it out, and no other op may claim to.
+    ///
+    /// Checked against the serialized form rather than against a second list, because that is the
+    /// one thing a hand-written `match` cannot get out of step with: the field is either in the
+    /// JSON this op crosses the pipe as, or it is not. `Pool` is the reason — it reached the worker
+    /// with no patience at all, and the walk took dbgscope's 120s default however long its caller
+    /// was actually willing to wait ([#75](https://github.com/glslang/windbg-mcp/issues/75)).
+    #[test]
+    fn an_op_that_carries_a_deadline_hands_it_to_the_pump() {
+        let mut ops = vec![
+            EngineOp::UnboundedCommand {
+                command: "lm".into(),
+            },
+            EngineOp::BoundedCommand {
+                command: "s -b 0 L?0x1000 41".into(),
+                patience_ms: 0,
+            },
+            EngineOp::Registers { all: false },
+            EngineOp::CurrentLocation { patience_ms: 0 },
+            EngineOp::Evaluate {
+                expression: "@rip".into(),
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::Symbols {
+                query: SymbolQuery::Exact {
+                    name: "nt!KeBugCheckEx".into(),
+                },
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::InspectType {
+                module: "nt".into(),
+                name: "_EPROCESS".into(),
+                address: None,
+                max_bytes: 4096,
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::Locals {
+                context: crate::structured::ContextSelector {
+                    process: None,
+                    thread: None,
+                    frame: Some(0),
+                },
+                limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::SetSourcePath {
+                path: "C:\\src".into(),
+                append: false,
+            },
+            EngineOp::Backtrace {
+                frames: 32,
+                context: None,
+                source: true,
+                patience_ms: 0,
+            },
+            EngineOp::Disassemble {
+                address: None,
+                count: 16,
+                source: true,
+                patience_ms: 0,
+            },
+            EngineOp::SetBreakpoint {
+                coordinate: None,
+                expression: "nt!KeBugCheckEx".into(),
+                command: None,
+                one_shot: false,
+                pass_count: None,
+                watch: None,
+                patience_ms: 0,
+            },
+            EngineOp::ReadMemory {
+                coordinate: None,
+                address: "0x1000".into(),
+                size: 1024 * 1024,
+                patience_ms: 0,
+            },
+            EngineOp::WriteMemory {
+                coordinate: None,
+                address: "0x1000".into(),
+                data: vec![0x90],
+                expected: Some(vec![0xcc]),
+                context: None,
+                patience_ms: 0,
+            },
+            EngineOp::modules(None, None, true),
+            EngineOp::Pool {
+                query: PoolOp::census(None, None),
+                patience_ms: 0,
+            },
+            EngineOp::Heap {
+                query: HeapOp::list(None),
+                patience_ms: 0,
+            },
+            EngineOp::CrashTriage {
+                frames: 16,
+                analyze: true,
+                patience_ms: 0,
+            },
+            EngineOp::HangTriage {
+                process: None,
+                process_limit: 32,
+                thread_limit: 64,
+                frames: 16,
+                patience_ms: 0,
+            },
+            EngineOp::VirtualMemory {
+                process: None,
+                address: None,
+                start: 0,
+                end: None,
+                limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::SearchMemory {
+                process: None,
+                start: 0x1000,
+                size: 0x1000,
+                pattern: MemoryPattern::Bytes {
+                    kind: "bytes".into(),
+                    bytes: vec![0x41],
+                },
+                limit: 64,
+                patience_ms: 0,
+            },
+            EngineOp::Handles {
+                process: None,
+                handle: None,
+                after: None,
+                limit: 128,
+                patience_ms: 0,
+            },
+            EngineOp::TtdCalls {
+                patterns: vec!["kernelbase!WriteFile".into()],
+                limit: 50,
+                decode: true,
+                patience_ms: 0,
+            },
+            EngineOp::TtdMemory {
+                start: 0x1000,
+                end: 0x1008,
+                access: "rw".into(),
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::TtdEvents {
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::TtdConsole {
+                all_handles: false,
+                limit: 200,
+                patience_ms: 0,
+            },
+            EngineOp::TtdOrigin {
+                at: Some(TtdAt {
+                    sequence: 0x36,
+                    steps: 0x202b,
+                }),
+                location: OriginQuery::Memory {
+                    address: 0x1000,
+                    size: 1,
+                },
+                max_steps: 32,
+                patience_ms: 0,
+            },
+            EngineOp::TtdOrigin {
+                at: None,
+                location: OriginQuery::Register { name: "w8".into() },
+                max_steps: 32,
+                patience_ms: 0,
+            },
+            EngineOp::TtdWrittenCode {
+                start: 0,
+                end: u64::MAX,
+                limit: 50,
+                patience_ms: 0,
+            },
+            EngineOp::SkCallTraceArm {
+                label: Some("known-call-1".into()),
+                limit: 4,
+                patience_ms: 0,
+            },
+            EngineOp::Walk(
+                WalkOp::new(Some(vec!["0x1000".into()]), None, None, None, None, None)
+                    .expect("a one-address walk"),
+            ),
+            EngineOp::Batch(BatchOp {
+                budget_ms: 1_000,
+                patience_ms: 0,
+                steps: Vec::new(),
+                always: Vec::new(),
+            }),
+            EngineOp::Resume {
+                command: "g".into(),
+                timeout_ms: 60_000,
+            },
+            EngineOp::Interrupt { job: None },
+            EngineOp::EndSession,
+        ];
+        for op in &mut ops {
+            let carries = serde_json::to_string(&op)
+                .expect("every op is plain data")
+                .contains("patience_ms");
+            let handed = op.patience_slot().is_some();
+            assert_eq!(
+                carries, handed,
+                "{op:?} carries patience_ms={carries} but hands it out={handed}; the supervisor \
+                 fills in exactly what this returns, so the two disagreeing is a deadline that is \
+                 never set"
+            );
+        }
+    }
+
+    /// And what it hands out is the field the worker then reads, not a copy of it.
+    #[test]
+    fn the_slot_the_pump_writes_is_the_one_that_crosses_the_pipe() {
+        let mut op = EngineOp::Pool {
+            query: PoolOp::find_tag("Tgsm".into(), None, None, None, None),
+            patience_ms: 0,
+        };
+        *op.patience_slot().expect("a pool query carries one") = 42_000;
+        let EngineOp::Pool { patience_ms, .. } = op else {
+            unreachable!("still a pool query")
+        };
+        assert_eq!(patience_ms, 42_000);
+    }
+
+    #[test]
+    fn a_find_tag_match_threshold_does_not_change_its_rendering_limit() {
+        let Some(threshold) = NonZeroU32::new(3) else {
+            unreachable!()
+        };
+        let PoolOp::FindTag {
+            stop_after_matches,
+            limit,
+            ..
+        } = PoolOp::find_tag("Tgsm".into(), None, None, Some(threshold), Some(1))
+        else {
+            unreachable!("still a tag query")
+        };
+        assert_eq!(stop_after_matches.map(NonZeroU32::get), Some(3));
+        assert_eq!(limit, 1);
+    }
+
+    /// The module listing's cap is the supervisor's to apply, like the allocator ones — so a
+    /// worker is told a number rather than an intention, and the default cannot differ between
+    /// the two roles.
+    #[test]
+    fn a_module_listings_row_cap_is_applied_before_crossing_the_worker_pipe() {
+        let EngineOp::Modules {
+            limit,
+            filter,
+            refresh,
+            ..
+        } = EngineOp::modules(Some("nt".into()), None, false)
+        else {
+            unreachable!("still a module listing")
+        };
+        assert_eq!(limit, DEFAULT_MODULE_ROWS as usize);
+        assert_eq!(
+            filter.as_deref(),
+            Some("nt"),
+            "the pattern is the worker's to normalise"
+        );
+        assert!(!refresh, "a caller who asked for none gets none");
+
+        let EngineOp::Modules { limit, refresh, .. } =
+            EngineOp::modules(None, Some(u32::MAX), true)
+        else {
+            unreachable!()
+        };
+        assert_eq!(limit, MAX_MODULE_ROWS as usize);
+        assert!(
+            refresh,
+            "the resynchronisation is the caller's to ask for and is passed through as asked"
+        );
+
+        // And never nothing: a listing carrying no rows at all would leave the note counting
+        // unloaded images it says are listed above it.
+        let EngineOp::Modules { limit, .. } = EngineOp::modules(None, Some(0), false) else {
+            unreachable!()
+        };
+        assert_eq!(limit, 1);
+    }
+
+    #[test]
+    fn heap_defaults_and_row_caps_are_applied_before_crossing_the_worker_pipe() {
+        let HeapOp::Allocations { state, limit, .. } =
+            HeapOp::allocations(None, None, None, None, None, None, Some(u32::MAX))
+        else {
+            unreachable!()
+        };
+        assert!(matches!(state, HeapStateFilter::Allocated));
+        assert_eq!(limit, MAX_ROWS as usize);
+
+        let HeapOp::Census { limit, .. } = HeapOp::census(None, None, None) else {
+            unreachable!()
+        };
+        assert_eq!(limit, 40);
+        let HeapOp::Diagnostics { limit, .. } = HeapOp::diagnostics(None, None, None, None) else {
+            unreachable!()
+        };
+        assert_eq!(limit, 60);
     }
 }

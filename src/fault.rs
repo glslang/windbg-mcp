@@ -1083,7 +1083,8 @@ fn demangle(mangled: &str) -> Option<String> {
     let rest = mangled.strip_prefix(".?A")?;
     let mut chars = rest.chars();
     match chars.next()? {
-        'V' | 'U' | 'W' | 'T' => {}
+        // Union, struct, class and enum, in that order.
+        'T'..='W' => {}
         _ => return None,
     }
     let names = chars.as_str().strip_suffix("@@")?;
