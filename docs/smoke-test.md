@@ -2013,6 +2013,18 @@ about. This is the other half — an attach that lands:
   both ways against one guest (Server 26100.33438, 2026-09-23) — four of twenty blocks
   disagreeing before the fix, twelve compared and none disagreeing after.
 
+  **The end of a subsegment is asked about by address, because the page steps rarely land there.**
+  `nt` leaves the slots it withholds out of `BlockCount`, so a walk that takes that for the number
+  of slots loses a subsegment's last blocks (dbgscope#214). In a dump of a running ARM64
+  26100.10248 kernel it had lost 21,275 of them, and the pass above agreed on all fifteen blocks it
+  compared. `compare_lfh_subsegment_ends` reads where a subsegment ends out of its page segment's
+  descriptors with `dx`, and puts the last committed page of up to eight subsegments to `!pool`.
+  Committed, because a page range over 64 KB ends in one page that is not and holds no block. A
+  block the walk does not cover is a failure there, and in the pass above when it lies in the
+  anchor's own subsegment, since the walk decoded the rest of it. Anywhere else, not covered still
+  means only that a live walk did not reach it. Verified both ways on that dump (2026-12-29): 34 of
+  138 blocks not covered before the fix, 128 compared and none missing after.
+
   **The same pages answer a second question, about the one allocation with no tag to read.**
   `ExAllocatePoolWithTag` sends anything that will not fit inside a page to `ExpAllocateBigPool`,
   which records the tag in `nt!PoolBigPageTable` rather than in a `_POOL_HEADER`, so `!pool`
