@@ -506,12 +506,12 @@
     },
     {
       "annotations": 129,
-      "description": 950,
+      "description": 1059,
       "inputSchema": 789,
-      "modelVisible": 1790,
+      "modelVisible": 1899,
       "name": "pool_chunk",
       "outputSchema": 5787,
-      "wire": 7737
+      "wire": 7846
     },
     {
       "annotations": 127,
@@ -524,12 +524,12 @@
     },
     {
       "annotations": 122,
-      "description": 705,
+      "description": 801,
       "inputSchema": 1837,
-      "modelVisible": 2596,
+      "modelVisible": 2692,
       "name": "pool_find_tag",
       "outputSchema": 5839,
-      "wire": 8588
+      "wire": 8684
     },
     {
       "annotations": 133,
@@ -1011,14 +1011,14 @@
   ],
   "totals": {
     "annotations": 12765,
-    "description": 62897,
+    "description": 63102,
     "inputSchema": 119387,
     "instructions": 2044,
-    "modelVisible": 188320,
+    "modelVisible": 188525,
     "outputSchema": 379817,
-    "payload": 584321,
+    "payload": 584526,
     "tools": 112,
-    "wire": 584198,
+    "wire": 584403,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

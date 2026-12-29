@@ -347,28 +347,28 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-15** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g00f1e8fd-dirty.b1cfed65` — item 146's branch; they move with
+   on **2026-12-29** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+g286ee724-dirty.d134d6bd` — the move to dbgscope#219; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
    | group | tools | bytes | share |
    |---|---:|---:|---:|
-   | `allocator` | 12 | 19,807 | 10.5% |
+   | `allocator` | 12 | 20,012 | 10.6% |
    | `ioctl` | 11 | 16,088 | 8.5% |
    | `managed` | 3 | 4,160 | 2.2% |
    | `securekernel` | 23 | 35,972 | 19.1% |
    | `exec` | 14 | 22,844 | 12.1% |
    | `session` | 11 | 18,290 | 9.7% |
-   | `inspect` | 22 | 40,421 | 21.5% |
+   | `inspect` | 22 | 40,421 | 21.4% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
    | `ttd` | 12 | 12,969 | 6.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,188 |
-   | `all` | 112 | 188,320 |
+   | *(absent)* | 86 | 148,393 |
+   | `all` | 112 | 188,525 |
    | `session,inspect,exec,crash` | 50 | 88,107 |
    | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
@@ -595,6 +595,13 @@ None of these is a bug. They are recorded because they were invisible, and
    output schema, moving the payload **579,443 -> 584,321 B** and leaving 1,679 B (0.3%). These
    are `tests/golden/tool_budget.json` as re-recorded on **2026-12-15** by the executable reporting
    `initialize.serverInfo.version` as `0.25.0+g00f1e8fd-dirty.b1cfed65`.
+
+   Saying that a chunk which reads as allocated may already be freed (item 97) costs **205 B**: 96 in
+   `pool_find_tag`, which had said it never reports freed memory, and 109 in `pool_chunk`. The
+   surface moves **188,320 -> 188,525 B**, leaving 475 B (0.3%) under the model ceiling, and the
+   payload **584,321 -> 584,526 B**, leaving 1,474 B (0.3%). These are
+   `tests/golden/tool_budget.json` as re-recorded on **2026-12-29** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+g286ee724-dirty.d134d6bd`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

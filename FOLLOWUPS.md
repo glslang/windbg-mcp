@@ -1241,12 +1241,13 @@ busy in the bitmap as stored, which is what the heap tools read. Read from the d
   `user_heap_smoke` frees nothing, and every subsegment measured there had `DelayFreeCount` zero,
   so the walker and `HeapWalk` agreed exactly without it — which also means nothing there would
   catch it.
-- **What would close it:** read the chain at discovery and report those slots `CachedFree`, the
-  state meant for a VS chunk on a delay-free list (and given to one from dbgscope#219 on). Bound it
-  by `DelayFreeCount` and by the number of slots, which is `BlockCount + WitheldBlockCount`: 287 of
-  the 10,420 were past slot `BlockCount - 1`. On a kernel `!poolused` is the check. And give
-  `user_heap_smoke` a free that lands on the list, which first means finding what sends one there
-  (`RtlpHpLfhSubsegmentDelayFreeListBatch` is where to start).
+- **What would close it:** read the chain at discovery and report those slots `CachedFree`, as a VS
+  chunk on one of the allocator's freed lists is since dbgscope#219. Bound it by `DelayFreeCount`
+  and by the number of slots, which is `BlockCount + WitheldBlockCount`: 287 of the 10,420 were
+  past slot `BlockCount - 1`. On a kernel `!poolused` is the check. The live tier's `!pool`
+  comparisons leave out only VS chunks that read `cached_free`, so they would need to leave out LFH
+  ones too. And give `user_heap_smoke` a free that lands on the list, which first means finding
+  what sends one there (`RtlpHpLfhSubsegmentDelayFreeListBatch` is where to start).
 - **Where it picks up:** the LFH arm of `discover_segment_context` in dbgscope's
   `src/pool/snapshot.rs`, and `src/pool/layout.rs`, which has no `_HEAP_LFH_SUBSEGMENT_STATE` yet.
 

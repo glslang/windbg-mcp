@@ -16,12 +16,12 @@
 //! # What a group is
 //!
 //! A group is *an activity*, not a subsystem: the tools you reach for while doing one kind of
-//! debugging. A caller reading a crash dump has no use for the eleven TTD tools or the twelve
-//! allocator ones, and pays 31,053 bytes for them at the start of every conversation.
+//! debugging. A caller reading a crash dump has no use for the twelve TTD tools or the twelve
+//! allocator ones, and pays 32,981 bytes for them at the start of every conversation.
 //!
 //! ```text
 //!   group        tools   bytes   what it is for
-//!   allocator       12   19,807  pool and heap walks, a driver's pool allocation trace, and
+//!   allocator       12   20,012  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
 //!   inspect         22   40,421  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,

@@ -2019,11 +2019,17 @@ about. This is the other half — an attach that lands:
   26100.10248 kernel it had lost 21,275 of them, and the pass above agreed on all fifteen blocks it
   compared. `compare_lfh_subsegment_ends` reads where a subsegment ends out of its page segment's
   descriptors with `dx`, and puts the last committed page of up to eight subsegments to `!pool`.
-  Committed, because a page range over 64 KB ends in one page that is not and holds no block. A
-  block the walk does not cover is a failure there, and in the pass above when it lies in the
-  anchor's own subsegment, since the walk decoded the rest of it. Anywhere else, not covered still
-  means only that a live walk did not reach it. Verified both ways on that dump (2026-12-29): 34 of
-  138 blocks not covered before the fix, 128 compared and none missing after.
+  Committed, because a page range over 64 KB ends in one page that is not and holds no block.
+  Verified both ways on a second dump of that guest (2026-12-29): 18 of 127 blocks not covered before
+  the fix, 117 compared and none missing after.
+
+  A block the walk does not cover is a failure there, and in the pass above when it lies in the
+  anchor's own subsegment, once the same walk is shown to cover the anchor: each raw command drops
+  the cached walk, so the one that found the anchor is not the one answering. Anywhere else, not
+  covered still means only that a live walk did not reach it. A walk its deadline cut short can show
+  neither and is not cached, so where walks are cut short the end pass prints a `NOTE` and stands
+  down. The pass above also leaves out a VS chunk the walk calls `cached_free`, since `!pool` still
+  calls some of those allocated: five of the 77 it was asked about in that dump.
 
   **The same pages answer a second question, about the one allocation with no tag to read.**
   `ExAllocatePoolWithTag` sends anything that will not fit inside a page to `ExpAllocateBigPool`,
