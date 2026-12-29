@@ -85,6 +85,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The pool and heap tools missed blocks at the end of an LFH subsegment**
+  ([dbgscope#214](https://github.com/glslang/dbgscope/issues/214)). `nt` withholds the slots that
+  would lie across a page boundary and leaves them out of the count the walk took for the number of
+  slots, so the walk stopped early: `pool_chunk` said such an address was not covered, and
+  `pool_find_tag` and `pool_census` left the block out. In a dump of a running ARM64 26100.10248
+  kernel 19,782 allocated blocks were missing. In a process the heap tools missed every LFH block
+  that lies across a page, which `ntdll` hands out like any other. **Totals move with this, from
+  under to over.** Nonpaged allocations in that dump were 3.2% under `!poolused` and are now 1.0%
+  over; in a second dump they go from 1.0% under to 3.5% over. The excess is freed blocks still
+  waiting on a list, which are reported allocated (`FOLLOWUPS.md` item 97). Moves the `dbgscope` pin to dbgscope#218, and with it every
+  pool layout fingerprint, and every heap one where `ntdll` has the field; a kernel whose symbols
+  lack the field is refused. The live-kernel tier now puts the end of a subsegment to `!pool`.
 - **`ttd_calls` no longer takes another thread's write for what a call returned.** An output the
   return could not settle is read where the call's thread next read it, and that read was taken
   even when another thread had written the same bytes in between, so the value reported, and the

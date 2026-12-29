@@ -20571,6 +20571,12 @@ const POOL_ORACLE_MINIMUM_STEPPED: usize = POOL_ORACLE_MINIMUM - POOL_ORACLE_PER
 /// that cannot supply the minimum keeps the test running.
 const POOL_ORACLE_MAX_ANCHORS: usize = 6;
 
+/// How many LFH subsegments to put the last page of to `!pool`, each found under a tag of its own.
+///
+/// One `!pool` each. Several, because what is being looked for can be a single block, and it has to
+/// be allocated for the engine's line about it to be one this compares.
+const POOL_ORACLE_SUBSEGMENT_ENDS: usize = 8;
+
 /// The global the pool walker needs before it can read anything: the allocator's root.
 ///
 /// It is not an export, so resolving it is the cheapest honest proof that full `nt` symbols are
@@ -20836,6 +20842,7 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
     let mut stepped = 0usize;
     let mut disagreed = 0usize;
     let mut unreadable: Vec<String> = Vec::new();
+    let mut left_out: Vec<String> = Vec::new();
     let mut big_pages = BigPageOracle::default();
     let enough = |compared: usize, stepped: usize| {
         compared >= POOL_ORACLE_MINIMUM && stepped >= POOL_ORACLE_MINIMUM_STEPPED
@@ -20849,15 +20856,14 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
             json!({ "tag": candidate, "session_id": session, "limit": 8 }),
             POOL_CALL_BUDGET,
         );
-        let lfh: Vec<u64> = found["chunks"]
+        let lfh: Vec<(u64, &Value)> = found["chunks"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|chunk| chunk["backend"] == "lfh")
-            .filter_map(|chunk| chunk["header_address"].as_str())
-            .filter_map(|address| u64::from_str_radix(address.trim_start_matches("0x"), 16).ok())
+            .filter_map(|chunk| Some((header_address(chunk)?, chunk)))
             .collect();
-        for anchor in lfh {
+        for (anchor, anchor_chunk) in lfh {
             if enough(compared, stepped) || anchors.len() >= POOL_ORACLE_MAX_ANCHORS {
                 break 'tags;
             }
@@ -20874,6 +20880,7 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
                 continue;
             }
             let before = compared;
+            let subsegment = lfh_pages(server, session, anchor_chunk);
             for (page, away_from_anchor) in pages {
                 pages_asked.insert(page);
                 let command = format!("!pool {page:#x}");
@@ -20897,20 +20904,9 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
                     if on_this_page >= POOL_ORACLE_PER_PAGE {
                         break;
                     }
-                    let line = line.trim_start();
                     // Only blocks the engine calls allocated. A false *free* is the failure being hunted,
                     // so the engine's "allocated" is the claim worth putting back to the walk.
-                    if !line.contains("(Allocated)") {
-                        continue;
-                    }
-                    let Some(header) = line
-                        .trim_start_matches('*')
-                        .split_whitespace()
-                        .next()
-                        .and_then(|address| {
-                            u64::from_str_radix(&address.replace('`', ""), 16).ok()
-                        })
-                    else {
+                    let Some(header) = allocated_header(line) else {
                         continue;
                     };
                     // `!pool` names the header; the tools are asked about the payload, as a caller holds
@@ -20923,15 +20919,21 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
                     );
                     if chunk["covered"] != true {
                         // A live walk's coverage is legitimately partial, so an address it never reached
-                        // is not a disagreement about state.
-                        unreadable.push(format!("{payload:#x}: not covered by the walk"));
+                        // is not a disagreement about state. The anchor's subsegment is one it did
+                        // reach, and a block missing from there is one the walk left out.
+                        if subsegment.contains(&header) {
+                            left_out.push(format!("{payload:#x}: {}", line.trim()));
+                        } else {
+                            unreadable.push(format!("{payload:#x}: not covered by the walk"));
+                        }
                         continue;
                     }
                     let ours = chunk["chunk"]["state"].as_str().unwrap_or_default();
                     if ours != "allocated" {
                         disagreed += 1;
                         eprintln!(
-                            "DISAGREE {payload:#x}: `!pool` says allocated, this walk says `{ours}`\n  {line}"
+                            "DISAGREE {payload:#x}: `!pool` says allocated, this walk says `{ours}`\n  {}",
+                            line.trim()
                         );
                     }
                     compared += 1;
@@ -20976,6 +20978,12 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
          walk (lines above). A live allocated object reported as freed is the worst direction for \
          these tools to be wrong in, and it is what `FOLLOWUPS.md` item 96 was about."
     );
+    assert!(
+        left_out.is_empty(),
+        "{} block(s) `!pool` calls allocated are not covered by a walk that decoded the rest of \
+         their LFH subsegment: {left_out:#?}",
+        left_out.len()
+    );
     println!(
         "{compared} block(s) the engine calls allocated agreed with this walk, anchored on \
          {anchors:?}"
@@ -20984,13 +20992,202 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
     big_pages.assert_agreement();
 }
 
+/// Put the last page of a few LFH subsegments to `!pool`, and require the walk to have every block
+/// the engine calls allocated there.
+///
+/// `nt` withholds the slots of a subsegment that would lie across a page boundary and leaves them
+/// out of `BlockCount`, so a walk that takes `BlockCount` for the number of slots stops short of the
+/// last ones (glslang/dbgscope#214). `pool_chunk` calls each of those blocks not covered, which it
+/// also says of memory a live walk could not read, so nothing in its answer showed the loss.
+///
+/// The page is what makes this worth its own pass. The one above steps from an anchor wherever the
+/// census put it, and the blocks in question are at the end of the subsegment: in a dump of a
+/// running ARM64 26100.10248 kernel they were 21,275 of 576,695 blocks, and that pass agreed on
+/// everything it compared. So the end is asked for by address, read out of the page range's
+/// descriptors by the engine ([`lfh_pages`]).
+fn compare_lfh_subsegment_ends(server: &mut Server, session: &str, tags: &[String]) {
+    // From the walk, so that each subsegment is one it decoded. A block size that is a power of two
+    // is passed over: none of its slots crosses a page, so none is withheld and there is nothing at
+    // the end of its subsegment to miss.
+    let mut anchors: Vec<Value> = Vec::new();
+    for tag in tags {
+        if anchors.len() == POOL_ORACLE_SUBSEGMENT_ENDS {
+            break;
+        }
+        let found = server.tool_data(
+            "pool_find_tag",
+            json!({ "tag": tag, "session_id": session, "limit": 64 }),
+            POOL_CALL_BUDGET,
+        );
+        anchors.extend(
+            found["chunks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|chunk| {
+                    chunk["backend"] == "lfh"
+                        && chunk["size"]
+                            .as_u64()
+                            .is_some_and(|size| !(size + 0x10).is_power_of_two())
+                })
+                .cloned(),
+        );
+    }
+    // Every raw command before the first `pool_chunk`, because each one drops the cached snapshot
+    // and a `pool_chunk` after it walks the pool again.
+    let mut listed: Vec<(u64, String)> = Vec::new();
+    for anchor in &anchors {
+        let last_page = lfh_pages(server, session, anchor).end - 0x1000;
+        let call = server.call_tool(
+            "execute",
+            json!({ "command": format!("!pool {last_page:#x}"), "session_id": session }),
+            POOL_CALL_BUDGET,
+        );
+        listed.extend(
+            text_of(&call["result"])
+                .lines()
+                .filter_map(|line| Some((allocated_header(line)?, line.trim().to_owned()))),
+        );
+    }
+    assert!(
+        listed.len() >= POOL_ORACLE_MINIMUM,
+        "`!pool` calls only {} block(s) allocated on the last page of {} LFH subsegment(s), found \
+         among {} census tag(s) — fewer than the {POOL_ORACLE_MINIMUM} this needs to mean anything",
+        listed.len(),
+        anchors.len(),
+        tags.len()
+    );
+    let mut wrong = Vec::new();
+    for (header, line) in &listed {
+        let chunk = server.tool_data(
+            "pool_chunk",
+            json!({ "address": format!("{:#x}", header + 0x10), "session_id": session }),
+            POOL_CALL_BUDGET,
+        );
+        if chunk["covered"] != true {
+            wrong.push(format!("not covered by the walk: {line}"));
+        } else if chunk["chunk"]["state"] != "allocated" {
+            wrong.push(format!(
+                "`{}` to the walk: {line}",
+                chunk["chunk"]["state"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of the {} block(s) `!pool` calls allocated at the end of {} LFH subsegment(s) are not \
+         allocated blocks to this walk, which decoded the rest of each: {wrong:#?}",
+        wrong.len(),
+        listed.len(),
+        anchors.len()
+    );
+    println!(
+        "{} block(s) at the end of {} LFH subsegment(s) agreed with `!pool`",
+        listed.len(),
+        anchors.len()
+    );
+}
+
+/// The pages an LFH chunk's subsegment occupies, up to the last one committed, read through the
+/// engine out of the page segment's descriptors, so that which blocks belong to a subsegment is not
+/// the walk's word for it.
+///
+/// A descriptor's `UnitOffset` counts back to its range's first one, whose `UnitSize` is the range's
+/// length. Only the heap comes from the walk. `SegContexts[0]` is the context with page-sized
+/// units, where the pool heaps keep LFH subsegments; the range's flags are checked because reading
+/// them out of the wrong context would give an answer too.
+///
+/// **A range over 64 KB ends in a page that holds no block**, which its descriptor counts as
+/// uncommitted. That is 602 of the 1,473 subsegments in the dump [`compare_lfh_subsegment_ends`]
+/// names, and the longest ones, which withhold the most slots, so the range's own last page is the
+/// wrong one to ask about.
+fn lfh_pages(server: &mut Server, session: &str, chunk: &Value) -> std::ops::Range<u64> {
+    let (Some(header), Some(heap)) = (
+        header_address(chunk),
+        chunk["pool"].as_str().and_then(pool_heap_index),
+    ) else {
+        panic!("an LFH chunk names its header and its pool: {chunk}");
+    };
+    let context = format!(
+        "(*(nt!_EX_POOL_HEAP_MANAGER_STATE*)&nt!ExPoolState).PoolNode[{}].Heaps[{heap}]\
+         ->SegContexts[0]",
+        chunk["numa_node"]
+    );
+    let segment = header & dx_number(server, session, &format!("{context}.SegmentMask"));
+    let shift = dx_number(server, session, &format!("{context}.UnitShift"));
+    let unit = (header - segment) >> shift;
+    let descriptors = format!("((nt!_HEAP_PAGE_SEGMENT*){segment:#x})->DescArray");
+    let first = unit
+        - dx_number(
+            server,
+            session,
+            &format!("{descriptors}[{unit}].UnitOffset"),
+        );
+    let flags = dx_number(
+        server,
+        session,
+        &format!("{descriptors}[{first}].RangeFlags"),
+    );
+    assert_eq!(
+        flags & 0xf,
+        0xb,
+        "the walk calls {header:#x} an LFH block, and the page range the engine finds it in is not \
+         an LFH subsegment (`RangeFlags` {flags:#x})"
+    );
+    let mut units = dx_number(server, session, &format!("{descriptors}[{first}].UnitSize"));
+    while units > 1
+        && dx_number(
+            server,
+            session,
+            &format!("{descriptors}[{}].CommittedPageCount", first + units - 1),
+        ) == 0
+    {
+        units -= 1;
+    }
+    let start = segment + (first << shift);
+    start..start + (units << shift)
+}
+
+/// A number `dx` reads out of the target: `<expression> : 0x2 [Type: unsigned char]`.
+fn dx_number(server: &mut Server, session: &str, expression: &str) -> u64 {
+    let command = format!("dx -r0 {expression}");
+    let call = server.call_tool(
+        "execute",
+        json!({ "command": command, "session_id": session }),
+        POOL_CALL_BUDGET,
+    );
+    let answer = text_of(&call["result"]);
+    answer
+        .lines()
+        .filter_map(|line| line.rsplit_once(" : 0x"))
+        .find_map(|(_, rest)| u64::from_str_radix(rest.split_whitespace().next()?, 16).ok())
+        .unwrap_or_else(|| panic!("`{command}` did not answer with a number:\n{answer}"))
+}
+
+/// Where the walk says a chunk's header is.
+fn header_address(chunk: &Value) -> Option<u64> {
+    let address = chunk["header_address"].as_str()?;
+    u64::from_str_radix(address.trim_start_matches("0x"), 16).ok()
+}
+
+/// The header address on a `!pool` line about a block the engine calls allocated, and `None` for
+/// every other line.
+fn allocated_header(line: &str) -> Option<u64> {
+    let address = line
+        .contains("(Allocated)")
+        .then(|| line.trim_start().trim_start_matches('*'))?
+        .split_whitespace()
+        .next()?;
+    u64::from_str_radix(&address.replace('`', ""), 16).ok()
+}
+
 /// How many page-start VS headers to put to `!pool`, each one raw command.
 const POOL_ORACLE_PAGE_START_SAMPLES: usize = 4;
 
 /// `_EX_HEAP_POOL_NODE.Heaps[..]` by the name the tools give a chunk's pool — the order dbgscope
 /// assigns kinds in when it walks that array. Special pool is page-per-allocation and holds no VS
-/// chunk, so a special kind never reaches this.
-fn vs_heap_index(pool: &str) -> Option<usize> {
+/// or LFH chunk, so a special kind never reaches this.
+fn pool_heap_index(pool: &str) -> Option<usize> {
     match pool {
         "non_paged_executable" => Some(0),
         "non_paged_nx" => Some(1),
@@ -21176,7 +21373,7 @@ fn compare_vs_page_end_placement(server: &mut Server, session: &str, tags: &[Str
         .iter()
         .map(|(numa_node, pool)| {
             let flag = if field_present {
-                vs_heap_index(pool)
+                pool_heap_index(pool)
                     .and_then(|heap| vs_page_align_flag(server, session, *numa_node, heap))
             } else {
                 Some(false)
@@ -21963,6 +22160,7 @@ fn a_live_kernel_pool_walk_is_bounded_and_leaves_its_session_usable() {
             .collect();
         if !census_tags.is_empty() {
             compare_pool_decoding_against_the_engine(&mut server, &session, &census_tags);
+            compare_lfh_subsegment_ends(&mut server, &session, &census_tags);
             compare_vs_page_end_placement(&mut server, &session, &census_tags);
         }
     }));

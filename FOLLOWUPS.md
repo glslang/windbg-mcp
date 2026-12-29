@@ -1228,16 +1228,27 @@ busy in the bitmap as stored, which is what the heap tools read. Read from the d
 26100.8972 and ARM64 26100.1, 2026-09-23; `nt` has the same list
 (`RtlpHpLfhSubsegmentDelayFreeListProcess`).
 
-- **Why deferred:** not seen. `user_heap_smoke` frees nothing, and every subsegment measured had
-  `DelayFreeCount` zero, so the walker and `HeapWalk` agreed exactly without it — which also means
-  nothing here would catch it.
-- **What would close it:** read the chain at discovery, bounded by `BlockCount` and
-  `DelayFreeCount`, and report those slots `CachedFree` — the state the heap tools already give a
-  VS chunk on a delay-free list. And give `user_heap_smoke` a free that lands on the list, which
-  first means finding what sends one there (`RtlpHpLfhSubsegmentDelayFreeListBatch` is where to
-  start).
+- **Common on a kernel** (measured 2026-12-29 on ARM64 26100.10248 with dbgscope at `8128407`; it
+  had not been seen when this was filed). In two dumps of the running kernel, 10,420 and 25,486
+  blocks were on these lists, and all but one in each dump were reported allocated. They are nearly
+  all of what the walk counts beyond `!poolused`: its nonpaged total was 1.0% over in one dump and
+  3.5% over in the other, and within 0.1% in both with these blocks left out. So `pool_census` runs
+  high on a kernel, by an amount that depends on the moment, and `pool_chunk` can call a freed block
+  allocated. Totals ran *low* before that revision, which found the blocks at the end of each
+  subsegment; running high since is this item and not a fault in that fix.
+- **Why deferred:** it needs a list the walk does not read and a type the layout does not resolve,
+  and dbgscope#218 was about blocks missing altogether. In a process it is still unseen:
+  `user_heap_smoke` frees nothing, and every subsegment measured there had `DelayFreeCount` zero,
+  so the walker and `HeapWalk` agreed exactly without it — which also means nothing there would
+  catch it.
+- **What would close it:** read the chain at discovery and report those slots `CachedFree`, the
+  state meant for a VS chunk on a delay-free list (and given to one from dbgscope#219 on). Bound it
+  by `DelayFreeCount` and by the number of slots, which is `BlockCount + WitheldBlockCount`: 287 of
+  the 10,420 were past slot `BlockCount - 1`. On a kernel `!poolused` is the check. And give
+  `user_heap_smoke` a free that lands on the list, which first means finding what sends one there
+  (`RtlpHpLfhSubsegmentDelayFreeListBatch` is where to start).
 - **Where it picks up:** the LFH arm of `discover_segment_context` in dbgscope's
-  `src/pool/snapshot.rs`, and `_HEAP_LFH_SUBSEGMENT_STATE` in `src/pool/layout.rs`.
+  `src/pool/snapshot.rs`, and `src/pool/layout.rs`, which has no `_HEAP_LFH_SUBSEGMENT_STATE` yet.
 
 ## 100. [dbgscope] The VS chunk chain comes apart on 29671 — the target's paging, not the build
 
