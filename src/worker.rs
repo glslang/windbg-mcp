@@ -15296,7 +15296,7 @@ fn render_find_tag(
         return format!(
             "No allocated chunks carry tag `{tag}`{scope}.{rendering}\n\nOnly *allocated* chunks \
              are indexed by tag: a freed chunk's tag is not reliably preserved by the allocator, \
-             so this never reports freed memory. To ask about one address that may have been \
+             so this says nothing about freed memory. To ask about one address that may have been \
              freed, use `pool_chunk`. If the target has run since the snapshot was taken, retry \
              with refresh=true."
         );

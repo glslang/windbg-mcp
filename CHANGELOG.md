@@ -94,9 +94,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that lies across a page, which `ntdll` hands out like any other. **Totals move with this, from
   under to over.** Nonpaged allocations in that dump were 3.2% under `!poolused` and are now 1.0%
   over; in a second dump they go from 1.0% under to 3.5% over. The excess is freed blocks still
-  waiting on a list, which are reported allocated (`FOLLOWUPS.md` item 97). Moves the `dbgscope` pin to dbgscope#218, and with it every
-  pool layout fingerprint, and every heap one where `ntdll` has the field; a kernel whose symbols
-  lack the field is refused. The live-kernel tier now puts the end of a subsegment to `!pool`.
+  waiting on a list, which are reported allocated (`FOLLOWUPS.md` item 97). Every pool layout
+  fingerprint moves, and every heap one where `ntdll` has the field; a kernel whose symbols lack the
+  field is refused. The live-kernel tier now puts the end of a subsegment to `!pool`.
+- **A freed VS chunk waiting on one of the kernel's lists was reported allocated**
+  ([dbgscope#219](https://github.com/glslang/dbgscope/pull/219)). Its own header still says it is,
+  and the walk misread the lists that say otherwise. It is now `cached_free`: `pool_chunk` calls a
+  pointer to it a use-after-free, and `pool_find_tag` and `pool_census` leave it out. In the second
+  dump above that was 511 chunks. The `dbgscope` pin moves to a revision with both fixes.
+- **`pool_find_tag` said it never reports freed memory, and it can.** An LFH block on a delayed-free
+  list keeps its tag and is listed as allocated (`FOLLOWUPS.md` item 97): in the second dump it lists
+  690 blocks for the tag `CcBc`, and the kernel counts 12. Its description, its empty answer and
+  `docs/limitations.md` no longer say so, and `pool_chunk`'s description now says that `Allocated` is
+  not proof that a chunk is live.
 - **`ttd_calls` no longer takes another thread's write for what a call returned.** An output the
   return could not settle is read where the call's thread next read it, and that read was taken
   even when another thread had written the same bytes in between, so the value reported, and the

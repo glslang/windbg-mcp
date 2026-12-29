@@ -265,15 +265,15 @@
   long wait behind other work on the session — is
   *refused* rather than run, since a truncated walk is discarded rather than cached; without
   `refresh` it is still answered from the cached snapshot if there is one. Two semantics worth knowing: only *allocated* chunks are indexed by tag (a freed
-  chunk's tag is not reliably preserved, so `pool_find_tag` never reports freed memory — ask about a
-  specific address with `pool_chunk` instead), and `pool_chunk` reports three outcomes that are
+  chunk's tag is not reliably preserved, so `pool_find_tag` is no way to look for freed memory — ask
+  about a specific address with `pool_chunk` instead), and `pool_chunk` reports three outcomes that are
   easy to conflate. A chunk in an explicitly free state (`ReusableFree` or `CachedFree`) is the
   one that means a pointer the target still holds is dangling. **`Allocated` does not mean the
-  reverse:** a block can be freed and still wait on one of the allocator's own lists, and those are
-  reported allocated — an LFH block on its subsegment's delayed-free list (`FOLLOWUPS.md` item 97),
-  and a VS chunk on a delay-free list or a lookaside (dbgscope#219). In a dump of a running ARM64
-  26100.10248 kernel (2026-12-29) that was 25,996 of 937,088 allocated chunks, and it is why
-  `pool_census` counts more than `!poolused`: 3.5% more nonpaged allocations there.
+  reverse:** a freed LFH block can wait on its subsegment's delayed-free list, where it keeps its tag
+  and is still reported allocated (`FOLLOWUPS.md` item 97). In a dump of a running ARM64 26100.10248
+  kernel (2026-12-29) that was 25,485 of 936,577 allocated chunks. `pool_find_tag` lists them and
+  `pool_census` counts them, so both run over `!poolused`: by 3.5% for nonpaged allocations there,
+  and for the tag `CcBc` by 690 to 12.
   An address **not covered by the
   snapshot** is not the opposite finding: a region the walk never reached looks exactly like
   memory that was never pool, so read the coverage the tools print — and `pool_diagnostics` for

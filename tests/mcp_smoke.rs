@@ -20919,9 +20919,11 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
                     );
                     if chunk["covered"] != true {
                         // A live walk's coverage is legitimately partial, so an address it never reached
-                        // is not a disagreement about state. The anchor's subsegment is one it did
-                        // reach, and a block missing from there is one the walk left out.
-                        if subsegment.contains(&header) {
+                        // is not a disagreement about state. A block missing from a subsegment that
+                        // same walk decoded is one it left out.
+                        if subsegment.contains(&header)
+                            && same_walk_covers(server, session, &chunk, anchor)
+                        {
                             left_out.push(format!("{payload:#x}: {}", line.trim()));
                         } else {
                             unreadable.push(format!("{payload:#x}: not covered by the walk"));
@@ -20929,6 +20931,11 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
                         continue;
                     }
                     let ours = chunk["chunk"]["state"].as_str().unwrap_or_default();
+                    // A freed VS chunk waiting on one of the allocator's lists. `!pool` still calls
+                    // some of those allocated, so it is no judge of them (dbgscope#219).
+                    if ours == "cached_free" && chunk["chunk"]["backend"] == "vs" {
+                        continue;
+                    }
                     if ours != "allocated" {
                         disagreed += 1;
                         eprintln!(
@@ -21005,7 +21012,13 @@ fn compare_pool_decoding_against_the_engine(server: &mut Server, session: &str, 
 /// running ARM64 26100.10248 kernel they were 21,275 of 576,695 blocks, and that pass agreed on
 /// everything it compared. So the end is asked for by address, read out of the page range's
 /// descriptors by the engine ([`lfh_pages`]).
+///
+/// **It stands down, and says so, where walks are cut short by their deadline.** A block such a walk
+/// does not cover may be one it never reached. And the walk is not cached, so each of the hundred or
+/// so questions below would be another one.
 fn compare_lfh_subsegment_ends(server: &mut Server, session: &str, tags: &[String]) {
+    const STOOD_DOWN: &str = "NOTE: the end of an LFH subsegment was not put to `!pool`: the walk \
+         was cut short by its deadline, so a block it does not cover may be one it never reached";
     // From the walk, so that each subsegment is one it decoded. A block size that is a power of two
     // is passed over: none of its slots crosses a page, so none is withheld and there is nothing at
     // the end of its subsegment to miss.
@@ -21019,6 +21032,10 @@ fn compare_lfh_subsegment_ends(server: &mut Server, session: &str, tags: &[Strin
             json!({ "tag": tag, "session_id": session, "limit": 64 }),
             POOL_CALL_BUDGET,
         );
+        if walk_was_cut_short(&found) {
+            eprintln!("{STOOD_DOWN}");
+            return;
+        }
         anchors.extend(
             found["chunks"]
                 .as_array()
@@ -21035,57 +21052,88 @@ fn compare_lfh_subsegment_ends(server: &mut Server, session: &str, tags: &[Strin
     }
     // Every raw command before the first `pool_chunk`, because each one drops the cached snapshot
     // and a `pool_chunk` after it walks the pool again.
-    let mut listed: Vec<(u64, String)> = Vec::new();
+    let mut last_pages = std::collections::BTreeSet::new();
+    let mut listed: Vec<(u64, u64, String)> = Vec::new();
     for anchor in &anchors {
+        let anchor_header = header_address(anchor).expect("an LFH chunk names its header");
         let last_page = lfh_pages(server, session, anchor).end - 0x1000;
-        let call = server.call_tool(
-            "execute",
-            json!({ "command": format!("!pool {last_page:#x}"), "session_id": session }),
-            POOL_CALL_BUDGET,
-        );
-        listed.extend(
-            text_of(&call["result"])
-                .lines()
-                .filter_map(|line| Some((allocated_header(line)?, line.trim().to_owned()))),
-        );
+        // Blocks of two tags can share a subsegment, and its end is then still one sample.
+        if !last_pages.insert(last_page) {
+            continue;
+        }
+        let answer = printed(server, session, &format!("!pool {last_page:#x}"));
+        listed.extend(answer.lines().filter_map(|line| {
+            Some((
+                allocated_header(line)?,
+                anchor_header,
+                line.trim().to_owned(),
+            ))
+        }));
     }
-    assert!(
-        listed.len() >= POOL_ORACLE_MINIMUM,
-        "`!pool` calls only {} block(s) allocated on the last page of {} LFH subsegment(s), found \
-         among {} census tag(s) — fewer than the {POOL_ORACLE_MINIMUM} this needs to mean anything",
-        listed.len(),
-        anchors.len(),
-        tags.len()
-    );
+    let mut compared = 0usize;
     let mut wrong = Vec::new();
-    for (header, line) in &listed {
+    for (header, anchor, line) in &listed {
         let chunk = server.tool_data(
             "pool_chunk",
             json!({ "address": format!("{:#x}", header + 0x10), "session_id": session }),
             POOL_CALL_BUDGET,
         );
-        if chunk["covered"] != true {
-            wrong.push(format!("not covered by the walk: {line}"));
-        } else if chunk["chunk"]["state"] != "allocated" {
-            wrong.push(format!(
-                "`{}` to the walk: {line}",
-                chunk["chunk"]["state"].as_str().unwrap_or_default()
-            ));
+        if walk_was_cut_short(&chunk) {
+            eprintln!("{STOOD_DOWN}");
+            return;
+        }
+        if chunk["covered"] != true && !same_walk_covers(server, session, &chunk, *anchor) {
+            continue;
+        }
+        compared += 1;
+        let ours = chunk["chunk"]["state"].as_str().unwrap_or("not covered");
+        if ours != "allocated" {
+            wrong.push(format!("`{ours}` to the walk: {line}"));
         }
     }
     assert!(
-        wrong.is_empty(),
-        "{} of the {} block(s) `!pool` calls allocated at the end of {} LFH subsegment(s) are not \
-         allocated blocks to this walk, which decoded the rest of each: {wrong:#?}",
-        wrong.len(),
+        compared >= POOL_ORACLE_MINIMUM,
+        "{compared} of the {} block(s) `!pool` calls allocated on the last page of {} LFH \
+         subsegment(s), found among {} census tag(s), could be put to the walk — fewer than the \
+         {POOL_ORACLE_MINIMUM} this needs to mean anything",
         listed.len(),
-        anchors.len()
+        last_pages.len(),
+        tags.len()
+    );
+    assert!(
+        wrong.is_empty(),
+        "{} of the {compared} block(s) `!pool` calls allocated at the end of {} LFH subsegment(s) \
+         are not allocated blocks to this walk, which decoded the rest of each: {wrong:#?}",
+        wrong.len(),
+        last_pages.len()
     );
     println!(
-        "{} block(s) at the end of {} LFH subsegment(s) agreed with `!pool`",
-        listed.len(),
-        anchors.len()
+        "{compared} block(s) at the end of {} LFH subsegment(s) agreed with `!pool`",
+        last_pages.len()
     );
+}
+
+/// Whether an allocator answer came from a walk its deadline cut short. That walk is not cached, so
+/// the next question starts another, which may get further or not as far.
+fn walk_was_cut_short(answer: &Value) -> bool {
+    answer["walk"]["coverage"] == "deadline_truncated"
+}
+
+/// Whether the walk behind `answer`, a `pool_chunk` that did not cover its address, covers `anchor`.
+///
+/// For an address in `anchor`'s subsegment this is what tells a block the walk left out from a
+/// subsegment it did not get to. That the anchor was found says nothing about it: every raw command
+/// drops the cached walk, so the one that found the anchor is not the one answering now.
+fn same_walk_covers(server: &mut Server, session: &str, answer: &Value, anchor: u64) -> bool {
+    if walk_was_cut_short(answer) {
+        return false;
+    }
+    let chunk = server.tool_data(
+        "pool_chunk",
+        json!({ "address": format!("{:#x}", anchor + 0x10), "session_id": session }),
+        POOL_CALL_BUDGET,
+    );
+    chunk["covered"] == true
 }
 
 /// The pages an LFH chunk's subsegment occupies, up to the last one committed, read through the
@@ -21148,15 +21196,23 @@ fn lfh_pages(server: &mut Server, session: &str, chunk: &Value) -> std::ops::Ran
     start..start + (units << shift)
 }
 
-/// A number `dx` reads out of the target: `<expression> : 0x2 [Type: unsigned char]`.
-fn dx_number(server: &mut Server, session: &str, expression: &str) -> u64 {
-    let command = format!("dx -r0 {expression}");
+/// What a raw command prints, where a command that fails is a failure of the test.
+fn printed(server: &mut Server, session: &str, command: &str) -> String {
     let call = server.call_tool(
         "execute",
         json!({ "command": command, "session_id": session }),
         POOL_CALL_BUDGET,
     );
+    assert_no_error(&call, command);
     let answer = text_of(&call["result"]);
+    assert!(!is_tool_error(&call), "`{command}` failed:\n{answer}");
+    answer
+}
+
+/// A number `dx` reads out of the target: `<expression> : 0x2 [Type: unsigned char]`.
+fn dx_number(server: &mut Server, session: &str, expression: &str) -> u64 {
+    let command = format!("dx -r0 {expression}");
+    let answer = printed(server, session, &command);
     answer
         .lines()
         .filter_map(|line| line.rsplit_once(" : 0x"))

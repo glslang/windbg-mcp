@@ -4401,8 +4401,9 @@ impl WindbgServer {
     /// its walk reached.
     /// This walks the pool's own descriptors rather than shelling out to `!poolused`, so the
     /// result is structured.
-    /// Only allocated chunks are indexed by tag — a freed chunk's tag is not reliably
-    /// preserved by the allocator, so this never reports freed memory.
+    /// Only chunks that read as allocated are indexed by tag, because the allocator does not
+    /// reliably preserve a freed chunk's tag. A freed LFH block the allocator still has queued
+    /// reads as allocated, so a match is not proof that a chunk is live.
     #[rmcp::tool(
         annotations(
             title = "Find pool chunks by tag",
@@ -4437,6 +4438,8 @@ impl WindbgServer {
     /// This is the use-after-free question: it reports whether the chunk is still Allocated
     /// or has been freed, and what now borders it — which is what decides whether a pointer
     /// the target still holds is dangling, and what a reclaim would land next to.
+    /// `Allocated` is not proof that it is live: a freed LFH block the allocator still has
+    /// queued reads the same.
     /// "Not in the snapshot" and "free" are reported differently: a free hole inside a walked
     /// region comes back as a chunk in an explicitly free state (`ReusableFree` or
     /// `CachedFree`), while an address outside every region is reported as uncovered — which
