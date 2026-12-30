@@ -12602,9 +12602,16 @@ from random states, up to twelve encodings of each form it has, and what is said
 held to what came out: about 20,900 on x64 and 18,300 on x86. It left out branches, gathers, bit tests
 that reach memory by a register, and what saves or changes the processor's own state. It found what
 `bsf` and the others leave above 32 bits, `push sp` taken for a write that clears the rest of `rsp`,
-and data that `mulx` and `cmpxchg16b` read from a register that is their address too. With those fixed
-it finds one thing: `arpl` on the stack pointer, for which the decoder names a register that 32-bit
-code does not have.
+and data that `mulx` and `cmpxchg16b` read from a register that is their address too.
+
+Review then found one it had passed: the frame pointer `enter` makes was put down to the one it
+replaces, and it comes from the stack pointer. The check had held the stack pointer still, and it had
+not judged a step with more inputs than are followed. With both changed it found that, and that what
+`popad` loads and `pushad` stores was put down to the first four places or registers they use, which
+for some left out the right one. `popad` is exact now. What `pushad` or a nested `enter` stores is
+`unresolved`: TTD lists a write for each value, and the rule asked about one is not told which it is.
+What the check still finds is `arpl` on the stack pointer, for which the decoder names a register that
+32-bit code does not have.
 
 **Limits that are design, and say so in a result rather than being lost.**
 

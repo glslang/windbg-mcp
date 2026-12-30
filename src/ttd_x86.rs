@@ -146,6 +146,17 @@ fn into_register<'a>(ins: &'a Instruction, named: Option<usize>, full: &str) -> 
             })
         }
         "pop" | "lodsb" | "lodsw" | "lodsd" | "lodsq" if named == Some(0) => Some(read),
+        // Each from its own place, the lowest first. The fourth is the stack pointer's, which is
+        // passed over.
+        "popad" | "popa" => {
+            let each = if ins.mnemonic == "popad" { 4 } else { 2 };
+            let places = ["edi", "esi", "ebp", "", "ebx", "edx", "ecx", "eax"];
+            let place = places.iter().position(|name| *name == full)?;
+            Some(Move {
+                at: place as u32 * each,
+                ..Move::of(Source::Memory, each)
+            })
+        }
         "xlatb" => Some(read),
         "leave" if matches!(full, "rbp" | "ebp") => Some(read),
         _ if named == Some(0) => between_operands(ins),
@@ -378,7 +389,15 @@ pub(crate) fn register_write(
         };
     }
     if ins.effect == Effect::LoadAddress {
-        return address(set, ins);
+        return address(set, address_registers(ins));
+    }
+    if ins.mnemonic == "enter" && !is_stack_pointer(full) {
+        // The new frame pointer is where on the stack the old one was pushed.
+        let made_of = ins
+            .reads
+            .iter()
+            .filter(|read| is_stack_pointer(&read.full) && read.width == view.width);
+        return address(set, made_of);
     }
     if named.is_none() && is_stack_pointer(full) && ins.reads.iter().any(|r| r.full == full) {
         // A push, a pop, a call or a return moved it. Each would be a hop of its own, so a walk
@@ -562,9 +581,9 @@ fn sign_of(set: InstructionSet, source: Source<'_>, end: u32, reads: &[Read]) ->
     }
 }
 
-/// The hop for `lea`: the registers its address is made of.
-fn address(set: InstructionSet, ins: &Instruction) -> Hop {
-    let inputs: Vec<Loc> = address_registers(ins)
+/// The hop for a register given an address, which is made of `registers`.
+fn address<'a>(set: InstructionSet, registers: impl Iterator<Item = &'a RegisterOperand>) -> Hop {
+    let inputs: Vec<Loc> = registers
         .filter_map(|register| decoded_register(set, register))
         .map(|(full, view)| Loc::Register {
             full,
@@ -584,9 +603,17 @@ fn address(set: InstructionSet, ins: &Instruction) -> Hop {
 }
 
 /// The instructions that save or restore processor state in bulk, whose layout is not taken apart.
+/// TTD lists a write for each register `pushad` stores, and for each frame pointer a nested `enter`
+/// does, and a hop is given one of them without its place among the rest.
 fn processor_state(ins: &Instruction) -> Option<Hop> {
     let name = ins.mnemonic.trim_start_matches(['f', 'n', 'x']);
-    (name.starts_with("save") || name.starts_with("rstor")).then(|| {
+    let bulk = match name {
+        "enter" => !matches!(ins.operands.get(1), Some(Operand::Immediate(0))),
+        _ => ["save", "rstor", "pusha"]
+            .iter()
+            .any(|start| name.starts_with(start)),
+    };
+    bulk.then(|| {
         Hop::leaf(
             How::Unresolved,
             Some(format!(
@@ -647,21 +674,17 @@ fn is_data(
     ) {
         return false;
     }
-    let implied = target
-        .filter(|(_, named)| named.is_none())
-        .map(|(full, _)| full);
-    if implied == Some(register.full.as_str()) {
-        return true;
-    }
-    if implied.is_some() && is_string(ins) {
+    if let Some((full, None)) = target
+        && is_string(ins)
+    {
         // Each of a string instruction's pointers, and its count, is stepped from itself.
-        return false;
+        return register.full == full;
     }
     if ins
         .operands
         .iter()
         .filter_map(operand_register)
-        .any(|operand| operand.full == register.full)
+        .any(|operand| operand.name == register.name)
     {
         return true;
     }
@@ -1265,6 +1288,10 @@ mod tests {
         let mul = [0xf7, 0x20];
         let said = register_on(X86, "mul dword ptr [eax]", &mul, "edx", &read(SOURCE, 4));
         assert_eq!(said, "0..4 computed from all of ax[0..4], m[0..4]");
+        // And here a register that is named.
+        let add = [0x03, 0x12];
+        let said = register_on(X86, "add edx,[edx]", &add, "edx", &read(SOURCE, 4));
+        assert_eq!(said, "0..4 computed from all of dx[0..4], m[0..4]");
         // An address is the registers it is made of.
         let lea = [0x8d, 0x04, 0x91];
         let said = register_on(X86, "lea eax,[ecx+edx*4]", &lea, "eax", &[]);
@@ -1372,6 +1399,12 @@ mod tests {
                 "eax",
                 "0..4 computed from all of ax[0..4], m[0..16]",
             ),
+            (
+                "mul dword ptr [edx]",
+                &[0xf7, 0x22],
+                "edx",
+                "0..4 computed from all of ax[0..4], m[0..16]",
+            ),
         ] {
             assert_eq!(register_on(X86, asm, code, to, &m), said, "{asm}");
         }
@@ -1397,6 +1430,14 @@ mod tests {
         assert_eq!(
             memory_on(X86, "cmpxchg8b [ecx]", &pair, 8, &old),
             "0..8 computed from all of old[0..8], cx[0..4], bx[0..4], ax[0..4]"
+        );
+        // The address is in `rcx` and what is stored in `ecx`. Were both taken for data, the
+        // accumulator would be the fifth.
+        let swap = [0x0f, 0xb1, 0x0c, 0x08];
+        let old = read(TARGET, 4);
+        assert_eq!(
+            memory_on(X64, "cmpxchg [rax+rcx],ecx", &swap, 4, &old),
+            "0..4 computed from all of old[0..4], ax[0..8], cx[0..4], ax[0..4]"
         );
     }
 
@@ -1666,6 +1707,74 @@ mod tests {
             register_on(X86, "leave", &[0xc9], "esp", &m),
             "0..4 computed from all of bp[0..4]"
         );
+    }
+
+    #[test]
+    fn a_frame_pointer_comes_from_the_stack_pointer_and_not_from_the_one_it_replaced() {
+        let (plain, nested) = ([0xc8, 0x10, 0, 0], [0xc8, 0x10, 0, 3]);
+        for (asm, code) in [("enter 16,0", &plain), ("enter 16,3", &nested)] {
+            // The nested one reads outer frames' pointers, which only go to the stack.
+            let outer = read(SOURCE, 16);
+            for (set, to, said) in [
+                (X64, "rbp", "0..8 computed from all of sp[0..8]"),
+                (X86, "ebp", "0..4 computed from all of sp[0..4]"),
+                (X86, "esp", "0..4 unresolved"),
+            ] {
+                assert_eq!(register_on(set, asm, code, to, &outer), said, "{asm}");
+            }
+        }
+        // Its 16-bit form writes two bytes of it, from as many.
+        let short = [0x66, 0xc8, 0x10, 0, 0];
+        assert_eq!(
+            register("enter 16,0", &short, "ebp", &[]),
+            "0..2 computed from all of sp[0..2]; 2..4 kept"
+        );
+        for (set, size) in [(X64, 8), (X86, 4)] {
+            assert_eq!(
+                memory_on(set, "enter 16,0", &plain, size, &[]),
+                format!("0..{size} computed from all of bp[0..{size}]")
+            );
+        }
+        // Which of its four values a write of this one stored is not told from the write.
+        assert_eq!(memory("enter 16,3", &nested, 4, &[]), "0..4 unresolved");
+    }
+
+    #[test]
+    fn every_register_popped_at_once_comes_from_its_own_place() {
+        // As TTD lists them: a read for each register, and none of the stack pointer's place.
+        let popped = |each: u64| -> Vec<Read> {
+            let places = [0, 1, 2, 4, 5, 6, 7];
+            let at = |place| SOURCE + place * each;
+            places
+                .map(|n| (at(n), each))
+                .map(|(address, size)| Read { address, size })
+                .into()
+        };
+        for (to, wide, narrow) in [
+            ("edi", "m[0..4]", "m[0..2]"),
+            ("esi", "m[4..8]", "m[2..4]"),
+            ("ebp", "m[8..12]", "m[4..6]"),
+            ("ebx", "m[16..20]", "m[8..10]"),
+            ("edx", "m[20..24]", "m[10..12]"),
+            ("ecx", "m[24..28]", "m[12..14]"),
+            ("eax", "m[28..32]", "m[14..16]"),
+        ] {
+            assert_eq!(
+                register_on(X86, "popad", &[0x61], to, &popped(4)),
+                format!("0..4 loaded from {wide}")
+            );
+            assert_eq!(
+                register_on(X86, "popa", &[0x66, 0x61], to, &popped(2)),
+                format!("0..2 loaded from {narrow}; 2..4 kept")
+            );
+        }
+        let pointer = register_on(X86, "popad", &[0x61], "esp", &popped(4));
+        assert_eq!(pointer, "0..4 unresolved");
+        // TTD lists eight writes for these, and which of them one is is not told from it.
+        for (asm, code, size) in [("pushad", &[0x60][..], 4), ("pusha", &[0x66, 0x60], 2)] {
+            let said = memory_on(X86, asm, code, size, &[]);
+            assert_eq!(said, format!("0..{size} unresolved"), "{asm}");
+        }
     }
 
     #[test]
