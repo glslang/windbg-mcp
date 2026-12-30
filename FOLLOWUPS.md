@@ -90,9 +90,11 @@ reopen it). An unmarked line is simply open.
 - [Item 137](#137-windbg-mcp--dbgscope-stack-lineage-temporal-evidence-and-ttd-replay-profile) — [windbg-mcp + dbgscope] Stack-lineage temporal evidence and TTD replay profile
 - [Item 138](#138-windbg-mcp--dbgscope-stack-lineage-needs-architecture-specific-profiles-beyond-x64) — [windbg-mcp + dbgscope] Stack lineage needs architecture-specific profiles beyond x64
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
-- [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from) — [windbg-mcp + dbgscope] Where a value in a trace came from — **landed on ARM64; x64 and x86 unmeasured**
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
+- [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
+- [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
+- [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct) — [dbgscope] Its TTD methods pass on answers this server has to correct
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2442,67 +2444,6 @@ them.
 kernel context APIs, the live-kernel smoke tier, and a separate design next to
 [`docs/stack-lineage-plan.md`](docs/stack-lineage-plan.md).
 
-## 142. [windbg-mcp + dbgscope] Where a value in a trace came from
-
-**What happens.** "Where did this byte come from" is the question a trace exists to answer, and
-answering it was a loop the caller drove: `ttd_memory` for the writes, `goto_position`,
-`disassemble`, `registers`, `step_back` until the source register changed, and again — dozens of
-round trips per hop, each one a chance to lose the thread.
-
-**What landed** is `ttd_origin`: memory or a register, traced back from a position writer by
-writer, each writer placed on its own thread and checked against the instruction TTD recorded
-there, decoded, and followed through whatever it read — a store to its data register, a load to
-the bytes TTD recorded it reading (no effective address is computed), a computation to every
-register and memory input, a register under every name whose write reaches the bytes followed.
-Branches end at a constant, a return address, a system call, `no_earlier_write` or `unresolved`
-with a note. The tier's `ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from`
-asserts the flag the fixture prints, through both of its copies, back through the XOR in `decode`
-to `analysis_fixture::ENCODED`, which TTD's own record shows read seventeen times and never
-written.
-
-**Two of TTD's own answers had to be corrected, and both were measured on 2026-12-14** (TTD
-1.11.610.0, ARM64 bench):
-
-- **Both searches back ignore the instruction one step before the position they are asked from.**
-  `PrevMemoryAccess` missed four writes out of four from the step after each and found every one
-  from two steps after; from `37:E3B`, `PrevRegisterWrite("w8")` skipped the `ldrb w8,[x8]` at
-  `37:E3A` and answered the older `ldr x8,[sp]`. That step is where a load-then-store and a
-  store-then-reload leave their writer, so a walk trusting the searches followed stale writers —
-  the first run of the tier's test went from `read_volatile`'s reload to an unrelated stack store
-  in `index_mut` and never reached `decode`. dbgscope's `ttd_previous_access` now reads that step
-  with an address-filtered `MemoryForPositionRange` before asking the model; the walk decodes the
-  instruction there for registers, since no range query names a register's writer. Taking the
-  register half out again fails the test (`docs/smoke-test.md` has both mutants).
-- **The register search refuses vector registers by name** (`q0`, `v0`: "invalid register name"),
-  and `memcpy` moves bytes through them: on this bench the runtime's `memcpy_unaligned` copies the
-  flag with `ldr q0,[x1]` two steps before `str q0,[x0]`. So for a register every name of which TTD
-  refuses, the walk reads the execute accesses of the 64 steps before the position on the same
-  thread and sequence, decodes them, and takes the latest whose decoded writes reach the bytes.
-  Without that the `memcpy` copy's walk stops at the store with one `unresolved` step, and the
-  test fails; with it, the walk goes `str q0` → `ldr q0` → `decode`'s store, and on to the table
-  and the key exactly as the byte-wise copy's does.
-
-**What is left.**
-
-- **x64 and x86 are unmeasured, and this bench cannot measure them.** TTD here records ARM64
-  programs only: an x64 build of the fixture is refused with "Tracing of ARM64EC processes is not
-  supported on ARM64" (`0x80070032`). Unknown there: whether `PrevRegisterWrite` takes `xmm0` (if
-  it refuses it, the scan takes over); whether the x86 decoder lists an SSE load's destination
-  among the registers it writes, which is what the scan matches on (if not, a `memcpy` hop ends
-  `unresolved` naming the register); whether the one-step blind spot is there at all; and
-  `ttd_console`'s 32-bit process-parameters offsets (item 145). **What would close it:** the TTD
-  tier run on an x64 Windows host, and on a 32-bit build of the fixture there, with what it shows
-  fixed or written into the results.
-- **Limits that are design, and say so in a result rather than being lost.** A vector register
-  written more than 64 instructions back, or in an earlier sequence, ends `unresolved` with a note
-  saying how many instructions were read. A register's writer one step back from a sequence's
-  first step is not checked for the blind spot: the previous instruction is in an earlier
-  sequence at a step this cannot name, and whether TTD misses it there is unmeasured. A SIMD lane
-  form the decoder renders as an `Other` operand ends `unresolved` ("written without being named
-  as an operand"). An input register this does not trace is named in the computing step's note.
-- **Where it picks up:** `src/ttd_analysis.rs` (`trace_one`, `adjacent_register_write`,
-  `scan_for_writer`) and dbgscope's `ttd_previous_access`, `ttd_accesses_in`.
-
 ## 147. [windbg-mcp] Edits to an untracked file do not move the build identity
 
 **Repo:** `windbg-mcp`. **Origin:** a review finding on
@@ -2566,6 +2507,94 @@ before the build. Nothing is known to have gone wrong through it.
 **Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
 `prepare_pending` in `src/skdispatch.rs`.
 
+## 149. [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
+
+**Repo:** `windbg-mcp`. **Origin:** the TTD tier's decode test, run on an x64 host for item 142,
+2026-12-30.
+
+`kernelbase.dll` on Windows 11 build 26300 has two symbols named `RegOpenKeyExW`: the function, and a
+stub that only returns `ERROR_PROC_NOT_FOUND`. DbgEng resolves the plain name to the stub, and so does
+TTD. On a recording of a program that opened two keys, `ttd_calls` for `kernelbase!RegOpenKeyExW`
+answered no calls with `complete: true`, which reads as "it never called that". Asked for
+`kernelbase!RegOpenKeyExW*` or `kernelbase!RegOpenKeyEx[W]`, it found the two and decoded them. A
+breakpoint set by the plain name lands on the stub too. Of the 5,241 names ending in `W` among that
+module's symbols, 230 have more than one symbol, `SetEntriesInAclW` for one. No other module or
+Windows build was looked at.
+
+**What would close it:** for `ttd_calls`, putting the last letter of a name without wildcards in
+brackets before it goes to TTD, as in the third form above, which covers every symbol of that name
+and no other name. It gave the same counts as the plain name for `WriteFile` and `NtCreateFile`, and a
+name that matches nothing is refused as before. A name that does not end in a letter, such as a C++
+operator's, has not been tried. The tier's decode test then asks for the plain name on x64. For
+`set_breakpoint`, whose answer already gives the address it resolved to, saying that the name has
+another symbol.
+
+**Why deferred:** it was found while closing item 142, and it changes what every caller of `ttd_calls`
+is answered. Until then a `*` after the name is enough, which is what the tier's test does.
+
+**Where it picks up:** `calls` in `src/ttd_analysis.rs`, which hands the patterns on, and the registry
+query in `calls_decodes_what_a_known_api_was_passed_and_returned`.
+
+## 150. [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 142, 2026-12-30.
+
+Item 142 closed on an x64 host, and what that host showed replaced the way a register's writer is
+found on every architecture. ARM64 passed the TTD tier with the code before. With this code it is
+type-checked and unit-tested, and no ARM64 program has been traced by it, because TTD on an x64 host
+does not record one. What the search takes for granted there, from x64 and x86 or from A64's encodings:
+
+- Between two instructions of one sequence nothing but the first changes a register. The decoder's
+  lists of what an instruction writes were held against A64's encodings, which says nothing of what
+  happens between instructions.
+- Stepping the replay back from a sequence's first instruction lands on the same thread's last one.
+- TTD gives an execute row the instruction word as its value. Where it does not, the answers are the
+  same and slower.
+- `PrevRegisterWrite` may pass over a write that changed nothing. A step TTD's search answered says so
+  on x64 and x86, and says nothing on ARM64.
+
+The origin test also has two assertions ARM64 has not run: `x0` after `NtCreateFile` is a
+`system_call` step, and the byte `ReadFile` put over a zeroed buffer an `unrecorded_write`.
+
+**What would close it:** on the ARM64 bench, the TTD tier and the recording check
+([`docs/smoke-test.md`](docs/smoke-test.md), *Holding `ttd_origin` to a recording*), both green or fixed
+until they are, and the last of the four measured. The changelog's sentence about ARM64 then goes.
+
+**Where it picks up:** `Hunt` and `Replay` in `src/ttd_analysis.rs`.
+
+## 151. [dbgscope] Its TTD methods pass on answers this server has to correct
+
+**Repo:** `dbgscope`. **Origin:** closing item 142, 2026-12-30, on x64 and x86 recordings.
+
+The answers are TTD's own, and what is wrong with each is known here and not where the next caller
+would look:
+
+- **`ttd_previous_access` can name a later write.** Asked from the first step of a sequence, TTD did
+  so for 15 loads of 510. `last_write` in `src/ttd_analysis.rs` sees that such an answer is not before
+  the position and takes the last write from TTD's list instead. The method already makes up for the
+  search's other fault, the instruction one step back.
+- **`ttd_accesses_in` and `ttd_accesses_at` can give a write the value it replaced**, as they did for 86
+  writes of 37,952. `ttd_memory` gave the right one for each of the ten asked about. Nothing in this
+  server reads a write's value from the first two.
+- **`ttd_previous_register_write`'s comment is true of ARM64 alone.** It says that a name is matched
+  exactly and that vector registers are refused. On x64 and x86 a name stands for the bytes it covers,
+  whichever name they were written through, and x64 takes `xmm0`. It does not say that a write which
+  changed nothing is passed over, that a later position can come back, or that the replay is left a
+  step earlier.
+
+Besides those, `ttd_origin` steps the replay back with the command text `t-`, because dbgscope has no
+typed method for it.
+
+**What would close it:** the first made up for in dbgscope, as the other fault is, and `last_write`'s
+part in it dropped; the other two said in the comments; and a typed step back that answers where it
+landed.
+
+**Why deferred:** a dbgscope change is a PR of its own, merged and pinned before this server can use
+it, and this server makes up for the answers meanwhile.
+
+**Where it picks up:** the four methods in dbgscope's `src/dbgeng/ttd.rs`; here `last_write` and
+`Replay::previous`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2575,7 +2604,7 @@ filed against is most of why the items left in it are worded the way they are.
 Items 137-139 come from stack-lineage M7's explicit deferral of temporal/TTD,
 non-x64 and kernel evidence profiles (2026-11-07).
 
-Items 141-146 come from comparing this server's TTD workflow with an IDA Pro plugin that drives
+Items 141-146 — now in [`DONE.md`](./DONE.md) — come from comparing this server's TTD workflow with an IDA Pro plugin that drives
 TTD recordings (HullaBrian/ida-ttd) and measuring which of its analyses the data model can answer
 here (2026-12-14). The comparison chose the questions; nothing was taken from that project's code,
 data or text.
@@ -2590,6 +2619,9 @@ rule was right as it stood, and the gap it pointed at was in `build.rs`.
 
 Item 148 came from the first real run of `/redeploy` the same day. The build replaced the exe under the
 running service, which raised the question of what else an old process starts from that path.
+
+Items 149-151 came from closing item 142 on an x64 host, 2026-12-30: a name the TTD tier's decode
+test asked for, what the new register search leaves to check on ARM64, and what belongs in dbgscope.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

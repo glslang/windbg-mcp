@@ -2316,14 +2316,15 @@ the primary failure before rerunning.
 $env:WINDBG_MCP_SMOKE_TTD = "1"; cargo test --test mcp_smoke -- --nocapture ttd
 ```
 
-**Run it from PowerShell, or from any shell whose `hostname.exe` is System32's.** Three of the seven
+**Run it from PowerShell, or from any shell whose `hostname.exe` is System32's.** Three of the tests
 record `hostname.exe` by bare name, and Git Bash's PATH resolves that to Git's MSYS copy, which
 exits through `NtTerminateProcess` and never passes `ntdll!RtlExitUserProcess` — so the break-in
 test's control, an unbounded `go` to that export, runs to the end of the trace instead. Measured
 2026-10-13 on two recordings; `FOLLOWUPS.md` item 128 is the fix, which the relative-target test
 below already has for its own fixture.
 
-Seven tests. Four of them are why the tier exists: **all three of the defects they cover
+Eleven tests, and six of them a second time on a 32-bit program. Four of the eleven are why the tier
+exists: **all three of the defects they cover
 shipped** — `ttd_calls` and `ttd_memory` had returned blank rows since the initial commit, and
 `record_trace` could neither pass an argument nor report a short recording as anything but a
 failure. Nothing caught any of it, for a reason that is structural rather than an oversight: a
@@ -2349,6 +2350,12 @@ that failed to load for some other reason. Every other `open_trace` failure fail
 `ttd\` of the *wrong architecture* is deliberately not excused: it gets the engine's error with no
 such sentence, and a misconfigured bundle should be loud.
 
+**The six that build their own program have a twin named `ttd_x86_…`**, which builds it for 32-bit
+x86 and records it as a WOW64 process on an x64 host. Such a program passes its arguments on the
+stack, keeps its process parameters at other offsets and enters the kernel by a far jump, so what is
+read of an x64 one says nothing about it. The twins need `rustup target add i686-pc-windows-msvc`,
+and print `SKIPPED` without it or on a host of another architecture.
+
 | Test | Claim | How it is read |
 | --- | --- | --- |
 | `ttd_records_a_target_that_finishes_inside_the_startup_watch_as_complete` | #233 — `hostname.exe` finishes in ~150ms against a 2.5s watch, so it exits *inside* the window, and that is a complete recording rather than a failed start | the message says "recording complete", **and** a non-empty `.run` is in the output directory — two sources for the one fact, because the old bug was a message that contradicted the disk |
@@ -2356,8 +2363,8 @@ such sentence, and a misconfigured bundle should be loud.
 | `ttd_resolves_a_relative_target_against_the_recorders_working_directory` | the [#235](https://github.com/glslang/windbg-mcp/pull/235) review finding — a relative target is probed where the *recorder* runs, not where the server does | a fixture copied to `<work_dir>\a program.exe` and recorded as `.\a program.exe`; the trace must be named `a program*`, because the defect recorded **`a.exe`** and reported success |
 | `ttd_queries_answer_with_the_fields_they_promise` | #231 — a query returns records, not a column of bare indices; since `FOLLOWUPS.md` item 141, records as values with a count | `ttd_events` cut to three of more events, one of them a `module_loaded` with a position, path and base; `ttd_memory` with `mode: r` on a module base — read every time an image is mapped — whose first access is a read with an address, size, position and value, under a `total` no smaller than the rows; and the same range with no `mode`, which asks for `rwe` and finds at least those reads — it asked for `rwec` until TTD's refusal of that was measured, and failed |
 | `ttd_console_reads_back_what_the_recorded_program_printed` | items 141 and 145 — what a recorded program printed, from the recording alone | records `tests/fixtures/ttd/analysis_fixture.rs`, built with the test's own toolchain; `ttd_calls` keeps two of its six `WriteFile` calls with the first's length argument `0x13`, and `ttd_console` reads standard output and standard error back as exactly the strings the fixture writes, six calls, one other handle — and with `all_handles`, the file's `payload` |
-| `ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from` | item 142 — a printed value traced to where it was made | the same fixture: the flag's first byte, from each of the two write calls that print it, must start at the store of its copy (`write_volatile`, or `copy_to_heap` where the compiler inlines it; then `memcpy`), cross a `computed` step in `decode` and end at a `no_earlier_write` step in `ENCODED`; and `ttd_memory` on the address that step names must count no writes and seventeen reads. Prints both walks under `--nocapture` |
-| `ttd_calls_decodes_what_a_known_api_was_passed_and_returned` | item 143 — what a known API was passed and returned, decoded from the recording by its signature | the same fixture, which also opens its output file a second time and reads it back in two `ReadFile`s, opens a registry key that exists and one that does not, and allocates and protects the stub page: `CreateFileW` decodes all seven arguments where the record carries four, those four agreeing word for word, with the path, access, share mode and disposition named; `NtCreateFile` reads the path through `ObjectAttributes`, takes its ninth argument from the stack and writes back the handle `CreateFileW` returned, read at the return or, where the recording does not show it there, at the program's next read with `read_at` saying where — the test prints which, since recorded beside the tier's other recordings it is often the second; `RegOpenKeyExW` names `HKEY_LOCAL_MACHINE`, `KEY_READ` and `NO_ERROR` with the key handle at the return, and `ERROR_FILE_NOT_FOUND` for the absent key; `VirtualProtect` is found at the address `VirtualAlloc` returned. What the kernel wrote is asserted as the recording holds it: the buffer and the old protection nothing reads come back `unchanged` with their pre-call contents, and the status block and the buffer the program does read afterwards are the kernel's value or flagged, having been measured both ways across recordings. `decode: false` drops both |
+| `ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from` | item 142 — a printed value traced to where it was made | the same fixture: the flag's first byte, from each of the two write calls that print it, must start at the store of its copy (`write_volatile`, or `copy_to_heap` where the compiler inlines it; then `memcpy`), cross a `computed` step in `decode` and end at a `no_earlier_write` step in `ENCODED`; and `ttd_memory` on the address that step names must count no writes and seventeen reads. The register `NtCreateFile` returned its status in must be a `system_call` step, and the byte the second `ReadFile` put over a zeroed buffer, where the program reads it, an `unrecorded_write` of that byte. Prints every walk under `--nocapture` |
+| `ttd_calls_decodes_what_a_known_api_was_passed_and_returned` | item 143 — what a known API was passed and returned, decoded from the recording by its signature | the same fixture, which also opens its output file a second time and reads it back in two `ReadFile`s, opens a registry key that exists and one that does not, and allocates and protects the stub page: `CreateFileW` decodes all seven arguments where the record carries four, those four agreeing word for word, with the path, access, share mode and disposition named; `NtCreateFile` reads the path through `ObjectAttributes`, takes its ninth argument from the stack and writes back the handle `CreateFileW` returned, read at the return or, where the recording does not show it there, at the program's next read with `read_at` saying where — the test prints which, since recorded beside the tier's other recordings it is often the second; `RegOpenKeyExW` (`advapi32`'s on ARM64 and `kernelbase`'s elsewhere, for the reason in `FOLLOWUPS.md` item 149) names `HKEY_LOCAL_MACHINE`, `KEY_READ` and `NO_ERROR` with the key handle at the return, and `ERROR_FILE_NOT_FOUND` for the absent key; `VirtualProtect` is found at the address `VirtualAlloc` returned. What the kernel wrote is asserted as the recording holds it: each output is the kernel's value, or what was there before the call and flagged `unchanged`. Both have been measured across recordings, for what the program goes on to read and for what it does not. `decode: false` drops both |
 | `ttd_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls` | item 144 — a trace's handle table and memory map at a position, rebuilt from its recorded system calls | the same fixture, which also creates a second file and never closes it. `handles`, just after the first `CreateFileW` returns, has the output file open, a `File` opened by `ntdll!NtCreateFile`, with `source` `recorded_system_calls`; at the start of the second, the same value is reported closed by `ntdll!NtClose`; at the end, the file left open is in the table by the handle its creation returned, and neither the output file nor the key that failed to open is. `virtual_memory` has no region at the stub page before its allocation, a private `read_write` one created by `ntdll!NtAllocateVirtualMemory` before its protect, and at the end it is the one executable region outside an image: `execute_read`, allocated `read_write`, naming both calls, beside the loaded modules as image rows. Every answer carries a `recorded` block saying it is `complete` |
 | `ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran` | item 146 — code a recorded program wrote and then ran, found with no range given, in an image or not | the same fixture, which also patches the stub once it has run and runs it twice more, writes a byte beside it that never runs, and patches two functions of its own image — one after it has run, as a hook is, and one before, as a packer unpacks. Across the whole address space the stub's page holds two blocks, version 1 written by `run_unpacked_stub` and version 2 by the store that patched it, written after version 1 first ran and before version 2 did; the two functions are blocks in `fixture.exe`, the hook version 2 and the unpacked one version 1, each written by `patch_in_image`, and nothing else in the image is; no block covers the byte that never ran; every `unwritten` block is outside every image, since nothing outside this recording changed an image's code. Given the stub's page alone, the answer is its two blocks and no unwritten one; `limit: 1` keeps the first and counts them all; an `address` without a `size` is refused. Prints the whole answer under `--nocapture` |
 | `ttd_written_code_lists_image_code_another_process_changed` | item 146 — code of an image changed by another process, which nothing in the recording wrote | records `tests/fixtures/ttd/outside_patch_fixture.rs`, which runs a function of its own, starts itself again — unrecorded — to patch it with `WriteProcessMemory`, and runs it again. The two calls' return values must be the original constant and the patched one, so a patch that failed cannot read as a change TTD missed; then `ttd_written_code` lists no written code, and the function as an `unwritten` block in `fixture.exe`, version 2, with no writer, first run after the first call returned — the only unwritten block in an image. Prints the function's `ec` accesses and the whole answer under `--nocapture` |
@@ -2380,20 +2387,47 @@ shape [#226](https://github.com/glslang/windbg-mcp/issues/226) replaced — it f
 151 ms against 1 ms and answering `S_OK` at the breakpoint, so the old code did not bound the
 replay at all.
 
-**The origin test was checked against two mutants and one real defect**, measured 2026-12-14 on
-the ARM64 bench. Its first run failed on the defect: TTD's searches back ignore the instruction one
-step before the position they are asked from, and the walk went from `read_volatile`'s reload to an
-unrelated stack store in `index_mut` and never reached `decode` (`FOLLOWUPS.md` item 142 has the
-measurement). With dbgscope's `ttd_previous_access` correcting the memory half and the walk
-decoding that step for registers, it passes. Taking the register half out again (`no-adjacent`)
-fails it: the walk takes an older write to the stored register instead of the load one step before
-the store, and never reaches `decode` — `ldr x8,[sp]`, the pointer, under the compiler the bench
-had first; a `write_volatile` precondition check's `w8` under rustc 1.100.1, which inlines the
-copy's volatile calls. Taking the vector-register scan out (`no-scan`) fails it on the `memcpy`
-copy, whose walk stops at `str q0,[x0]` with one `unresolved` step, under both: the byte-wise copy
-alone would have passed, which is why the fixture copies twice. Both mutants were re-run after the
-compiler changed, with each swapped file touched so that cargo rebuilt it — a mutant whose build
-finishes in a tenth of a second ran the code before it.
+**The origin test fails with any one of these taken out**, checked 2026-12-30 on an x64 host (what
+each is for is in `FOLLOWUPS.md` item 142). Skipping the instruction one step before the position, as
+TTD's own searches do, fails both halves, whose walks then never reach `decode`. Reading `movdqu` as a
+computation fails the x64 half, on the `memcpy` copy. That copy is in the fixture for its vector
+registers, and the byte-wise one passes without them. Not taking the far jump for a system call fails
+the 32-bit half, and not looking for unrecorded writes fails both. The console test's 32-bit half
+fails with either of its two offsets moved by four bytes.
+
+### Holding `ttd_origin` to a recording
+
+The origin test follows a few bytes of a program written for it. A unit test beside the code asks of
+any recording whether what `ttd_origin` says is true of it, sampling the recording for about 45
+seconds:
+
+```pwsh
+$env:WINDBG_MCP_SMOKE_TTD_ORIGIN = "C:\traces\app01.run"
+cargo test --bins what_is_said_of_a_recording -- --nocapture
+```
+
+It records nothing, so it needs no `TTD.exe`, but the engine bundle, with its `ttd` directory, has to
+be beside the *test* binary, whose path `cargo test --bins --no-run` prints. It prints `RAN:` with
+what it looked at. With the variable unset it prints `SKIPPED` and passes.
+
+Every instruction's hop is held to the registers and memory on either side of it, a byte at a time.
+A byte said to be copied has to be the byte it came from. One said to be computed has to come out
+the same whenever its inputs do, the flags among them where the step's note says they were read, and
+one a conditional move left has to be one of the two it chose between. A byte with another input
+that a note says is not traced is passed over, as is one said to be `unresolved`. Every search for a
+register's writer is held to the last instruction the register was seen to change over, and every
+load's writer to TTD's own list of the writes.
+
+It found two things the tier did not: a load put down to a write made three steps after it, and a
+conditional move that had not moved put down to the value it did not take. It had passed over the
+second for as long as it let off every instruction that reads the flags. Two runs of one `adc` or
+`sbb` that differ only in the carry are rare enough that one recording of the seven had a pair, so
+for those it is the unit tests that hold the rule.
+
+Run on 2026-12-30 over seven recordings of four programs, x64 and 32-bit x86, it looked at 64,940
+instructions, 426 searches and 385 loads, and found nothing wrong. How much it looks at depends on the
+machine, and it fails where that is too little to say anything. It has not been run on an ARM64
+recording (`FOLLOWUPS.md` item 150).
 
 ## The user-mode fault fixtures
 

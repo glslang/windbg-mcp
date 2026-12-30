@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   has run before. A hook placed before the code first ran cannot be told from the image's own
   bytes. It reads TTD's
   executes of new or changed code and only the writes to the pages they ran on: on the TTD tier's
-  fixture, 31 writes, where an earlier recording of it held 107,074. Only ARM64 has been measured.
+  fixture, 31 writes, where an earlier recording of it held 107,074. Measured on recordings of
+  ARM64, x64 and 32-bit x86 programs.
 - **`handles` and `virtual_memory` answer on a trace** (`FOLLOWUPS.md` item 144), as of the
   replay's current position. A recording holds neither a handle table nor a region list —
   DbgEng's own queries fail on one — but it holds the calls that built them, so both are rebuilt
@@ -34,19 +35,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   later, closes or frees of something never seen created, and whether every call was read. What
   happened before the recording began, through a direct system call or a stub it does not follow,
   or at another process's hand, is not seen, and the result says so.
-- **`ttd_origin` traces where a value in a recording came from.** Given bytes of memory or a
-  register and a position, it walks back writer by writer — the store that wrote the bytes, the
-  load or copy that filled the register stored, the computation that produced that — and returns
-  the hops as a tree, each with its position, instruction, function and the value written, until
-  every branch ends at a constant, a system call, a return address, or memory nothing in the
-  recording wrote before then. On the TTD tier's fixture it traces a printed flag back through a byte-wise
-  copy, a `memcpy`, the XOR that decoded it, to the table it was decoded from and the key it was
-  XORed with. Two measured limits of TTD's own searches are worked around and stated rather than
-  inherited: both `PrevMemoryAccess` and `PrevRegisterWrite` ignore the instruction one step before
-  the position they are asked from — the commonest place for a writer — so that step is read
-  directly; and on ARM64 the register search refuses vector registers by name, so a copy through
-  `q0` finds its writer among the instructions the thread ran just before. Only ARM64 has been
-  measured (`FOLLOWUPS.md` item 142). Replay is put back where it was.
+- **`ttd_origin` traces where a value in a recording came from** (`FOLLOWUPS.md` item 142). Given
+  bytes of memory or a register and a position, it walks back writer by writer — the store that
+  wrote the bytes, the load or copy that filled the register stored, the computation that produced
+  that — and returns the hops as a tree, each with its position, instruction, function and the value
+  written, until every branch ends: at a constant, a system call, a return address, memory nothing
+  in the recording wrote before then, or bytes the kernel or another process wrote, which a
+  recording does not hold and the replay's memory shows. On the TTD tier's fixture it traces a
+  printed flag back through a byte-wise copy, a `memcpy` and the XOR that decoded it, to the table it
+  was decoded from and the key it was XORed with. It does not rest on TTD's own searches back, which
+  were measured giving wrong answers: both ignore the instruction one step before the position they
+  are asked from, the commonest place for a writer; from the first step of a sequence either can
+  name a later position; and the register one passes over a write that changed nothing, and refuses
+  the vector registers or takes them by half. So a register's writer is looked for among the
+  instructions its thread ran, about a thousand back and across other threads' turns, before TTD is
+  asked; and a write TTD names is not taken where it comes after the read, or where the replay's
+  memory shows other bytes since. Measured on recordings of x64 and 32-bit x86 programs, and on
+  ARM64 before the register search took this form (`FOLLOWUPS.md` item 150). Replay is put back
+  where it was.
 - **`ttd_console` reads back what a recorded program printed** (`FOLLOWUPS.md` item 145): every
   `WriteFile`, `WriteConsoleA` and `WriteConsoleW` call, read at the position it was made and
   attributed to standard output or standard error by the handles the process held then, in trace
@@ -69,8 +75,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and WDK metadata by `tools/winmd_signatures` and checked in. TTD records a program's own reads
   and writes and not the kernel's, so an output only the kernel wrote can read at the return as it
   was before the call; one that reads the same at both is marked `unchanged`. `decode: false`
-  lists the words alone, and replay is put back where it was. Only ARM64 recordings have been
-  measured; the x64 and x86 conventions are unit-tested.
+  lists the words alone, and replay is put back where it was. Measured on recordings of ARM64, x64
+  and 32-bit x86 programs, whose calling conventions differ.
 
 ### Changed
 

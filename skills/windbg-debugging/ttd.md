@@ -77,13 +77,18 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   or never returned is marked and kept out of the joined streams. Output made by direct system
   call is not seen.
 - **Where a value came from:** `ttd_origin { "address": "0x...", "size": 1, "position": "36:202B" }`
-  (or `"register": "x8"` instead of the address). It walks back writer by writer — the store, the
+  (or `"register": "rax"` instead of the address). It walks back writer by writer — the store, the
   load or copy that filled the register stored, the computation that produced that — and gives
-  each hop's position, instruction and function. A branch ends at a constant, a system call, or
-  `no_earlier_write`: memory nothing in the recording wrote before that point, which is image
-  data or bytes that came from before the recording or from the kernel. An `unresolved` step's note says where and
-  why the walk lost the value. The usual start is a call found with `ttd_calls` — a `WriteFile`,
-  a `send` — tracing its buffer argument from the call's `start`.
+  each hop's position, instruction and function. A branch ends at a constant, a system call,
+  `no_earlier_write` or `unrecorded_write`. `no_earlier_write` is memory nothing in the recording
+  wrote before that point: image data, or bytes that came from before the recording or from the
+  kernel. `unrecorded_write` is bytes the kernel or another process wrote over the last recorded
+  write, as `ReadFile` fills a buffer the program had cleared; its note says where the replay first
+  shows them, which can be a few calls after the one that wrote them. An `unresolved` step's note
+  says where and why the walk lost the value. A `computed` step is followed to each of its inputs,
+  and its note names any it is not followed to. The processor's flags are one: a conditional move is
+  followed to both values it chose between, and not to what was compared. The usual start is a call found with `ttd_calls` — a
+  `WriteFile`, a `send` — tracing its buffer argument from the call's `start`.
 - **Code the program wrote and then ran:** `ttd_written_code {}` — unpacked, injected, patched,
   JIT or self-modifying code, searched for across the whole address space (or give `address` and
   `size`). Images are searched too, since a packer may unpack into its own image and a hook
@@ -95,9 +100,12 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   from a file. Outside every image that is how code injected from another process looks. Inside
   an image it is listed only where it ran changed after the module's own code there had run —
   a `version` of 2 or more — which is how a hook another process placed looks; a hook placed
-  before the code first ran cannot be told from the image's own bytes. On ARM64 the test fixture's recording
-  held one unwritten block that was not the program's: a single `ret` just past `ntdll`'s image,
-  which the loader called as a new thread started. Only ARM64 has been measured.
+  before the code first ran cannot be told from the image's own bytes. Expect a few unwritten blocks
+  that are not the program's. The test fixture's recordings held these: just past `ntdll`'s image, a
+  `ret` or a `jmp rax` the loader called as a thread started (ARM64 and x64); three blocks of the
+  recorder's own `TTDRecordCPU.dll`, which no module event names and the loader called as a DLL
+  loaded (x64 and x86); and the `jmp 0033:…` by which a 32-bit program enters 64-bit code to make a
+  system call.
 - **Handles and the memory map at a position:** `goto_position` there, then `handles {}` or
   `virtual_memory {}`. A recording holds neither table, so on a trace both are rebuilt from its
   calls to `ntdll`'s handle and memory stubs: each handle names the call that opened it (asked about

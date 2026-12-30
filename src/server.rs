@@ -2227,7 +2227,7 @@ pub struct TtdOriginArgs {
     #[serde(default)]
     pub size: Option<u32>,
     /// Trace a register instead, by name: a general-purpose one (`rax`, `eax`, `al`, `x8`, `w8`)
-    /// or, on ARM64, a vector one (`q0`, `d0`).
+    /// or a vector one (`xmm0`, `q0`, `d0`).
     #[serde(default)]
     pub register: Option<String>,
     /// The position to trace back from, as TTD prints one (`36:202B`). Omit for the current one.
@@ -8186,8 +8186,8 @@ impl WindbgServer {
     /// TTD: where a value came from. Traces bytes of memory, or a register, back from a position
     /// writer by writer — the store that wrote them, the load or copy that filled its register,
     /// the computation that produced that — until each branch ends at a constant, a system call,
-    /// or memory nothing recorded wrote (image data, or bytes from before the recording or from
-    /// the kernel). Each hop names its position, instruction and function. The replay is put
+    /// or bytes no recorded write left (image data, or from before the recording, the kernel or
+    /// another process). Each hop names its position, instruction and function. The replay is put
     /// back where it was.
     #[rmcp::tool(
         annotations(

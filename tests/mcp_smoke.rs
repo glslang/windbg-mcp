@@ -24571,18 +24571,66 @@ fn ttd_queries_answer_with_the_fields_they_promise() {
     let _ = std::fs::remove_dir_all(&out_dir);
 }
 
+/// What a TTD fixture is built for, each a test of its own: this host, or 32-bit x86, recorded on
+/// an x64 host as a WOW64 process. That one passes its arguments on the stack, keeps its process
+/// parameters elsewhere and enters the kernel by another instruction, so what is read of one says
+/// nothing about the other.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Built {
+    ForThisHost,
+    ForX86,
+}
+
+/// [`ttd_tier`], and what the 32-bit build needs of the host besides.
+fn ttd_fixture_tier(built: Built) -> bool {
+    if !ttd_tier() {
+        return false;
+    }
+    if built == Built::ForThisHost {
+        return true;
+    }
+    if !cfg!(target_arch = "x86_64") {
+        skip("the 32-bit fixture is recorded on an x64 host");
+        return false;
+    }
+    let libraries = rustc()
+        .args(["--print", "target-libdir", "--target", X86_TRIPLE])
+        .output()
+        .expect("run rustc");
+    let libraries = String::from_utf8_lossy(&libraries.stdout)
+        .trim()
+        .to_string();
+    let installed = std::path::Path::new(&libraries).is_dir();
+    if !installed {
+        skip(&format!(
+            "the 32-bit fixture needs `rustup target add {X86_TRIPLE}`"
+        ));
+    }
+    installed
+}
+
+/// The compiler of the toolchain building this test.
+fn rustc() -> std::process::Command {
+    let beside_cargo = std::path::Path::new(env!("CARGO")).with_file_name("rustc.exe");
+    std::process::Command::new(beside_cargo)
+}
+
 /// Builds a TTD fixture — `source`, in `tests/fixtures/ttd` — into `dir` as `fixture.exe` with the
 /// toolchain building this test, so the recorded program — and therefore every answer the tests
 /// below expect of it — is source in this repository rather than a binary nobody can read.
-fn built_fixture(dir: &std::path::Path, source: &str) -> std::path::PathBuf {
+fn built_fixture(dir: &std::path::Path, source: &str, built: Built) -> std::path::PathBuf {
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
         .join("ttd")
         .join(source);
-    let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc.exe");
     let exe = dir.join("fixture.exe");
-    let output = std::process::Command::new(&rustc)
+    let target: &[&str] = match built {
+        Built::ForThisHost => &[],
+        Built::ForX86 => &["--target", X86_TRIPLE],
+    };
+    let output = rustc()
+        .args(target)
         .args([
             "--edition",
             "2024",
@@ -24596,7 +24644,7 @@ fn built_fixture(dir: &std::path::Path, source: &str) -> std::path::PathBuf {
         .arg(&source)
         .current_dir(dir)
         .output()
-        .unwrap_or_else(|e| panic!("run {}: {e}", rustc.display()));
+        .expect("run rustc");
     assert!(
         output.status.success(),
         "the fixture should build:\n{}",
@@ -24607,8 +24655,12 @@ fn built_fixture(dir: &std::path::Path, source: &str) -> std::path::PathBuf {
 
 /// Records the analysis fixture and opens the recording, or `None` having printed why this host
 /// stood down.
-fn recorded_fixture(server: &mut Server, what: &str) -> Option<(String, std::path::PathBuf)> {
-    recorded_fixture_from(server, what, "analysis_fixture.rs")
+fn recorded_fixture(
+    server: &mut Server,
+    what: &str,
+    built: Built,
+) -> Option<(String, std::path::PathBuf)> {
+    recorded_fixture_from(server, what, "analysis_fixture.rs", built)
 }
 
 /// Records the fixture built from `source` and opens the recording, or `None` having printed why
@@ -24620,9 +24672,13 @@ fn recorded_fixture_from(
     server: &mut Server,
     what: &str,
     source: &str,
+    built: Built,
 ) -> Option<(String, std::path::PathBuf)> {
-    let out_dir = recording_dir(what);
-    let exe = built_fixture(&out_dir, source);
+    let out_dir = match built {
+        Built::ForThisHost => recording_dir(what),
+        Built::ForX86 => recording_dir(&format!("{what}-x86")),
+    };
+    let exe = built_fixture(&out_dir, source, built);
     recorded(
         server,
         &out_dir,
@@ -24651,11 +24707,20 @@ fn recorded_fixture_from(
 /// console is built from those calls: its count is the number of calls the transcript read.
 #[test]
 fn ttd_console_reads_back_what_the_recorded_program_printed() {
-    if !ttd_tier() {
+    console_reads_back_what_the_recorded_program_printed(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_console_reads_back_what_the_recorded_program_printed() {
+    console_reads_back_what_the_recorded_program_printed(Built::ForX86);
+}
+
+fn console_reads_back_what_the_recorded_program_printed(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "console") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "console", built) else {
         return;
     };
 
@@ -24859,11 +24924,20 @@ fn calls_where<'a>(listing: &'a Value, name: &str, meaning: &str) -> Vec<&'a Val
 /// protection).
 #[test]
 fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
-    if !ttd_tier() {
+    calls_decodes_what_a_known_api_was_passed_and_returned(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_calls_decodes_what_a_known_api_was_passed_and_returned() {
+    calls_decodes_what_a_known_api_was_passed_and_returned(Built::ForX86);
+}
+
+fn calls_decodes_what_a_known_api_was_passed_and_returned(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "decode") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "decode", built) else {
         return;
     };
 
@@ -24916,9 +24990,9 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
         "decoding moves the replay, and it is put back: {creates}"
     );
 
-    // The native call underneath: the path two pointers deep, the arguments past ARM64's eight
-    // registers read from the stack (`CreateOptions` is the ninth), and the handle it wrote back
-    // the same one `CreateFileW` returned.
+    // The native call underneath: the path two pointers deep, an argument past the registers of
+    // every convention read from the stack (`CreateOptions` is the ninth, and ARM64 passes eight
+    // in registers), and the handle it wrote back the same one `CreateFileW` returned.
     let native = decoded_calls(&mut server, &session, "ntdll!NtCreateFile");
     let opened: Vec<&Value> = native["calls"]
         .as_array()
@@ -24980,8 +25054,9 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
     // the recording only once the program reads them, and are not reliably shown at a position
     // before that read: the buffer this program compares afterwards read back as `"payload"` on
     // one recording and as its pre-call zeros, flagged, on another. The first buffer is read by
-    // nothing at all, so its bytes cannot be in the recording, and it reads back unchanged on
-    // every one. `lpNumberOfBytesRead` is written in user mode by `ReadFile` itself, so it is
+    // nothing at all, and that does not settle it either: it was the zeros, flagged, on every
+    // recording of the ARM64 and x64 builds, and `payl` on two of three of the 32-bit one
+    // (2026-12-30). `lpNumberOfBytesRead` is written in user mode by `ReadFile` itself, so it is
     // recorded and always reads back.
     let reads = decoded_calls(&mut server, &session, "kernelbase!ReadFile");
     let first = calls_where(&reads, "nNumberOfBytesToRead", "4");
@@ -25000,14 +25075,25 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
             || filled["unchanged"] == true,
         "what the kernel wrote, or flagged: {filled}"
     );
+    let written_or_flagged = |output: &Value, written: &str, before: &str| {
+        assert!(
+            output["at_return"] == written && output["unchanged"].is_null()
+                || output["at_return"] == before && output["unchanged"] == true,
+            "what the kernel wrote, or what was there before it, flagged: {output}"
+        );
+    };
     let unread = argument(first, "lpBuffer");
-    assert_eq!(
-        unread["at_return"], "\"\\0\\0\\0\\0\"",
-        "never `payl`, which nothing read: {unread}"
-    );
-    assert_eq!(unread["unchanged"], true, "{unread}");
+    written_or_flagged(unread, "\"payl\"", "\"\\0\\0\\0\\0\"");
 
-    let opens = decoded_calls(&mut server, &session, "advapi32!RegOpenKeyExW");
+    // On x64 and x86 advapi32's entry is a jump to kernelbase's function, and its PDB calls it
+    // `RegOpenKeyExWStub`. The `*` is for a second symbol there of the one name, which nothing
+    // calls: TTD takes an exact name for one symbol, and here for that one (`FOLLOWUPS.md`
+    // item 149).
+    let open_key = match cfg!(target_arch = "aarch64") {
+        true => "advapi32!RegOpenKeyExW",
+        false => "kernelbase!RegOpenKeyExW*",
+    };
+    let opens = decoded_calls(&mut server, &session, open_key);
     let present = calls_where(
         &opens,
         "lpSubKey",
@@ -25029,8 +25115,7 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
 
     // The stub page: allocated read-write, then made executable — the two calls joined by the
     // address one returned and the other was passed. The old protection is written by the
-    // kernel into a variable this program never reads, so like the unread buffer above it
-    // reads back as it was at the call, and says so.
+    // kernel into a variable this program never reads, like the unread buffer above.
     let allocs = decoded_calls(&mut server, &session, "kernelbase!VirtualAlloc");
     let alloc = calls_where(&allocs, "flAllocationType", "MEM_COMMIT | MEM_RESERVE");
     let alloc = alloc
@@ -25045,11 +25130,7 @@ fn ttd_calls_decodes_what_a_known_api_was_passed_and_returned() {
         .find(|call| argument(call, "lpAddress")["value"].as_str().and_then(hex) == page)
         .expect("the stub page's protect is listed, at the page allocated");
     let old = argument(protect, "lpflOldProtect");
-    assert_eq!(
-        old["at_return"], "&0",
-        "never read, so never recorded: {old}"
-    );
-    assert_eq!(old["unchanged"], true, "{old}");
+    written_or_flagged(old, "&PAGE_READWRITE", "&0");
 
     // A call made on another thread is read on that thread's registers; the main thread's, at
     // this call's position, would name some other string or none. dbgscope leaves the thread a
@@ -25146,11 +25227,20 @@ fn handle_named<'a>(list: &'a Value, name: &str) -> Option<&'a Value> {
 /// unpacked code is found.
 #[test]
 fn ttd_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls() {
-    if !ttd_tier() {
+    handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls() {
+    handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls(Built::ForX86);
+}
+
+fn handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "state") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "state", built) else {
         return;
     };
 
@@ -25471,11 +25561,20 @@ fn trace_order(position: &Value) -> (u64, u64) {
 /// are the ones a search of the memory outside every image would miss.
 #[test]
 fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
-    if !ttd_tier() {
+    written_code_finds_what_the_recorded_program_wrote_and_then_ran(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
+    written_code_finds_what_the_recorded_program_wrote_and_then_ran(Built::ForX86);
+}
+
+fn written_code_finds_what_the_recorded_program_wrote_and_then_ran(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "written") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "written", built) else {
         return;
     };
 
@@ -25675,12 +25774,21 @@ fn ttd_written_code_finds_what_the_recorded_program_wrote_and_then_ran() {
 /// change TTD missed.
 #[test]
 fn ttd_written_code_lists_image_code_another_process_changed() {
-    if !ttd_tier() {
+    written_code_lists_image_code_another_process_changed(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_written_code_lists_image_code_another_process_changed() {
+    written_code_lists_image_code_another_process_changed(Built::ForX86);
+}
+
+fn written_code_lists_image_code_another_process_changed(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
     let Some((session, out_dir)) =
-        recorded_fixture_from(&mut server, "outside", "outside_patch_fixture.rs")
+        recorded_fixture_from(&mut server, "outside", "outside_patch_fixture.rs", built)
     else {
         return;
     };
@@ -25820,18 +25928,30 @@ fn origin_steps(origin: &Value) -> Vec<(String, String)> {
 /// is the answer a reverser wants, and it is asserted by name.
 ///
 /// **The second copy is the one that matters.** A byte-wise volatile copy is a load and a store a
-/// walk can hardly miss; `memcpy` is how real code copies, and on ARM64 it moves the bytes through
-/// a vector register that TTD's register search refuses by name (measured: `q0` and `v0` are
-/// "invalid register name"). The walk finds that register's writer among the instructions the
-/// thread ran just before the store; if it stopped there instead, this would fail at `computed`
-/// rather than pass on the easy copy alone.
+/// walk can hardly miss; `memcpy` is how real code copies, and it moves the bytes through a vector
+/// register: `q0` on ARM64, `xmm1` on the x64 host this was run on. The walk finds that register's
+/// writer among the instructions the thread ran just before the store; if it stopped there
+/// instead, this would fail at `computed` rather than pass on the easy copy alone.
+///
+/// And two things the program did not write: the status a system call returned, and the bytes one
+/// filled a buffer with. TTD records neither as a write, so each would otherwise be put down to
+/// the last thing the program left there.
 #[test]
 fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
-    if !ttd_tier() {
+    origin_traces_the_printed_flag_to_the_table_it_was_decoded_from(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
+    origin_traces_the_printed_flag_to_the_table_it_was_decoded_from(Built::ForX86);
+}
+
+fn origin_traces_the_printed_flag_to_the_table_it_was_decoded_from(built: Built) {
+    if !ttd_fixture_tier(built) {
         return;
     }
     let mut server = Server::started();
-    let Some((session, out_dir)) = recorded_fixture(&mut server, "origin") else {
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "origin", built) else {
         return;
     };
     let calls = server.tool_data(
@@ -25911,6 +26031,61 @@ fn ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from() {
         assert_eq!(accesses["complete"], true, "mode {mode}: {accesses}");
         assert_eq!(accesses["total"], total, "mode {mode}: {accesses}");
     }
+
+    // The status `NtCreateFile` returned is its system call's.
+    let native = decoded_calls(&mut server, &session, "ntdll!NtCreateFile");
+    let result = match built {
+        Built::ForX86 => "eax",
+        Built::ForThisHost if cfg!(target_arch = "aarch64") => "x0",
+        Built::ForThisHost => "rax",
+    };
+    let status = server.tool_data(
+        "ttd_origin",
+        json!({
+            "session_id": session,
+            "register": result,
+            "position": native["calls"][0]["end"],
+        }),
+        TARGET_STEP,
+    );
+    println!("the status of a system call: {}", status["steps"][0]);
+    assert_eq!(status["steps"][0]["how"], "system_call", "{status}");
+
+    // And `oad`, which the second `ReadFile` put over the zeros the buffer began with, is no
+    // recorded write's, where the program comes to compare it.
+    let reads = decoded_calls(&mut server, &session, "kernelbase!ReadFile");
+    let filled = calls_where(&reads, "nNumberOfBytesToRead", "16");
+    let filled = filled.first().expect("the second read is listed");
+    let buffer = &argument(filled, "lpBuffer")["value"];
+    let used = server.tool_data(
+        "ttd_memory",
+        json!({ "session_id": session, "address": buffer, "size": 1, "mode": "r", "limit": 1000 }),
+        TARGET_STEP,
+    );
+    let compared = used["accesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|access| trace_order(&access["position"]) > trace_order(&filled["end"]))
+        .unwrap_or_else(|| panic!("the program compares what it read: {used}"));
+    let origin = server.tool_data(
+        "ttd_origin",
+        json!({
+            "session_id": session,
+            "address": buffer,
+            "size": 1,
+            "position": compared["position"],
+        }),
+        TARGET_STEP,
+    );
+    let step = &origin["steps"][0];
+    println!("a byte `ReadFile` filled in: {step}");
+    assert_eq!(step["how"], "unrecorded_write", "{origin}");
+    assert_eq!(
+        step["value"].as_str().and_then(hex),
+        Some(u64::from(b'o')),
+        "{origin}"
+    );
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);
