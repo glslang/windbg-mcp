@@ -2424,8 +2424,8 @@ second for as long as it let off every instruction that reads the flags. Two run
 `sbb` that differ only in the carry are rare enough that one recording of the seven had a pair, so
 for those it is the unit tests that hold the rule.
 
-Run on 2026-12-30 over seven recordings of four programs, x64 and 32-bit x86, it looked at 64,940
-instructions, 426 searches and 385 loads, and found nothing wrong. How much it looks at depends on the
+Run on 2026-12-30 over seven recordings of four programs, x64 and 32-bit x86, it looked at 63,791
+instructions, 443 searches and 374 loads, and found nothing wrong. How much it looks at depends on the
 machine, and it fails where that is too little to say anything. It has not been run on an ARM64
 recording (`FOLLOWUPS.md` item 150).
 

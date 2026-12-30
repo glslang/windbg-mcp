@@ -2759,8 +2759,9 @@ pub enum OriginHow {
     /// Nothing recorded wrote this location before the position asked about: the bytes were in
     /// the image, were there before recording began, or came from the kernel or another process.
     NoEarlierWrite,
-    /// The kernel or another process wrote the bytes after the last recorded write to them, and a
-    /// recording holds neither's writes. The note says where the replay first shows them.
+    /// Something that is not recorded wrote the bytes after the last recorded write to them: the
+    /// kernel, another process, or one of the few instructions TTD lists no write for. The note
+    /// gives two positions, and the replay first shows the bytes between them.
     UnrecordedWrite,
     /// The writer was found and its effect could not be followed; the note says why.
     Unresolved,

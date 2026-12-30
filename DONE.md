@@ -12305,8 +12305,8 @@ shows data through a pointer it holds is never marked from its own bytes.
 
 **Measured on ARM64, and since 2026-12-30 on x64 and 32-bit x86** (item 142's x64 host), by the same
 test on a build of the fixture for each. Its `NtCreateFile` takes the ninth argument from the stack
-under each convention: past eight registers on ARM64, past four on x64 (`rsp + 0x28`), and with every
-other argument on x86 (`esp + 4`). The fixture passes no eight-byte value, so one taking two slots on
+under each convention: past eight registers on ARM64, past four on x64 (`rsp + 0x48`), and with every
+other argument on x86 (`esp + 0x24`). The fixture passes no eight-byte value, so one taking two slots on
 x86 is unit-tested only. What nothing reads after the call is not always as it was before it: the
 first `ReadFile`'s buffer showed the kernel's bytes in two of three 32-bit recordings, so the test
 takes either for every output, the kernel's or the marked one. The registry calls are recorded under
@@ -12569,12 +12569,16 @@ writer:
 - **What the kernel writes is in no recording, and the replay's memory shows it.** A buffer cleared
   and then filled by `ReadFile` was traced to what had cleared it. It is an `unrecorded_write` now.
   The call is not named, because the bytes do not show at once: from the next call's return in one
-  recording, from the third's in another.
+  recording, from the third's in another. Four of 39 storing instructions tried are not recorded
+  either, `maskmovdqu`, its `v` form, `maskmovq` and `movdir64b`, and what they store reads the same.
 - **A 32-bit program enters the kernel by `jmp 0033:…`**, and nothing more is recorded until the call
   has returned. It is taken for the system call it is.
 - **A conditional move whose condition was false leaves the register as it was**, and the decoder
   lists that register as written and not as read. The walk followed the value that had not been
   taken. What was there is an input now, for `cmovcc` and for a bit scan, whose source can be zero.
+  Where one of them takes 32 bits of a register on x64, `cmovcc` clears the 32 above whichever way it
+  goes. `bsf`, `bsr`, `lar`, `lsl`, `cmpxchg` and `cmpxchg8b` leave those too when they write nothing,
+  so what was there is an input to them as well.
 - **TTD's position-range query can give a write the value it replaced**: for 86 of 37,952, where
   `TTD.Memory` had the right one for the ten asked about. A step's `value` is read from the replay.
 
@@ -12591,6 +12595,16 @@ the later write, in a recording of three threads. It passed over the conditional
 off every instruction that reads the flags; without that it failed on each of the four recordings
 tried, and with the fix it passes on all seven. The rules were also taken out one at a time, and a
 test failed for each.
+
+A third check is not in the repository. Review found that `mul al` was said to clear the half of `ax`
+it writes, which the check on recordings had not caught. So instructions were run on the processor
+from random states, up to twelve encodings of each form it has, and what is said of every byte was
+held to what came out: about 20,900 on x64 and 18,300 on x86. It left out branches, gathers, bit tests
+that reach memory by a register, and what saves or changes the processor's own state. It found what
+`bsf` and the others leave above 32 bits, `push sp` taken for a write that clears the rest of `rsp`,
+and data that `mulx` and `cmpxchg16b` read from a register that is their address too. With those fixed
+it finds one thing: `arpl` on the stack pointer, for which the decoder names a register that 32-bit
+code does not have.
 
 **Limits that are design, and say so in a result rather than being lost.**
 

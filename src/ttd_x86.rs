@@ -225,6 +225,31 @@ fn may_keep(ins: &Instruction) -> bool {
         || matches!(ins.mnemonic.as_str(), "bsf" | "bsr" | "lar" | "lsl")
 }
 
+/// Whether `ins` may leave a register alone altogether, so that where it would write 32 bits of one
+/// the 32 above are cleared or are what they were. A processor was seen to do both with each of
+/// these (an i7-14700, 2026-12-30), and to clear them for `cmovcc` whatever its condition.
+fn may_not_write(ins: &Instruction) -> bool {
+    matches!(
+        ins.mnemonic.as_str(),
+        "bsf" | "bsr" | "lar" | "lsl" | "cmpxchg" | "cmpxchg8b"
+    )
+}
+
+/// The registers `ins` reads as data without naming them, less the first letter of their names. One
+/// of them can be what its memory is addressed through as well, and the decoder then lists it once.
+/// The list is from decoding every opcode with memory that no register addresses (2026-12-30).
+fn unnamed_data(ins: &Instruction) -> &'static [&'static str] {
+    match vector_name(ins) {
+        "cmpxchg" => &["ax"],
+        "cmpxchg8b" | "cmpxchg16b" => &["ax", "bx", "cx", "dx"],
+        "mul" | "imul" if ins.operands.len() == 1 => &["ax"],
+        "div" | "idiv" => &["ax", "dx"],
+        "mulx" => &["dx"],
+        "pcmpestri" | "pcmpestrm" | "pcmpestri64" | "pcmpestrm64" => &["ax", "dx"],
+        _ => &[],
+    }
+}
+
 /// Whether each byte `ins` wrote came only from the same byte of what it read, so that a byte is
 /// traced to a byte rather than to whole operands.
 fn byte_by_byte(ins: &Instruction) -> bool {
@@ -313,9 +338,14 @@ pub(crate) fn register_write(
             Some(format!("cleared by `{}`", ins.mnemonic)),
         );
     }
+    let moved = into_register(ins, named, full);
+    let filled = moved.map_or(view.width, |moved| view.width.min(moved.to + moved.width));
+    // Whether the bytes asked about reach past what it would have written, in a register it may have
+    // left alone.
+    let left = may_not_write(ins) && end > view.offset + filled;
     // Before asking what the instruction made: `or ecx,-1` sets every bit of `ecx` and clears the
     // rest of `rcx`.
-    if offset >= view.offset + view.width {
+    if offset >= view.offset + view.width && !left {
         return Hop::leaf(
             How::Constant,
             Some(format!("zeroed by a write to `{}`", view.name)),
@@ -324,7 +354,7 @@ pub(crate) fn register_write(
     if let Some(why) = constant(ins) {
         return Hop::leaf(How::Constant, Some(why.into()));
     }
-    if let Some(moved) = into_register(ins, named, full) {
+    if let Some(moved) = moved.filter(|_| !left) {
         let first = view.offset + moved.to;
         let (start, end) = (offset.max(first), end.min(first + moved.width));
         if start < end {
@@ -370,11 +400,14 @@ pub(crate) fn register_write(
         (relative, size.min(view.width - relative))
     });
     let (mut inputs, unfollowed) = register_inputs(set, ins, Some((full, named)), bytes);
-    if may_keep(ins) {
+    if left || may_keep(ins) {
         let kept = Loc::Register {
             full: full.into(),
             offset,
-            size: size.min(view.offset + view.width - offset),
+            size: match left {
+                true => size,
+                false => size.min(view.offset + view.width - offset),
+            },
         };
         if !inputs.contains(&kept) {
             inputs.insert(0, kept);
@@ -632,11 +665,7 @@ fn is_data(
     {
         return true;
     }
-    // These read the accumulator pair without naming it, whatever else uses it as an address.
-    let accumulator = ins.mnemonic.starts_with("cmpxchg")
-        || (ins.operands.len() == 1
-            && matches!(ins.mnemonic.as_str(), "mul" | "imul" | "div" | "idiv"));
-    if accumulator && matches!(register.full.as_str(), "rax" | "rdx" | "eax" | "edx") {
+    if unnamed_data(ins).contains(&register.full.trim_start_matches(['r', 'e'])) {
         return true;
     }
     !is_stack_pointer(&register.full)
@@ -1161,6 +1190,19 @@ mod tests {
                 "eax",
                 "0..4 computed from all of cx[0..4], ax[0..4], dx[0..4]",
             ),
+            // Named is the half of `ax` that went in, and written is all of it.
+            (
+                "mul al",
+                &[0xf6, 0xe0],
+                "ax",
+                "0..2 computed from all of ax[0..1]",
+            ),
+            (
+                "div al",
+                &[0xf6, 0xf0],
+                "ax",
+                "0..2 computed from all of ax[0..1], ax[0..2]",
+            ),
             (
                 "andn eax,ecx,edx",
                 &[0xc4, 0xe2, 0x70, 0xf2, 0xc2],
@@ -1227,6 +1269,135 @@ mod tests {
         let lea = [0x8d, 0x04, 0x91];
         let said = register_on(X86, "lea eax,[ecx+edx*4]", &lea, "eax", &[]);
         assert_eq!(said, "0..4 computed from all of cx[0..4], dx[0..4]");
+    }
+
+    #[test]
+    fn what_may_not_be_written_may_not_be_cleared_above_either() {
+        // Where these write nothing, all of `rax` is what it was. `cmovcc` clears the upper half
+        // whichever way its condition went.
+        for (asm, code, upper, whole) in [
+            (
+                "bsf eax,ecx",
+                &[0x0f, 0xbc, 0xc1][..],
+                "0..1 computed from ax[4..5], cx[0..4]",
+                "0..1 computed from ax[0..8], cx[0..4]",
+            ),
+            (
+                "bsr eax,ecx",
+                &[0x0f, 0xbd, 0xc1],
+                "0..1 computed from ax[4..5], cx[0..4]",
+                "0..1 computed from ax[0..8], cx[0..4]",
+            ),
+            (
+                "lar eax,ecx",
+                &[0x0f, 0x02, 0xc1],
+                "0..1 computed from ax[4..5], cx[0..2]",
+                "0..1 computed from ax[0..8], cx[0..2]",
+            ),
+            (
+                "lsl eax,ecx",
+                &[0x0f, 0x03, 0xc1],
+                "0..1 computed from ax[4..5], cx[0..2]",
+                "0..1 computed from ax[0..8], cx[0..2]",
+            ),
+            (
+                "cmpxchg ecx,edx",
+                &[0x0f, 0xb1, 0xd1],
+                "0..1 computed from ax[4..5], cx[0..4], dx[0..4], ax[0..4]",
+                "0..1 computed from ax[0..8], cx[0..4], dx[0..4], ax[0..4]",
+            ),
+            // Of more inputs than four, the four that are followed.
+            (
+                "cmpxchg8b [rcx]",
+                &[0x0f, 0xc7, 0x09],
+                "0..1 computed from ax[4..5], cx[0..8], cx[0..4], bx[0..4]",
+                "0..1 computed from ax[0..8], cx[0..8], cx[0..4], bx[0..4]",
+            ),
+            (
+                "cmove eax,ecx",
+                &[0x0f, 0x44, 0xc1],
+                "0..1 constant",
+                "0..1 computed from ax[0..4], cx[0..4]",
+            ),
+        ] {
+            let ins = decoded(X64, asm, code);
+            let said = |offset, size| {
+                let view = written_view(X64, &ins, "rax", offset, size).unwrap();
+                told(vec![Some(register_hop(
+                    X64,
+                    &ins,
+                    "rax",
+                    offset,
+                    size,
+                    &view,
+                    &[],
+                ))])
+            };
+            assert_eq!(said(4, 1), upper, "{asm}");
+            assert_eq!(said(0, 8), whole, "{asm}");
+        }
+        // Of `eax` alone it is what it was compared with, written or not.
+        assert_eq!(
+            register_on(X64, "cmpxchg ecx,edx", &[0x0f, 0xb1, 0xd1], "eax", &[]),
+            "0..4 copied from cx[0..4]"
+        );
+    }
+
+    #[test]
+    fn a_register_read_without_being_named_is_an_input_though_it_is_an_address_too() {
+        let m = read(SOURCE, 16);
+        for (asm, code, to, said) in [
+            (
+                "mulx ecx,eax,[edx]",
+                &[0xc4, 0xe2, 0x7b, 0xf6, 0x0a][..],
+                "ecx",
+                "0..4 computed from all of dx[0..4], m[0..16]",
+            ),
+            (
+                "pcmpestri xmm0,[edx],3",
+                &[0x66, 0x0f, 0x3a, 0x61, 0x02, 3],
+                "ecx",
+                "0..4 computed from all of zmm0[0..16], dx[0..4], ax[0..4], m[0..16]",
+            ),
+            (
+                "div dword ptr [edx]",
+                &[0xf7, 0x32],
+                "eax",
+                "0..4 computed from all of dx[0..4], ax[0..4], m[0..16]",
+            ),
+            // This one's other register is where it writes, and `edx` an address alone.
+            (
+                "mul dword ptr [edx]",
+                &[0xf7, 0x22],
+                "eax",
+                "0..4 computed from all of ax[0..4], m[0..16]",
+            ),
+        ] {
+            assert_eq!(register_on(X86, asm, code, to, &m), said, "{asm}");
+        }
+        let old = read(TARGET, 4);
+        for (asm, code, said) in [
+            (
+                "cmpxchg [eax],ecx",
+                [0x0f, 0xb1, 0x08],
+                "0..4 computed from all of old[0..4], ax[0..4], cx[0..4]",
+            ),
+            (
+                "cmpxchg [edx],ecx",
+                [0x0f, 0xb1, 0x0a],
+                "0..4 computed from all of old[0..4], cx[0..4], ax[0..4]",
+            ),
+        ] {
+            assert_eq!(memory_on(X86, asm, &code, 4, &old), said, "{asm}");
+        }
+        // The new value of the pair is in `ecx` and `ebx`, and the fifth input is the last half of
+        // what it was compared with.
+        let pair = [0x0f, 0xc7, 0x09];
+        let old = read(TARGET, 8);
+        assert_eq!(
+            memory_on(X86, "cmpxchg8b [ecx]", &pair, 8, &old),
+            "0..8 computed from all of old[0..8], cx[0..4], bx[0..4], ax[0..4]"
+        );
     }
 
     #[test]
@@ -1483,6 +1654,7 @@ mod tests {
         );
         for (asm, code) in [
             ("push rax", &[0x50][..]),
+            ("push sp", &[0x66, 0x54]),
             ("pop rax", &[0x58]),
             ("call", &[0xe8, 0, 0, 0, 0]),
             ("ret", &[0xc3]),
@@ -1502,5 +1674,8 @@ mod tests {
         assert!(crate::ttd_analysis::is_system_call(&far));
         let near = decode_instruction(&[0xe9, 0, 0, 0, 0], 0x1000, X86);
         assert!(!crate::ttd_analysis::is_system_call(&near));
+        // One that stays in 32-bit code enters nothing.
+        let within = decode_instruction(&[0xea, 0x78, 0x56, 0x34, 0x12, 0x23, 0], 0x1000, X86);
+        assert!(!crate::ttd_analysis::is_system_call(&within));
     }
 }

@@ -40,8 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wrote the bytes, the load or copy that filled the register stored, the computation that produced
   that — and returns the hops as a tree, each with its position, instruction, function and the value
   written, until every branch ends: at a constant, a system call, a return address, memory nothing
-  in the recording wrote before then, or bytes the kernel or another process wrote, which a
-  recording does not hold and the replay's memory shows. On the TTD tier's fixture it traces a
+  in the recording wrote before then, or bytes written by something a recording leaves out, such as
+  the kernel or another process, which the replay's memory shows. On the TTD tier's fixture it traces a
   printed flag back through a byte-wise copy, a `memcpy` and the XOR that decoded it, to the table it
   was decoded from and the key it was XORed with. It does not rest on TTD's own searches back, which
   were measured giving wrong answers: both ignore the instruction one step before the position they
