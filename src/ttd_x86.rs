@@ -247,13 +247,18 @@ fn may_not_write(ins: &Instruction) -> bool {
 }
 
 /// The registers `ins` reads as data without naming them, less the first letter of their names. One
-/// of them can be what its memory is addressed through as well, and the decoder then lists it once.
-/// The list is from decoding every opcode with memory that no register addresses (2026-12-30).
+/// of them can be what its memory is addressed through as well, and the decoder then lists it once,
+/// or twice where the two are different parts of it. The list is from decoding every opcode with
+/// memory that no register addresses (2026-12-30).
 fn unnamed_data(ins: &Instruction) -> &'static [&'static str] {
     match vector_name(ins) {
         "cmpxchg" => &["ax"],
         "cmpxchg8b" | "cmpxchg16b" => &["ax", "bx", "cx", "dx"],
         "mul" | "imul" if ins.operands.len() == 1 => &["ax"],
+        // A byte divides `ax` alone.
+        "div" | "idiv" if matches!(&ins.operands[..], [Operand::Memory(by)] if by.size == Some(1)) => {
+            &["ax"]
+        }
         "div" | "idiv" => &["ax", "dx"],
         "mulx" => &["dx"],
         "pcmpestri" | "pcmpestrm" | "pcmpestri64" | "pcmpestrm64" => &["ax", "dx"],
@@ -662,7 +667,8 @@ fn register_inputs(
 }
 
 /// Whether `register`, which `ins` read, was read for its value rather than only to say where some
-/// memory is.
+/// memory is. An operand that is only written counts where it is that address too, as in
+/// `popcnt rax,[rax]`, because the decoder does not say which operands are read.
 fn is_data(
     ins: &Instruction,
     register: &RegisterOperand,
@@ -688,11 +694,19 @@ fn is_data(
     {
         return true;
     }
-    if unnamed_data(ins).contains(&register.full.trim_start_matches(['r', 'e'])) {
+    if is_stack_pointer(&register.full) {
+        return false;
+    }
+    if !address_registers(ins).any(|address| address.name == register.name) {
         return true;
     }
-    !is_stack_pointer(&register.full)
-        && !address_registers(ins).any(|address| address.name == register.name)
+    // An address, and data too where that is the same part of the register. Another part is read
+    // beside it, as `eax` is beside the `rax` of `cmpxchg [rax],ecx`.
+    unnamed_data(ins).contains(&register.full.trim_start_matches(['r', 'e']))
+        && !ins
+            .reads
+            .iter()
+            .any(|read| read.full == register.full && read.name != register.name)
 }
 
 /// The registers the instruction's memory operand is addressed through.
@@ -1337,8 +1351,8 @@ mod tests {
             (
                 "cmpxchg8b [rcx]",
                 &[0x0f, 0xc7, 0x09],
-                "0..1 computed from ax[4..5], cx[0..8], cx[0..4], bx[0..4]",
-                "0..1 computed from ax[0..8], cx[0..8], cx[0..4], bx[0..4]",
+                "0..1 computed from ax[4..5], cx[0..4], bx[0..4], ax[0..4]",
+                "0..1 computed from ax[0..8], cx[0..4], bx[0..4], ax[0..4]",
             ),
             (
                 "cmove eax,ecx",
@@ -1392,6 +1406,13 @@ mod tests {
                 "eax",
                 "0..4 computed from all of dx[0..4], ax[0..4], m[0..16]",
             ),
+            // A byte divides `ax`, so `edx` is an address alone here.
+            (
+                "div byte ptr [edx]",
+                &[0xf6, 0x32],
+                "ax",
+                "0..2 computed from all of ax[0..2], m[0..16]",
+            ),
             // This one's other register is where it writes, and `edx` an address alone.
             (
                 "mul dword ptr [edx]",
@@ -1431,14 +1452,30 @@ mod tests {
             memory_on(X86, "cmpxchg8b [ecx]", &pair, 8, &old),
             "0..8 computed from all of old[0..8], cx[0..4], bx[0..4], ax[0..4]"
         );
-        // The address is in `rcx` and what is stored in `ecx`. Were both taken for data, the
-        // accumulator would be the fifth.
-        let swap = [0x0f, 0xb1, 0x0c, 0x08];
-        let old = read(TARGET, 4);
-        assert_eq!(
-            memory_on(X64, "cmpxchg [rax+rcx],ecx", &swap, 4, &old),
-            "0..4 computed from all of old[0..4], ax[0..8], cx[0..4], ax[0..4]"
-        );
+        // Where the address is another part of the register than the data, it is an address alone.
+        for (asm, code, size, said) in [
+            (
+                "cmpxchg [rax+rcx],ecx",
+                &[0x0f, 0xb1, 0x0c, 0x08][..],
+                4,
+                "0..4 computed from all of old[0..4], cx[0..4], ax[0..4]",
+            ),
+            (
+                "cmpxchg8b [rax]",
+                &[0x0f, 0xc7, 0x08],
+                8,
+                "0..8 computed from all of old[0..8], cx[0..4], bx[0..4], ax[0..4]",
+            ),
+            (
+                "cmpxchg [eax],rcx",
+                &[0x67, 0x48, 0x0f, 0xb1, 0x08],
+                8,
+                "0..8 computed from all of old[0..8], cx[0..8], ax[0..8]",
+            ),
+        ] {
+            let old = read(TARGET, size);
+            assert_eq!(memory_on(X64, asm, code, size, &old), said, "{asm}");
+        }
     }
 
     #[test]

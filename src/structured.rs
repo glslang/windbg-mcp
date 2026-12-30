@@ -2748,7 +2748,7 @@ pub enum OriginHow {
     Loaded,
     /// A register was copied from another register, or memory from other memory.
     Copied,
-    /// An operation computed the value from its inputs, which are each traced.
+    /// An operation computed the value from its inputs, which are traced, four at most.
     Computed,
     /// An instruction wrote a value encoded in itself.
     Constant,
