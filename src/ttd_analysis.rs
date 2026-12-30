@@ -2993,7 +2993,7 @@ fn unrecorded_write(
         return Ok(None);
     };
     let (first, bytes) = (address + changed.start as u64, &now[changed.clone()]);
-    let (without, with) = first_shown(after, before, &mut |position| {
+    let (without, with) = comes_to_show(after, before, &mut |position| {
         let arrived = memory.arrive(position)?;
         let there = memory.read(first, bytes.len());
         Ok((arrived, there.is_some_and(|there| there == bytes)))
@@ -3020,7 +3020,7 @@ fn unrecorded_write(
             rest,
             note: Some(format!(
                 "the last recorded write, at {wrote}, left {others}, and the replay shows these \
-                 at {with} and not yet at {without}; the kernel and other processes write without \
+                 at {with} and not at {without}; the kernel and other processes write without \
                  being recorded, and so do a few instructions, `maskmovdqu` among them"
             )),
         },
@@ -3035,11 +3035,12 @@ fn differing(then: &[u8], now: &[u8]) -> Option<std::ops::Range<usize>> {
     Some(first..last + 1)
 }
 
-/// Narrows down where something first shows between `after`, where it does not, and `before`,
-/// where it does, by halving the sequences between: the last place found without it and the first
-/// found with it. `probe` answers where it arrived, which may be later than it was sent, and
-/// whether the thing shows there.
-fn first_shown(
+/// Narrows down where something comes to show between `after`, where it does not, and `before`,
+/// where it does, by halving the sequences between: a place found without it and a later one found
+/// with it. Of several times it came that is one, and need be neither the first nor the last.
+/// `probe` answers where it arrived, which may be later than it was sent, and whether the thing
+/// shows there.
+fn comes_to_show(
     after: TtdPosition,
     before: TtdPosition,
     probe: &mut dyn FnMut(TtdPosition) -> Result<(TtdPosition, bool), Stop>,
@@ -4466,12 +4467,24 @@ mod tests {
         );
         let note = filled.hop.note.unwrap();
         assert!(note.contains("at 5:3, left other bytes"), "{note}");
-        assert!(
-            note.contains("shows these at A:0 and not yet at 9:0"),
-            "{note}"
-        );
+        assert!(note.contains("shows these at A:0 and not at 9:0"), "{note}");
         // The write left what is there now, so it is what wrote it.
         assert!(supplied(&[(at(5, 4), b"\x11\x11")]).is_none());
+        // The same bytes can come, go and come back at B:0. The two positions are of one of those
+        // times: here the last, and then the first.
+        let twice = |came, went| {
+            let held = [
+                (at(5, 4), &b"\x11\x11"[..]),
+                (came, b"MZ"),
+                (went, b"\0\0"),
+                (at(0xb, 0), b"MZ"),
+            ];
+            supplied(&held).unwrap().hop.note.unwrap()
+        };
+        let note = twice(at(6, 0), at(9, 0));
+        assert!(note.contains("these at B:0 and not at A:0"), "{note}");
+        let note = twice(at(9, 0), at(0xa, 0));
+        assert!(note.contains("these at 9:0 and not at 6:0"), "{note}");
     }
 
     #[test]
@@ -4486,10 +4499,7 @@ mod tests {
             note.contains("left others in the 3 byte(s) at 0x0000000000001002"),
             "{note}"
         );
-        assert!(
-            note.contains("shows these at B:0 and not yet at A:0"),
-            "{note}"
-        );
+        assert!(note.contains("shows these at B:0 and not at A:0"), "{note}");
     }
 
     #[test]
@@ -4497,10 +4507,10 @@ mod tests {
         // Shown from the sequence after the write, from one a missed seek passed over, and from
         // the last.
         for (from, note) in [
-            (at(6, 0), "shows these at 6:0 and not yet at 5:4"),
-            (at(9, 0), "shows these at 9:0 and not yet at 6:0"),
-            (at(0xc, 0), "shows these at C:0 and not yet at B:0"),
-            (at(0xc, 4), "shows these at C:4 and not yet at C:0"),
+            (at(6, 0), "shows these at 6:0 and not at 5:4"),
+            (at(9, 0), "shows these at 9:0 and not at 6:0"),
+            (at(0xc, 0), "shows these at C:0 and not at B:0"),
+            (at(0xc, 4), "shows these at C:4 and not at C:0"),
         ] {
             let found = supplied(&[(at(5, 4), b"\x11"), (from, b"M")]).unwrap();
             let said = found.hop.note.unwrap();
