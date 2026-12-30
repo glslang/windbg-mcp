@@ -87,10 +87,11 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   of a few instructions such as `maskmovdqu`. Its note gives a position where the replay shows them and
   an earlier one where it does not. That can be a few calls after the one that wrote them, and where the
   same bytes came more than once it need not be the last time. An `unresolved` step's note says where
-  and why the walk lost the value. A `computed` step is followed to each of its inputs, and its note
-  names any it is not followed to. The processor's flags are one: a conditional move is followed to
-  both values it chose between, and not to what was compared. The usual start is a call found with
-  `ttd_calls` — a `WriteFile`, a `send` — tracing its buffer argument from the call's `start`.
+  and why the walk lost the value. A `computed` step is followed to its inputs, four at most. Its note
+  counts any past those, and names any of a kind that is not traced. The processor's flags are one: a
+  conditional move is followed to both values it chose between, and not to what was compared. The
+  usual start is a call found with `ttd_calls` — a `WriteFile`, a `send` — tracing its buffer argument
+  from the call's `start`.
 - **Code the program wrote and then ran:** `ttd_written_code {}` — unpacked, injected, patched,
   JIT or self-modifying code, searched for across the whole address space (or give `address` and
   `size`). Images are searched too, since a packer may unpack into its own image and a hook
