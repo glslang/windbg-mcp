@@ -1433,15 +1433,14 @@ fn immediate(ins: &Instruction) -> Option<u64> {
 
 /// Whether `ins` enters the kernel. A 32-bit program does it on x64 Windows by a far jump into
 /// 64-bit code, none of which is in its recording: the jump is the last instruction recorded
-/// before the call has returned (`jmp 0033:…`, measured 2026-12-30).
+/// before the call has returned (`jmp 0033:…`, measured 2026-12-30). A far branch's encoding ends
+/// with the selector, which the decoder does not give, and one to `0023` stays in 32-bit code.
 pub(crate) fn is_system_call(ins: &Instruction) -> bool {
+    let far = |operand: &Operand| matches!(operand, Operand::Other(name) if name.starts_with("farbranch"));
     matches!(
         ins.mnemonic.as_str(),
         "svc" | "syscall" | "sysenter" | "int" | "hvc" | "smc"
-    ) || ins
-        .operands
-        .iter()
-        .any(|operand| matches!(operand, Operand::Other(name) if name.starts_with("farbranch")))
+    ) || (ins.operands.iter().any(far) && ins.bytes.ends_with("3300"))
 }
 
 /// Whether the decoder could not say what `ins` does. A64's gives an instruction it does not know
@@ -2481,8 +2480,10 @@ impl Timeline for Replay<'_> {
     }
 
     /// From memory where the replay stands, which is right unless the code has been written since
-    /// it ran — an unpacker's, or a JIT's. TTD records the bytes it ran, so that is seen, and the
-    /// instruction is then read where it ran.
+    /// it ran — an unpacker's, or a JIT's. TTD records the bytes it ran, up to eight, so that is
+    /// seen, and the instruction is then read where it ran. One of more than eight bytes is always
+    /// read there, as the rest of it could have been written since. On x64 up to one in fifty are
+    /// that long, and a search that reads a thousand takes 15 to 40% longer for it (2026-12-30).
     fn decode(&self, ran: &TtdMemoryAccess) -> Result<Rc<Instruction>, Stop> {
         let known = self.decoded.borrow().get(&ran.instruction).cloned();
         if let Some(known) = known.filter(|known| is_what_ran(self.set, known, ran)) {
@@ -2572,7 +2573,8 @@ impl Timeline for Replay<'_> {
     }
 }
 
-/// Whether `ins` is the instruction `ran` records, by the bytes TTD gives for it: up to eight.
+/// Whether `ins` is known to be the instruction `ran` records, by the bytes TTD gives for it: up
+/// to eight, so a longer one is not.
 fn is_what_ran(set: InstructionSet, ins: &Instruction, ran: &TtdMemoryAccess) -> bool {
     match set {
         // Printed as the instruction word. That TTD gives the word for A64 has not been measured;
@@ -2588,7 +2590,7 @@ fn is_what_ran(set: InstructionSet, ins: &Instruction, ran: &TtdMemoryAccess) ->
                 .take(ran.size as usize)
                 .map(|byte| format!("{byte:02x}"))
                 .collect();
-            ins.bytes.starts_with(&recorded)
+            ins.bytes == recorded
         }
     }
 }
@@ -2656,6 +2658,9 @@ fn register_bytes(
 /// The decoder lists the whole register where the instruction names part of it: `ldrb w8,[x9]`
 /// writes `x8`, `mov eax,ecx` writes `rax`, and `vmovups xmm0,[rcx]` writes `zmm0`. The operand
 /// that names it says how much of it was written, and the rest of what is listed was zeroed.
+///
+/// Not on x86 or x64 for an operand of one or two bytes, a write to which clears nothing: where
+/// more is listed the instruction wrote it too, as `mul al` writes `ax` and `push sp` moves `rsp`.
 pub(crate) fn written_view(
     set: InstructionSet,
     ins: &Instruction,
@@ -2672,6 +2677,7 @@ pub(crate) fn written_view(
                 register == full
                     && listed.offset <= view.offset
                     && view.offset + view.width <= listed.offset + listed.width
+                    && (set == InstructionSet::Arm64 || view.width >= 4)
             })
             .map(|(_, view)| View {
                 footprint: listed.footprint,
@@ -2953,14 +2959,15 @@ fn last_write(
     Ok(None)
 }
 
-/// The answer for bytes that the last recorded write to them, at `wrote`, did not leave: the
-/// kernel, or another process, wrote them since. `None` where the write left every one of `now`,
-/// the bytes at `address` as they are at `before`.
+/// The answer for bytes that the last recorded write to them, at `wrote`, did not leave: something
+/// that is not recorded wrote them since. `None` where the write left every one of `now`, the bytes
+/// at `address` as they are at `before`.
 ///
-/// A recording holds neither's writes, but the replay's memory shows what they wrote, and where a
-/// load is about to run it is what the load read — so for each of 41,806 loads in four
-/// recordings, 2026-12-30. Without this a buffer cleared and then filled by `ReadFile` is traced
-/// to what cleared it.
+/// It was the kernel, another process, or one of a few instructions: of 39 that store, tried on x64
+/// (2026-12-30), TTD listed no write for `maskmovdqu`, its `v` form, `maskmovq` and `movdir64b`. The
+/// replay's memory shows what they wrote, and where a load is about to run it is what the load read
+/// — so for each of 41,806 loads in four recordings, 2026-12-30. Without this a buffer cleared and
+/// then filled by `ReadFile` is traced to what cleared it.
 ///
 /// The call that wrote them is not named. The replay does not show the bytes at once: a file read
 /// into a buffer was seen there from the next call's return in one case and from the third's in
@@ -3014,7 +3021,7 @@ fn unrecorded_write(
             note: Some(format!(
                 "the last recorded write, at {wrote}, left {others}, and the replay shows these \
                  at {with} and not yet at {without}; the kernel and other processes write without \
-                 being recorded"
+                 being recorded, and so do a few instructions, `maskmovdqu` among them"
             )),
         },
     }))
@@ -3848,6 +3855,11 @@ mod tests {
         );
         assert_eq!(written_view(arm, &store, "v0", 5, 1), None);
         assert_eq!(written_view(arm, &load, "v1", 0, 16), None);
+        // `ldr b0,[x1]` loads one byte and clears the other fifteen, as no x64 write of one does.
+        let byte = a64(0x3d40_0020);
+        let view = written_view(arm, &byte, "v0", 1, 1).unwrap();
+        let hop = register_hop(arm, &byte, "v0", 1, 1, &view, &[]);
+        assert_eq!(hop.note.as_deref(), Some("zeroed by a write to `b0`"));
     }
 
     #[test]
@@ -4517,9 +4529,15 @@ mod tests {
             &recorded(&[0xb8, 0x23, 0, 0, 0])
         ));
         assert!(!is_what_ran(amd64, &x64(NOP), &recorded(&[0x90, 0x90])));
-        // `mov rax,1122334455667788h`, of which TTD keeps the first eight bytes of ten.
-        let long = [0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
-        assert!(is_what_ran(amd64, &x64(&long), &recorded(&long)));
+        // Past the eighth byte TTD keeps nothing, and here that is where the register is named:
+        // eight prefixes, then `mov cx,1234h` or `mov ax,1234h`.
+        let long = [
+            0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0xb9, 0x34, 0x12,
+        ];
+        let mut since = long;
+        since[8] = 0xb8;
+        assert_eq!(x64(&since).writes[0].name, "ax");
+        assert!(!is_what_ran(amd64, &x64(&since), &recorded(&long)));
         let word = 0xf940_0001u32;
         let arm = InstructionSet::Arm64;
         assert!(is_what_ran(arm, &a64(word), &recorded(&word.to_le_bytes())));

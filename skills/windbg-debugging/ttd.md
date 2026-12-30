@@ -82,9 +82,10 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   each hop's position, instruction and function. A branch ends at a constant, a system call,
   `no_earlier_write` or `unrecorded_write`. `no_earlier_write` is memory nothing in the recording
   wrote before that point: image data, or bytes that came from before the recording or from the
-  kernel. `unrecorded_write` is bytes the kernel or another process wrote over the last recorded
-  write, as `ReadFile` fills a buffer the program had cleared; its note says where the replay first
-  shows them, which can be a few calls after the one that wrote them. An `unresolved` step's note
+  kernel. `unrecorded_write` is bytes written over the last recorded write by something that is not
+  recorded: the kernel, as `ReadFile` fills a buffer the program had cleared, another process, or one
+  of a few instructions such as `maskmovdqu`. Its note gives two positions between which the replay
+  first shows them, which can be a few calls after the one that wrote them. An `unresolved` step's note
   says where and why the walk lost the value. A `computed` step is followed to each of its inputs,
   and its note names any it is not followed to. The processor's flags are one: a conditional move is
   followed to both values it chose between, and not to what was compared. The usual start is a call found with `ttd_calls` — a

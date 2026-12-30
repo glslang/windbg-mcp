@@ -117,17 +117,22 @@ impl Recording {
             .unwrap_or_default()
     }
 
-    /// The sequences of the recording in an order that covers it evenly wherever it is left off.
+    /// The sequences of the recording, in the order of [`evenly`].
     fn sequences(&self) -> impl Iterator<Item = u64> + use<> {
-        let (first, count) = (
-            self.first.sequence,
-            self.last.sequence - self.first.sequence,
-        );
-        let stride = (137..)
-            .find(|stride| !count.is_multiple_of(*stride))
-            .unwrap_or(1);
-        (0..count).map(move |pick| first + pick * stride % count)
+        let first = self.first.sequence;
+        evenly(self.last.sequence - first).map(move |at| first + at)
     }
+}
+
+/// Every number below `count` once, in an order that covers them evenly wherever it is left off.
+/// The multiples of a prime reach every one unless it divides `count`. Where all three of these do,
+/// and `count` is then 2,837,407 or a multiple of it, the numbers are taken in order.
+fn evenly(count: u64) -> impl Iterator<Item = u64> {
+    let stride = [137, 139, 149]
+        .into_iter()
+        .find(|prime| !count.is_multiple_of(*prime))
+        .unwrap_or(1);
+    (0..count).map(move |pick| pick * stride % count)
 }
 
 /// How often each thing was seen, and what was wrong, by instruction and with the first case.
@@ -563,6 +568,15 @@ fn loads(r: &Recording, found: &mut Findings, most: Duration) -> u64 {
         }
     }
     loads
+}
+
+#[test]
+fn every_sequence_is_picked_once() {
+    for count in [0, 1, 137, 138, 9_453, 137 * 139, 137 * 139 * 149] {
+        let mut times = vec![0; count as usize];
+        evenly(count).for_each(|at| times[at as usize] += 1);
+        assert!(times.iter().all(|&times| times == 1), "{count}");
+    }
 }
 
 #[test]
