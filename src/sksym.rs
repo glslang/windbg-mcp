@@ -951,7 +951,7 @@ mod tests {
 
     use super::*;
 
-    /// **Exactly two files in this crate may construct a `DebugEngine`**, and this is the ratchet.
+    /// **Exactly two files this crate ships may construct a `DebugEngine`**, and this is the ratchet.
     ///
     /// `AGENTS.md` says the supervisor must never touch one, and until this module there was nothing
     /// to state that against but prose — which is how the P1 on
@@ -963,6 +963,9 @@ mod tests {
     /// A third entry is a design change and has to argue for itself — the argument this module's own
     /// entry rests on is in its module docs, and none of it (no MCP, no registry, one file-backed
     /// target, one thread) is true of `engine.rs`, `server.rs`, `listen.rs` or `service.rs`.
+    ///
+    /// `ttd_analysis/recorded.rs` is listed and is no such entry: only the test binary compiles it,
+    /// which is asserted with the rest, so its engine is in no process that ships.
     ///
     /// Comment lines are stripped before matching, so naming `DebugEngine::new` in prose elsewhere
     /// does not trip it; a block comment would, and this crate writes none.
@@ -1022,11 +1025,19 @@ mod tests {
         builders.sort();
         assert_eq!(
             builders,
-            vec!["sksym.rs".to_string(), "worker.rs".to_string()],
+            ["sksym.rs", "ttd_analysis/recorded.rs", "worker.rs"],
             "a `DebugEngine` is constructed outside the engine worker and `sksym`. That decides \
              which process owns a debuggee session, so it is a design change rather than a local \
              one: see `AGENTS.md`, this module's docs, and `FOLLOWUPS.md` item 103 gate S3, which \
              put the tool surface's engine in a worker."
+        );
+        let parent = std::fs::read_to_string(src.join("ttd_analysis.rs")).expect("a readable file");
+        let lines: Vec<&str> = parent.lines().collect();
+        assert!(
+            lines
+                .windows(2)
+                .any(|pair| pair == ["#[cfg(test)]", "mod recorded;"]),
+            "`ttd_analysis/recorded.rs` may build an engine as a test module, and is not one"
         );
     }
 

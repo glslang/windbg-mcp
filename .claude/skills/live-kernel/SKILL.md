@@ -293,7 +293,7 @@ while (issue #142); it is not one, and an engine with symbols reads x64 and ARM6
 this repo believed for a while: Visual Studio Build Tools ships it, including an ARM64 build, at
 `…\BuildTools\DIA SDK\bin\arm64\msdia140.dll`. Copy it next to the exe (`target\release`, and
 `target\debug` for the smoke tiers — **and beside the unit-test binary if a *unit* test loads the
-engine**, whose directory depends on the Cargo version: `/tiers` (*A gate that is not in
+engine**, whose directory depends on the Cargo version: `/tiers` (*Two gates that are not in
 `mcp_smoke` at all*) says how to find it. Without it the test loads System32's engine and fails
 with an error about something else entirely).
 **Warm the cache once** afterwards — attach and `.reload /f nt`

@@ -209,6 +209,7 @@ reads — so the entry records the split as it was measured.
 - [Item 143](#143-windbg-mcp-a-ttd-call-carries-its-argument-words-not-what-they-name--done-2026-12-14) — [windbg-mcp] A TTD call carries its argument words, not what they name — done (2026-12-14)
 - [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position--done-2026-12-15) — [windbg-mcp] A trace's handles and memory map are not answerable at a position — done (2026-12-15)
 - [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran--done-2026-12-15) — [windbg-mcp] Code a recorded program wrote and then ran — done (2026-12-15)
+- [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from--done-2026-12-30) — [windbg-mcp + dbgscope] Where a value in a trace came from — done (2026-12-30)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12217,10 +12218,10 @@ something the recording says, and nothing here depends on it.
 **Not built: the "only up to the current position" option.** Every write carries its position, so
 a caller cuts the list wherever it likes; a parameter would be a second way to say the same thing.
 
-**Unmeasured: the 32-bit offsets.** The standard handles are read at `ProcessParameters` +0x20,
-+0x28 and +0x30 behind the PEB's +0x20, measured on 64-bit. The 32-bit offsets (+0x10, then +0x18,
-+0x1c, +0x20) are the structure's published layout and have not been run: this bench records only
-ARM64 programs (item 142 has the refusal).
+**The 32-bit offsets were measured on 2026-12-30**, on item 142's x64 host. The standard handles are
+read at `ProcessParameters` +0x20, +0x28 and +0x30 behind the PEB's +0x20 at 64 bits, and at +0x18,
++0x1c and +0x20 behind +0x10 at 32. That is what `dt` gives for `ntdll`'s types in a recording of a
+32-bit program, and the tier now reads such a program's output back by them.
 
 ## 143. [windbg-mcp] A TTD call carries its argument words, not what they name — **done** (2026-12-14)
 
@@ -12302,10 +12303,14 @@ the mark. The mark is given only when the comparison covered the whole output: a
 the 64 bytes shown, or a string cut at its cap, is never marked from a preview, and a structure that
 shows data through a pointer it holds is never marked from its own bytes.
 
-**Measured on ARM64 only.** The fixture's `NtCreateFile` takes its ninth argument from the stack,
-which is the ARM64 convention's case. The x64 convention (`rsp + 0x28`) and the x86 one (`esp + 4`,
-an eight-byte parameter in two slots) are unit-tested against a fake target and have not been run
-against a recording, because this bench records only ARM64 programs (item 142 has the refusal).
+**Measured on ARM64, and since 2026-12-30 on x64 and 32-bit x86** (item 142's x64 host), by the same
+test on a build of the fixture for each. Its `NtCreateFile` takes the ninth argument from the stack
+under each convention: past eight registers on ARM64, past four on x64 (`rsp + 0x28`), and with every
+other argument on x86 (`esp + 4`). The fixture passes no eight-byte value, so one taking two slots on
+x86 is unit-tested only. What nothing reads after the call is not always as it was before it: the
+first `ReadFile`'s buffer showed the kernel's bytes in two of three 32-bit recordings, so the test
+takes either for every output, the kernel's or the marked one. The registry calls are recorded under
+`kernelbase` there and not `advapi32`, and by a name with two symbols (item 149).
 Each of these rules the unit tests state was checked by putting its defect back on a harness off
 Windows — x64's stack offset, x86's two-slot parameter, sign-extending a handle, the unchanged
 compare, the counted string's length, the stepped-down read, `Zw` to `Nt`, the ordinal bound,
@@ -12461,11 +12466,16 @@ each before it ran, so a writer whose bytes were all overwritten before the run 
 
 **What is left, and what it would take.**
 
-- **x86 and x64 are unmeasured**, for item 142's reason: this bench records ARM64 programs only.
-  That an x86 `ec` row is one instruction of its own length is assumed; the overlap rule is
-  written for it and unit-tested, not measured. It counts a jump into the middle of an earlier
-  instruction as a rewrite, so in an image with no write there such a jump would be listed as
-  changed code.
+- **x86 and x64 were measured on 2026-12-30**, on item 142's x64 host, and answer as ARM64 does:
+  the same four written blocks, and the same unwritten one for another process's change. An `ec` row
+  is one instruction of its own length, for each of 6,399 rows of two recordings. The stub's patch
+  replaces the four bytes of an immediate, so its second version names two writers, the patch and
+  the one that wrote the opcode it left. The unwritten blocks that are not the program's are more:
+  the `jmp rax` and `ret` just past `ntdll`'s image on x64; on both, three blocks of the recorder's
+  own `TTDRecordCPU.dll`, which no module event names and the loader calls as a DLL loads; and on
+  x86 the `jmp 0033:…` through which every system call goes. What is left is a limit of the overlap
+  rule: it counts a jump into the middle of an earlier instruction as a rewrite, so in an image with
+  no write there such a jump would be listed as changed code.
 - **A write the recording does not hold produces no written block.** Code read into a buffer by
   the kernel, mapped from a file, or written by another process is unwritten code: listed outside
   every image, and inside one only where it ran changed. An image changed *before* its code first
@@ -12492,3 +12502,110 @@ The proposal this replaced, kept for the record:
   Each such row names the call that allocated it, before which nothing was written there, and
   the last call that changed its protection — a place to start looking rather than a bound, since
   the writes can come before or after it.
+
+## 142. [windbg-mcp + dbgscope] Where a value in a trace came from — **done** (2026-12-30)
+
+**What happens.** "Where did this byte come from" is the question a trace exists to answer, and
+answering it was a loop the caller drove: `ttd_memory` for the writes, `goto_position`,
+`disassemble`, `registers`, `step_back` until the source register changed, and again — dozens of
+round trips per hop, each one a chance to lose the thread.
+
+**What landed** is `ttd_origin`: memory or a register, traced back from a position writer by
+writer, each writer placed on its own thread and checked against the instruction TTD recorded
+there, decoded, and followed through whatever it read — a store to its data register, a load to
+the bytes TTD recorded it reading (no effective address is computed), a computation to every
+register and memory input. Branches end at a constant, a return address, a system call,
+`no_earlier_write`, `unrecorded_write` or `unresolved` with a note. The tier's
+`ttd_origin_traces_the_printed_flag_to_the_table_it_was_decoded_from` asserts the flag the fixture
+prints, through both of its copies, back through the XOR in `decode` to `analysis_fixture::ENCODED`,
+which TTD's own record shows read seventeen times and never written.
+
+It landed on ARM64 on 2026-12-14 and the item stayed open for x64 and x86, which that bench cannot
+record ("Tracing of ARM64EC processes is not supported on ARM64", `0x80070032`). It closed on an x64
+host on 2026-12-30. What that host showed replaced the search for a register's writer on every
+architecture, and ARM64 has yet to run the new one: item 150.
+
+**Two of TTD's own answers had to be corrected on ARM64**, both measured on 2026-12-14 (TTD
+1.11.610.0):
+
+- **Both searches back ignore the instruction one step before the position they are asked from.**
+  `PrevMemoryAccess` missed four writes out of four from the step after each and found every one
+  from two steps after; from `37:E3B`, `PrevRegisterWrite("w8")` skipped the `ldrb w8,[x8]` at
+  `37:E3A` and answered the older `ldr x8,[sp]`. That step is where a load-then-store and a
+  store-then-reload leave their writer, so a walk trusting the searches followed stale writers —
+  the first run of the tier's test went from `read_volatile`'s reload to an unrelated stack store
+  in `index_mut` and never reached `decode`. dbgscope's `ttd_previous_access` now reads that step
+  with an address-filtered `MemoryForPositionRange` before asking the model.
+- **The register search refuses vector registers by name** (`q0`, `v0`: "invalid register name"),
+  and `memcpy` moves bytes through them: on that bench the runtime's `memcpy_unaligned` copies the
+  flag with `ldr q0,[x1]` two steps before `str q0,[x0]`. For those the walk read what the thread
+  had run in the 64 steps before the position and decoded it, which is now how every register's
+  writer is looked for first.
+
+**What x64 and x86 answered**, 2026-12-30, on Windows 11 build 26300 with engine 10.0.29661.1004;
+TTD 1.11.584.0 recorded and 1.11.617.0 replayed. As the tier stood, nine of its eleven tests passed
+there. The item had left four questions:
+
+- **`PrevRegisterWrite` takes `xmm0` on x64, and sees its low eight bytes only.** It refuses `ymm0`
+  and `zmm0` there, and on x86 every vector register.
+- **The decoder does list an SSE load's destination, and the walk still went wrong at one.** It took
+  `movdqu xmm1,[rdx]`, in the runtime's `memcpy`, for a computation on what the register had held
+  before. x86's instructions now have rules of their own (`src/ttd_x86.rs`), where only a listed move
+  is a move and the rest is computed from what the decoder says was read.
+- **The one-step blind spot is there, in both searches.** From one step after a write
+  `PrevMemoryAccess` missed all 500 asked about, in one x64 and three x86 recordings, and from two
+  steps after it found all 500.
+- **`ttd_console`'s 32-bit offsets are right** (item 145).
+
+**And six things it had not thought to ask**, each of which could put a value down to the wrong
+writer:
+
+- **`PrevRegisterWrite` answers the last write that *changed* the register.** About one write in ten
+  leaves what was there, so what it names can be older than the writer.
+- **From the first step of a sequence either search can name a later position.** The register one did
+  so after a system call during which another thread had run. The memory one did for 15 loads of
+  510, and for none of 2,313 asked about from other steps; TTD's list of the writes in a range had
+  the right one each time.
+- **What the kernel writes is in no recording, and the replay's memory shows it.** A buffer cleared
+  and then filled by `ReadFile` was traced to what had cleared it. It is an `unrecorded_write` now.
+  The call is not named, because the bytes do not show at once: from the next call's return in one
+  recording, from the third's in another.
+- **A 32-bit program enters the kernel by `jmp 0033:…`**, and nothing more is recorded until the call
+  has returned. It is taken for the system call it is.
+- **A conditional move whose condition was false leaves the register as it was**, and the decoder
+  lists that register as written and not as read. The walk followed the value that had not been
+  taken. What was there is an input now, for `cmovcc` and for a bit scan, whose source can be zero.
+- **TTD's position-range query can give a write the value it replaced**: for 86 of 37,952, where
+  `TTD.Memory` had the right one for the ten asked about. A step's `value` is read from the replay.
+
+**So a register's writer is found by decoding, and TTD is asked last.** The instructions the thread
+ran are read back from the position, across the sequences other threads ran in between, and the last
+that writes the bytes is the answer. TTD's search is asked only past about a thousand of them.
+Reading 1,024 steps took 22 ms, where one search took 21 to 117. For memory TTD is still asked first,
+and what it names has to come before the position and to have left the bytes the replay shows there.
+
+**How it was checked.** Each of the tier's six fixture tests has a 32-bit twin, and the seventeen pass.
+A second check holds every hop, search and load of a sample to what the recording shows
+([`docs/smoke-test.md`](docs/smoke-test.md), *Holding `ttd_origin` to a recording*). It is what found
+the later write, in a recording of three threads. It passed over the conditional move, because it let
+off every instruction that reads the flags; without that it failed on each of the four recordings
+tried, and with the fix it passes on all seven. The rules were also taken out one at a time, and a
+test failed for each.
+
+**Limits that are design, and say so in a result rather than being lost.**
+
+- Past about a thousand instructions the answer is TTD's, and can be older than the writer for the
+  reason above; the step says that TTD found it. Where TTD refuses the register, the walk ends
+  `unresolved`, saying how many instructions were read.
+- Only general-purpose and vector registers are traced. An input of another kind — the flags, x87,
+  MMX, a mask — is named in the computing step's note, so what a comparison decided is not traced to
+  what was compared. At most four inputs of one instruction are followed, and the note counts the
+  rest. A walk of the stack pointer ends where a `call` or a `push` moved it.
+- The engine names the upper half of a `ymm` register on x64 and holds no value for it. A step for
+  those bytes has no `value`, and one that would go back past a system call ends `unresolved`.
+- Most of A64's vector instructions are not decoded: of 36,387 words that would write a vector
+  register in the SDK's four ARM64 debugger DLLs, 24,372, `movi v16.16b,#0` the commonest. A walk that
+  meets one which may have written its register ends there and names it.
+
+**Left for items of their own:** the ARM64 run (150), a name with two symbols (149), which the decode
+test met on this host, and what belongs in dbgscope (151).

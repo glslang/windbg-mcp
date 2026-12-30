@@ -363,12 +363,12 @@ None of these is a bug. They are recorded because they were invisible, and
    | `inspect` | 22 | 40,421 | 21.4% |
    | `batch` | 1 | 10,296 | 5.5% |
    | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 12 | 12,969 | 6.9% |
+   | `ttd` | 12 | 12,971 | 6.9% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,393 |
-   | `all` | 112 | 188,525 |
+   | *(absent)* | 86 | 148,395 |
+   | `all` | 112 | 188,527 |
    | `session,inspect,exec,crash` | 50 | 88,107 |
    | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
@@ -602,6 +602,14 @@ None of these is a bug. They are recorded because they were invisible, and
    payload **584,321 -> 584,526 B**, leaving 1,474 B (0.3%). These are
    `tests/golden/tool_budget.json` as re-recorded on **2026-12-29** by the executable reporting
    `initialize.serverInfo.version` as `0.25.0+g286ee724-dirty.d134d6bd`.
+
+   What x64 and x86 showed of `ttd_origin` (item 142) costs **2 B**: its description now has a branch
+   end at bytes the kernel or another process wrote, and its `register` takes a vector one on any
+   architecture. The surface moves **188,525 -> 188,527 B**, leaving 473 B (0.3%) under the model
+   ceiling, and with one more value of `how` in the output schema the payload moves
+   **584,526 -> 584,573 B**, leaving 1,427 B (0.2%). These are `tests/golden/tool_budget.json` as
+   re-recorded on **2026-12-30** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+g24b06a56-dirty.3318e7d6`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

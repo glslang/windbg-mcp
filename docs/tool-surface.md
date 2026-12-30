@@ -26,8 +26,8 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 86 | 148,393 B |
-| `all` | 112 | 188,525 B |
+| *(absent)* — ordinary groups | 86 | 148,395 B |
+| `all` | 112 | 188,527 B |
 | `session,inspect,exec,crash` | 50 | 88,107 B |
 | `session,inspect,crash` | 36 | 65,110 B |
 | `crash` | 14 | 24,597 B |
@@ -153,10 +153,13 @@ returned, so a cut list says what it left out. `ttd_calls` also decodes a call t
 `tools/winmd_signatures` and checked in — reading its arguments by the calling convention at the
 call and its outputs again at the return (`src/ttd_args.rs`). Two tools are built on them. `ttd_console` reads
 every `WriteFile`/`WriteConsole` call at the position it was made and attributes it to a stream
-by the standard handles the process held then. `ttd_origin` walks a value back writer by writer —
-`PrevMemoryAccess` for memory, `PrevRegisterWrite` under every name that reaches the bytes for a
-register, each writer placed and decoded — until it reaches a constant, a system call or memory
-nothing in the recording wrote before then. Both move the replay to read, and put it back. For anything else,
+by the standard handles the process held then. `ttd_origin` walks a value back writer by writer
+until it reaches a constant, a system call or bytes no recorded write left. TTD's own searches back
+are not enough for that, since each was measured passing over writers and naming later ones
+(`FOLLOWUPS.md` item 142). So a register's writer is looked for among the instructions its thread
+ran, decoded, and `PrevRegisterWrite` is asked only past those; and for memory, what
+`PrevMemoryAccess` names has to come before the position and to have left the bytes the replay
+shows there. Both tools move the replay to read, and put it back. For anything else,
 `dx` evaluates arbitrary data-model/LINQ expressions, e.g.
 `@$cursession.TTD.Calls("ntdll!NtCreateFile").Where(c => c.ReturnValue != 0)`.
 

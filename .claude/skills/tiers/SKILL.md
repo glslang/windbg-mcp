@@ -176,6 +176,11 @@ its assertions read **which program was recorded**, from the trace's file name �
 after the program it launched — because the defect that survived review was a recording that
 succeeded against the *wrong* program.
 
+**What it covers is the host's architecture, and 32-bit x86 on an x64 one.** TTD records no x64 or
+x86 program on ARM64 and none for ARM64 on x64, so a green run says nothing about the other bench. The
+six tests that build their own program each have a twin named `ttd_x86_…`, which builds it for 32 bits.
+They need `rustup target add i686-pc-windows-msvc` and print `SKIPPED` without it.
+
 **The transport does not have to be KDNET, and the target does not have to be x64.** The variable is
 a DbgEng connection string, passed through untouched, so `com:port=COM1,baud=115200` is as valid as
 a `net:` one. Three assertions gate themselves on what the target actually is rather than on the
@@ -188,7 +193,7 @@ the binary under test. `cargo test` builds the 32-bit worker itself and copies t
 `target\release\x86` when it is there; with no engine the tier stands down. `docs/smoke-test.md`
 (*The 32-bit managed target tier*) has the setup.
 
-## A gate that is not in `mcp_smoke` at all
+## Two gates that are not in `mcp_smoke` at all
 
 `sksym::tests::an_image_resolves_its_own_symbols_with_no_debuggee` is a **unit** test in
 `src/sksym.rs`, so it rides `cargo test --bins` rather than the smoke harness — the module is
@@ -216,6 +221,23 @@ DbgEng.
 
 Running `--sk-inspect --symbols` by hand is the end-to-end version and needs a capture as well; it
 is the `windbg-mcp.exe` in `target\debug`, where the bundle already is.
+
+`ttd_analysis::recorded::what_is_said_of_a_recording_is_what_it_shows` is the other, and its gate is a
+recording. It samples one for about 45 seconds and holds each thing `ttd_origin` says to what the
+recording shows:
+
+```pwsh
+$env:WINDBG_MCP_SMOKE_TTD_ORIGIN = "C:\traces\app01.run"
+cargo test --bins what_is_said_of_a_recording -- --nocapture
+```
+
+The engine has to be beside the test binary here too, with its `ttd` directory. Run each of the two
+by itself, as shown: both build an engine in the test process, which holds one debuggee.
+
+It is for a change to how a hop is read (`src/ttd_x86.rs`, `register_hop`, `memory_hop`), to `Hunt` or
+`Replay`, or to dbgscope's decoder, and takes a recording of each architecture the host can make. The
+TTD tier follows a few bytes of one program, and this has found wrong answers in ordinary code that
+the tier passed.
 
 ## The Secure Kernel capture tier
 

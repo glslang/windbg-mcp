@@ -11,7 +11,9 @@
 //! replay to do it, so all three run inside dbgscope's `ttd_excursion` and report where it put the
 //! replay back.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use dbgscope::dbgeng::{
     Bounded, DbgEngError, DebugEngine, Effect, Flow, Instruction, InstructionSet, Interruption,
@@ -21,7 +23,7 @@ use dbgscope::dbgeng::{
 
 use crate::proto::{Failed, OriginQuery, Output, TtdAt};
 use crate::structured::{self, ErrorCategory, WalkHalt, addr};
-use crate::ttd_args;
+use crate::{ttd_args, ttd_x86};
 
 /// The calls a recorded program's console output is read from.
 ///
@@ -862,7 +864,7 @@ fn pointer_bytes(set: InstructionSet) -> Option<u64> {
 /// Fixed by the ABI rather than read from `ntdll`'s types, so a trace whose symbols do not load
 /// still answers: `RTL_USER_PROCESS_PARAMETERS` opens with four `ULONG`s, a console handle and a
 /// `ULONG` of console flags, and the three standard handles follow it — `0x20`/`0x28`/`0x30` at
-/// 64 bits, `0x18`/`0x1c`/`0x20` at 32 (measured at 64 bits against `dt`).
+/// 64 bits, `0x18`/`0x1c`/`0x20` at 32 (both measured against `dt`).
 fn standard_handle_offsets(pointer: u64) -> (u64, u64) {
     match pointer {
         8 => (0x20, 0x20),
@@ -1128,14 +1130,14 @@ pub(crate) fn replay_line(replay: &structured::ReplayLanding) -> String {
 
 /// One name for part of a register, and the bytes of the whole register it covers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct View {
+pub(crate) struct View {
     /// As TTD's register searches take it.
-    name: String,
-    offset: u32,
-    width: u32,
+    pub(crate) name: String,
+    pub(crate) offset: u32,
+    pub(crate) width: u32,
     /// The bytes a write through this name changes: its own, and on x64 and A64 a 32-bit write's
     /// zeroing of the upper half as well.
-    footprint: (u32, u32),
+    pub(crate) footprint: (u32, u32),
 }
 
 impl View {
@@ -1149,7 +1151,9 @@ impl View {
     }
 }
 
-/// Every way `set` names part of the register `full` (TTD's spelling), widest first.
+/// Every way `set` names part of the register `full`, widest first. `full` is TTD's spelling of
+/// the whole register, except for x86's vector registers: TTD knows those by their low half only,
+/// so the widest name stands for one here.
 fn register_views(set: InstructionSet, full: &str) -> Option<Vec<View>> {
     let full = full.to_ascii_lowercase();
     match set {
@@ -1180,10 +1184,19 @@ fn register_views(set: InstructionSet, full: &str) -> Option<Vec<View>> {
                 ]
             })
         }
-        InstructionSet::Amd64 | InstructionSet::X86 if full.starts_with("xmm") => {
-            let number: u32 = full.strip_prefix("xmm")?.parse().ok()?;
-            let count = if set == InstructionSet::Amd64 { 16 } else { 8 };
-            (number < count).then(|| vec![View::new(full.clone(), 0, 16, (0, 16))])
+        InstructionSet::Amd64 | InstructionSet::X86 if full.starts_with("zmm") => {
+            let number: u32 = full.strip_prefix("zmm")?.parse().ok()?;
+            let count = if set == InstructionSet::Amd64 { 32 } else { 8 };
+            // An SSE write leaves what is above it. A VEX one clears it, and the decoder says so
+            // by listing the whole register as written.
+            (number < count).then(|| {
+                [("zmm", 64), ("ymm", 32), ("xmm", 16)]
+                    .into_iter()
+                    .map(|(letters, width)| {
+                        View::new(format!("{letters}{number}"), 0, width, (0, width))
+                    })
+                    .collect()
+            })
         }
         InstructionSet::Amd64 => {
             const LEGACY: [(&str, &str, &str, &str, &str); 4] = [
@@ -1249,29 +1262,34 @@ fn register_views(set: InstructionSet, full: &str) -> Option<Vec<View>> {
     }
 }
 
-/// The register the decoder or a caller spelled `name` as: TTD's name for the whole of it, and
-/// the view `name` is. A64's decoder spells five registers as the debugger prints them — x16, x17,
-/// x18, x29 and x30 as `xip0`, `xip1`, `xpr`, `fp` and `lr`, with a `w` for their 32-bit views —
-/// and TTD's register searches take the numbered names.
-fn resolve_register(set: InstructionSet, name: &str) -> Option<(String, View)> {
+/// The five registers the debugger prints by name rather than number, with a `w` for their 32-bit
+/// views. TTD's register searches take the numbered names.
+const A64_ALIASES: [(&str, &str); 10] = [
+    ("xip0", "x16"),
+    ("wip0", "w16"),
+    ("xip1", "x17"),
+    ("wip1", "w17"),
+    ("xpr", "x18"),
+    ("wpr", "w18"),
+    ("fp", "x29"),
+    ("wfp", "w29"),
+    ("lr", "x30"),
+    ("wlr", "w30"),
+];
+
+/// The register the decoder or a caller spelled `name` as: the whole of it, as
+/// [`register_views`] takes it, and the view `name` is. The A64 decoder spells five registers as
+/// the debugger does ([`A64_ALIASES`]), and the x64 one the low bytes of r8 to r15 as `r8l`.
+pub(crate) fn resolve_register(set: InstructionSet, name: &str) -> Option<(String, View)> {
     let name = name.to_ascii_lowercase();
-    const A64_ALIASES: [(&str, &str); 10] = [
-        ("xip0", "x16"),
-        ("wip0", "w16"),
-        ("xip1", "x17"),
-        ("wip1", "w17"),
-        ("xpr", "x18"),
-        ("wpr", "w18"),
-        ("fp", "x29"),
-        ("wfp", "w29"),
-        ("lr", "x30"),
-        ("wlr", "w30"),
-    ];
     let name = match set {
         InstructionSet::Arm64 => A64_ALIASES
             .iter()
             .find(|(alias, _)| *alias == name)
             .map_or(name, |(_, numbered)| numbered.to_string()),
+        InstructionSet::Amd64 if name.starts_with('r') && name.ends_with('l') => {
+            format!("{}b", &name[..name.len() - 1])
+        }
         _ => name,
     };
     let vector = name
@@ -1280,7 +1298,11 @@ fn resolve_register(set: InstructionSet, name: &str) -> Option<(String, View)> {
     let full = match set {
         InstructionSet::Arm64 if name == "wsp" => "sp".to_string(),
         InstructionSet::Arm64 if vector.is_some() => format!("v{}", vector.unwrap_or_default()),
-        InstructionSet::Amd64 | InstructionSet::X86 if name.starts_with("xmm") => name.clone(),
+        InstructionSet::Amd64 | InstructionSet::X86
+            if ["xmm", "ymm", "zmm"].iter().any(|v| name.starts_with(v)) =>
+        {
+            format!("zmm{}", &name[3..])
+        }
         InstructionSet::Arm64 => match name.strip_prefix('w') {
             Some(rest) => format!("x{rest}"),
             None => name.clone(),
@@ -1319,7 +1341,7 @@ fn is_zero_register(set: InstructionSet, name: &str) -> bool {
 
 /// A location being traced: bytes of memory, or bytes of a register.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Loc {
+pub(crate) enum Loc {
     Memory {
         address: u64,
         size: u64,
@@ -1345,31 +1367,34 @@ impl Loc {
     }
 }
 
-/// A register's bytes as a name: the view that is exactly those bytes, else `x8[1..2]`.
+/// A register's bytes as a name: the view that is exactly those bytes, else `x8[1..2]` — of the
+/// narrowest name that holds them for an x86 vector register, so part of what an SSE instruction
+/// moved is part of `xmm0` rather than of `zmm0`.
 fn register_label(set: InstructionSet, full: &str, offset: u32, size: u32) -> String {
-    register_views(set, full)
-        .and_then(|views| {
-            views
-                .into_iter()
-                .find(|v| v.offset == offset && v.width == size)
-        })
-        .map(|v| v.name)
-        .unwrap_or_else(|| format!("{full}[{offset}..{}]", offset + size))
+    let views = register_views(set, full).unwrap_or_default();
+    if let Some(view) = views.iter().find(|v| v.offset == offset && v.width == size) {
+        return view.name.clone();
+    }
+    let name = views
+        .iter()
+        .rfind(|v| full.starts_with("zmm") && offset + size <= v.width)
+        .map_or(full, |v| v.name.as_str());
+    format!("{name}[{offset}..{}]", offset + size)
 }
 
 /// What was learned about one location: how it got its value, and the inputs to trace next.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Hop {
-    how: structured::OriginHow,
-    inputs: Vec<Loc>,
-    /// Memory the same location still owes: bytes the write found did not cover, which an older
+pub(crate) struct Hop {
+    pub(crate) how: structured::OriginHow,
+    pub(crate) inputs: Vec<Loc>,
+    /// What the same location still owes: bytes the write found did not cover, which an older
     /// write supplied. Traced back from the same writer.
-    rest: Vec<Loc>,
-    note: Option<String>,
+    pub(crate) rest: Vec<Loc>,
+    pub(crate) note: Option<String>,
 }
 
 impl Hop {
-    fn leaf(how: structured::OriginHow, note: Option<String>) -> Self {
+    pub(crate) fn leaf(how: structured::OriginHow, note: Option<String>) -> Self {
         Self {
             how,
             inputs: Vec::new(),
@@ -1381,12 +1406,12 @@ impl Hop {
 
 /// The memory reads an instruction made, from TTD's record of it rather than its operands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Read {
-    address: u64,
-    size: u64,
+pub(crate) struct Read {
+    pub(crate) address: u64,
+    pub(crate) size: u64,
 }
 
-fn operand_register(operand: &Operand) -> Option<&RegisterOperand> {
+pub(crate) fn operand_register(operand: &Operand) -> Option<&RegisterOperand> {
     match operand {
         Operand::Register(register) => Some(register),
         _ => None,
@@ -1406,19 +1431,31 @@ fn immediate(ins: &Instruction) -> Option<u64> {
     })
 }
 
-fn is_system_call(ins: &Instruction) -> bool {
+/// Whether `ins` enters the kernel. A 32-bit program does it on x64 Windows by a far jump into
+/// 64-bit code, none of which is in its recording: the jump is the last instruction recorded
+/// before the call has returned (`jmp 0033:…`, measured 2026-12-30).
+pub(crate) fn is_system_call(ins: &Instruction) -> bool {
     matches!(
         ins.mnemonic.as_str(),
         "svc" | "syscall" | "sysenter" | "int" | "hvc" | "smc"
-    )
+    ) || ins
+        .operands
+        .iter()
+        .any(|operand| matches!(operand, Operand::Other(name) if name.starts_with("farbranch")))
 }
 
+/// Whether the decoder could not say what `ins` does. A64's gives an instruction it does not know
+/// one undecoded operand; x86's gives bytes that are no instruction no operand and no known flow.
 fn undecoded(ins: &Instruction) -> bool {
     matches!(ins.operands.as_slice(), [Operand::Undecoded(_)])
+        || matches!(ins.flow, Flow::Unknown | Flow::Unreadable)
 }
 
-/// The canonical register a decoded operand belongs to, in TTD's naming, with its view.
-fn decoded_register(set: InstructionSet, register: &RegisterOperand) -> Option<(String, View)> {
+/// The whole register a decoded operand belongs to, with its view.
+pub(crate) fn decoded_register(
+    set: InstructionSet,
+    register: &RegisterOperand,
+) -> Option<(String, View)> {
     resolve_register(set, &register.name)
 }
 
@@ -1431,7 +1468,7 @@ fn decoded_register(set: InstructionSet, register: &RegisterOperand) -> Option<(
 ///
 /// `reads` is what TTD recorded the instruction reading — the source of a load, whatever its
 /// addressing — so no effective address is computed here.
-fn register_hop(
+pub(crate) fn register_hop(
     set: InstructionSet,
     ins: &Instruction,
     full: &str,
@@ -1490,12 +1527,15 @@ fn register_write(
     }
     // A return address is the value of the register a call puts it in, which is A64's link
     // register. An x86 call writes the stack pointer too — the old pointer moved, not a return
-    // address — and that is left to the operand rules below.
+    // address.
     if matches!(ins.flow, Flow::Call(_)) && is_link_register(set, full) {
         return Hop::leaf(How::ReturnAddress, None);
     }
     if is_system_call(ins) {
         return Hop::leaf(How::SystemCall, None);
+    }
+    if set != InstructionSet::Arm64 {
+        return ttd_x86::register_write(set, ins, full, offset, size, written, reads);
     }
     // Bytes the write reached only by zero-extending: the instruction wrote zeros there.
     if offset >= written.offset + written.width {
@@ -1528,9 +1568,9 @@ fn register_write(
     if let Some(slot) = load_slot(set, ins, full) {
         return load_hop(ins, slot, relative, size, reads);
     }
-    // x86's two-operand forms read their destination. A64's three-operand forms do not, except
-    // where the decoder says one does: `movk` keeps the halves it does not replace.
-    let reads_destination = set != InstructionSet::Arm64 || ins.reads.iter().any(is_full);
+    // Three-operand forms do not read their destination, except where the decoder says one does:
+    // `movk` keeps the halves it does not replace.
+    let reads_destination = ins.reads.iter().any(is_full);
     let sources: Vec<&RegisterOperand> = registers
         .iter()
         .enumerate()
@@ -1539,7 +1579,7 @@ fn register_write(
         .collect();
 
     match ins.effect {
-        Effect::Move | Effect::MoveSigned | Effect::Pop => {
+        Effect::Move | Effect::MoveSigned => {
             if let Some(source) = sources.first() {
                 if is_zero_register(set, &source.name) {
                     return Hop::leaf(How::Constant, Some("the zero register".into()));
@@ -1590,15 +1630,6 @@ fn register_write(
             )
         }
         _ => {
-            // The zeroing idioms: `xor eax,eax`, `sub eax,eax`.
-            if matches!(ins.effect, Effect::BitXor | Effect::Subtract)
-                && registers.len() == 2
-                && !has_memory_operand(ins)
-                && immediate(ins).is_none()
-                && registers[0].1.name == registers[1].1.name
-            {
-                return Hop::leaf(How::Constant, Some("a register cleared by itself".into()));
-            }
             if ins.effect == Effect::LoadAddress {
                 let bases: Vec<Loc> = ins
                     .operands
@@ -1631,8 +1662,10 @@ fn register_write(
             let in_place = matches!(ins.effect, Effect::BitXor | Effect::BitAnd | Effect::BitOr);
             let mut inputs = Vec::new();
             let mut unfollowed = Vec::new();
+            let mut zero = false;
             for source in sources {
                 if is_zero_register(set, &source.name) {
+                    zero = true;
                     continue;
                 }
                 let Some((full, view)) = decoded_register(set, source) else {
@@ -1662,13 +1695,10 @@ fn register_write(
                     size: read.size,
                 }));
             }
-            inputs.truncate(MAX_INPUTS);
-            Hop {
-                how: How::Computed,
-                inputs,
-                rest: Vec::new(),
-                note: not_followed(&unfollowed),
+            if zero && inputs.is_empty() && unfollowed.is_empty() && !reads_flags(ins) {
+                return Hop::leaf(How::Constant, None);
             }
+            computed(ins, inputs, unfollowed)
         }
     }
 }
@@ -1677,26 +1707,19 @@ fn is_link_register(set: InstructionSet, full: &str) -> bool {
     set == InstructionSet::Arm64 && full == "x30"
 }
 
-/// Which of the registers a load fills `full` is, as `(slot, filled)`; `None` when the
-/// instruction did not load it. A move from memory and a pop fill one register, A64's pair loads
-/// two.
+/// Which of the registers an A64 load fills `full` is, as `(slot, filled)`; `None` when the
+/// instruction did not load it. A move from memory fills one register, a pair load two.
 ///
-/// The decoder gives A64's pair loads and atomics [`Effect::Other`], its effects being about one
-/// register, so there a load is told by its shape instead: the registers the instruction writes
-/// that are named before its memory operand, each once. `ldadd x1,x2,[x0]` names two and loads
-/// only `x2`, and `ldadd x8,x8,[x9]` names one twice; the decoder's write list says which.
+/// The decoder gives the pair loads and the atomics [`Effect::Other`], its effects being about one
+/// register, so a load is told by its shape instead: the registers the instruction writes that are
+/// named before its memory operand, each once. `ldadd x1,x2,[x0]` names two and loads only `x2`,
+/// and `ldadd x8,x8,[x9]` names one twice; the decoder's write list says which.
 fn load_slot(set: InstructionSet, ins: &Instruction, full: &str) -> Option<(usize, usize)> {
     let memory = ins
         .operands
         .iter()
-        .position(|operand| matches!(operand, Operand::Memory(_)));
-    let load = match ins.effect {
-        Effect::Move | Effect::MoveSigned => memory.is_some(),
-        Effect::Pop => true,
-        Effect::Other => set == InstructionSet::Arm64 && memory.is_some(),
-        _ => false,
-    };
-    if !load {
+        .position(|operand| matches!(operand, Operand::Memory(_)))?;
+    if !is_move(ins.effect) && ins.effect != Effect::Other {
         return None;
     }
     let writes = |name: &str| {
@@ -1707,7 +1730,7 @@ fn load_slot(set: InstructionSet, ins: &Instruction, full: &str) -> Option<(usiz
                 .any(|w| decoded_register(set, w).is_some_and(|(w, _)| w == name))
     };
     let mut filled: Vec<String> = Vec::new();
-    for operand in &ins.operands[..memory.unwrap_or(ins.operands.len())] {
+    for operand in &ins.operands[..memory] {
         let Some((name, _)) = operand_register(operand).and_then(|r| decoded_register(set, r))
         else {
             continue;
@@ -1774,6 +1797,47 @@ fn load_hop(
     }
 }
 
+/// The hop for bytes `ins` made out of `inputs`, noting what else went into them: registers this
+/// does not trace, the flags, and inputs past [`MAX_INPUTS`].
+pub(crate) fn computed(
+    ins: &Instruction,
+    mut inputs: Vec<Loc>,
+    mut unfollowed: Vec<String>,
+) -> Hop {
+    let more = inputs.len().saturating_sub(MAX_INPUTS);
+    inputs.truncate(MAX_INPUTS);
+    if reads_flags(ins) && !inputs.is_empty() {
+        unfollowed.push("flags".into());
+    }
+    let note = match (not_followed(&unfollowed), more) {
+        (None, 0) if inputs.is_empty() => {
+            Some("from the processor's flags or state, which this does not trace".into())
+        }
+        (note, 0) => note,
+        (None, more) => Some(format!("and from {more} more input(s), not followed")),
+        (Some(note), more) => Some(format!("{note}, and {more} more input(s)")),
+    };
+    Hop {
+        how: structured::OriginHow::Computed,
+        inputs,
+        rest: Vec::new(),
+        note,
+    }
+}
+
+/// The instructions besides `cmovcc` that make a value of the flags as well as of what they read,
+/// which the decoder does not say: the flags are not a register to it. x86's first, `adc` being
+/// A64's too. One that reads the flags and nothing else needs no entry, and the direction flag,
+/// which says only which way a string instruction steps, has none.
+const READS_FLAGS: [&str; 24] = [
+    "adc", "sbb", "rcl", "rcr", "adcx", "adox", "daa", "das", "aaa", "aas", "adcs", "sbc", "sbcs",
+    "ngc", "ngcs", "csel", "csinc", "csinv", "csneg", "cset", "csetm", "cinc", "cinv", "cneg",
+];
+
+fn reads_flags(ins: &Instruction) -> bool {
+    ins.mnemonic.starts_with("cmov") || READS_FLAGS.contains(&ins.mnemonic.as_str())
+}
+
 /// The note for inputs a computation read that are not registers this can trace, so a branch
 /// that stops short says so rather than looking complete.
 fn not_followed(names: &[String]) -> Option<String> {
@@ -1791,12 +1855,12 @@ fn not_followed(names: &[String]) -> Option<String> {
 }
 
 fn is_move(effect: Effect) -> bool {
-    matches!(effect, Effect::Move | Effect::MoveSigned | Effect::Pop)
+    matches!(effect, Effect::Move | Effect::MoveSigned)
 }
 
 /// How the bytes `[address, address + size)` got their value from the store at `write` that
 /// overlaps them.
-fn memory_hop(
+pub(crate) fn memory_hop(
     set: InstructionSet,
     ins: &Instruction,
     address: u64,
@@ -1819,19 +1883,18 @@ fn memory_hop(
             size: address + size - end,
         });
     }
-    let into = start - write.address;
-    let covered = end - start;
-    let mut hop = memory_store(set, ins, start, covered, into, reads);
+    let mut hop = memory_store(set, ins, start, end - start, write, reads);
     hop.rest = rest;
     hop
 }
 
+/// [`memory_hop`] for bytes the store covered.
 fn memory_store(
     set: InstructionSet,
     ins: &Instruction,
     start: u64,
     covered: u64,
-    into: u64,
+    write: Read,
     reads: &[Read],
 ) -> Hop {
     use structured::OriginHow as How;
@@ -1844,17 +1907,17 @@ fn memory_store(
     if matches!(ins.flow, Flow::Call(_)) {
         return Hop::leaf(How::ReturnAddress, None);
     }
+    if set != InstructionSet::Arm64 {
+        return ttd_x86::memory_store(set, ins, start, covered, write, reads);
+    }
+    let into = start - write.address;
     // The registers that are data: the explicit operands, in the order written — which for
-    // A64's `stp` is the order they are stored in. The registers that form the address are inside
+    // `stp` is the order they are stored in. The registers that form the address are inside
     // the memory operand and not among these, so one named in both places is data as well:
     // `str x0,[x0]` stores `x0`.
     let data: Vec<&RegisterOperand> = ins.operands.iter().filter_map(operand_register).collect();
 
-    let arithmetic = !matches!(
-        ins.effect,
-        Effect::Move | Effect::MoveSigned | Effect::Push | Effect::Other
-    );
-    if arithmetic {
+    if !is_move(ins.effect) && ins.effect != Effect::Other {
         // A read-modify-write of memory: the old bytes and the register operands both feed it.
         let mut inputs = vec![Loc::Memory {
             address: start,
@@ -1928,21 +1991,6 @@ fn memory_store(
             ),
         };
     }
-    if immediate(ins).is_some() {
-        return Hop::leaf(How::Constant, None);
-    }
-    if let Some(source) = reads.iter().map(|read| read.address).min() {
-        // Memory to memory, as `movs` and `push [mem]` do.
-        return Hop {
-            how: How::Copied,
-            inputs: vec![Loc::Memory {
-                address: source + into,
-                size: covered,
-            }],
-            rest: Vec::new(),
-            note: None,
-        };
-    }
     Hop::leaf(
         How::Unresolved,
         Some("a store with no source this can follow".into()),
@@ -1956,15 +2004,17 @@ struct Pending {
     parent: Option<usize>,
 }
 
-/// The writer of one location, found and placed.
-struct Writer {
-    position: TtdPosition,
-    instruction: Instruction,
+/// How one location got its value, and the instruction that gave it where one is named.
+struct Traced {
+    writer: Option<(TtdPosition, Instruction)>,
+    /// The bytes written, where they are known and are no more than eight.
     value: Option<u64>,
+    hop: Hop,
 }
 
 /// Why a hop could not be traced: the clock or a request, which stops the whole trace, or an
 /// engine failure, which ends only this branch.
+#[derive(Debug)]
 enum Stop {
     Halted(WalkHalt),
     Failed(String),
@@ -2047,134 +2097,597 @@ fn instruction_at(e: &DebugEngine, pc: u64) -> Result<Instruction, Stop> {
         .ok_or_else(|| Stop::Failed(format!("no instruction could be read at {}", addr(pc))))
 }
 
-/// The bytes `[from, from + size)` of a little-endian `value` that is `width` bytes wide.
-fn slice_value(value: u64, from: u64, size: u64, width: u64) -> Option<u64> {
-    if from + size > width.min(8) || size == 0 {
-        return None;
-    }
-    let shifted = value >> (from * 8);
-    Some(match size {
-        8 => shifted,
-        _ => shifted & ((1u64 << (size * 8)) - 1),
-    })
+/// No more than eight little-endian bytes as a number.
+fn number(bytes: &[u8]) -> Option<u64> {
+    let mut word = [0u8; 8];
+    word.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    (!bytes.is_empty()).then(|| u64::from_le_bytes(word))
 }
 
-/// How many instructions back [`scan_for_writer`] looks. A copy routine loads a vector register a
-/// few instructions before it stores it — two, measured in the ARM64 runtime's `memcpy` — so this
-/// is generous for that and short enough to stay one query.
-const SCAN_WINDOW: u64 = 64;
+/// How many steps of a thread are read back in the first query for a register's writer — each
+/// further one reads four times as many — and how many instructions are looked at before TTD's own
+/// search is asked. Reading 1,024 steps took 22 ms where one search took 21 to 117 (2026-12-30).
+const FIRST_LOOK: u64 = 64;
+const LOOK: u64 = 1024;
 
-enum Scan {
-    Found(TtdPosition, View),
-    /// How many instructions were looked at.
-    NotFound(usize),
-}
+/// What going back past the start of a sequence counts for, in instructions looked at. It steps
+/// the replay and reads the register there, 7 to 25 ms, and a thread that does little but call the
+/// kernel has one every few instructions.
+const CROSSING: u64 = 64;
 
-/// The latest instruction, among those the thread at `before` ran in the [`SCAN_WINDOW`] steps
-/// before it within the same sequence, that wrote any byte of `[offset, offset + size)` of `full`.
+/// What [`Hunt`] asks of a replay, about one thread and the bytes of one register.
 ///
-/// For a register TTD's own search refuses. TTD records every instruction it replays as an
-/// execute access with its thread and address, so the window is one query, and each instruction
-/// in it is decoded where it ran to read what it wrote. The sequence bounds it because steps
-/// restart at each sequence, so a window cannot be stated across one by subtraction.
-fn scan_for_writer(
-    e: &DebugEngine,
+/// A trait so that the rules of the hunt — where it stops, what it passes over, when it asks TTD —
+/// are tested on a timeline written out by hand. A recorded one needs a recorder and elevation,
+/// which CI does not have.
+trait Timeline {
+    /// The instructions the thread ran at the steps `from..to` of `sequence`, oldest first.
+    fn ran(&self, sequence: u64, from: u64, to: u64) -> Result<Vec<TtdMemoryAccess>, Stop>;
+    /// The instruction `ran` records, from its code as it was then.
+    fn decode(&self, ran: &TtdMemoryAccess) -> Result<Rc<Instruction>, Stop>;
+    /// What the thread ran before the instruction at `position`, in whichever sequence that was.
+    fn previous(&self, position: TtdPosition) -> Result<Previous, Stop>;
+    /// The register's bytes where the instruction at `position` is about to run, or `None` where
+    /// the engine cannot read them.
+    fn bytes(&self, position: TtdPosition) -> Result<Option<Vec<u8>>, Stop>;
+    /// TTD's own search for the register, back from `position`.
+    fn search(&self, position: TtdPosition) -> Result<Searched, Stop>;
+}
+
+enum Previous {
+    Ran(TtdMemoryAccess),
+    /// The instruction asked about is the thread's first in the recording.
+    Nothing,
+    Unknown,
+}
+
+enum Searched {
+    /// The instruction TTD says changed the register.
+    Changed(TtdMemoryAccess),
+    Nothing,
+    /// TTD takes no name that covers these bytes.
+    Refused,
+}
+
+/// What the hunt for a register's writer came to.
+#[derive(Debug, PartialEq, Eq)]
+enum Sought {
+    /// The instruction at `position` wrote some of the bytes, through `view`.
+    Writer {
+        position: TtdPosition,
+        view: View,
+        note: Option<String>,
+    },
+    /// The kernel left them there, during the call made at this position.
+    SystemCall(TtdPosition),
+    Nothing,
+    /// No writer can be named: why, and the instruction to look at where there is one.
+    Lost {
+        at: Option<TtdPosition>,
+        why: String,
+    },
+}
+
+/// How the hunt came to an instruction, with the one that ran after it where that is known.
+#[derive(Clone, Copy)]
+enum Via {
+    /// It is in the sequence being read.
+    Sequence { next: TtdPosition },
+    /// It is the thread's last one before the sequence that was being read.
+    Crossing { next: TtdPosition },
+    /// TTD's search answered it.
+    Search,
+}
+
+/// The hunt for the last instruction before `before` that wrote any of a register's bytes.
+///
+/// **What ran is read first and TTD's own search is asked last**, because that search does not
+/// answer the last write. Measured 2026-12-30 on x64 and x86, recorded by TTD 1.11.584.0 and
+/// replayed by 1.11.617.0, against the registers read before and after each of 4,000 instructions
+/// in four recordings, `PrevRegisterWrite`:
+///
+/// - answers the last write that *changed* the value, passing over one that stored what was
+///   already there;
+/// - does not see the instruction one step before the position it is asked from, as was measured on
+///   ARM64 on 2026-12-14 — where a load leaves its register for the store after it to read;
+/// - may answer a position *later* than the one it is asked from, at the first step of a sequence
+///   after a system call during which another thread ran, and from the steps after that the
+///   instruction the call returned to instead of the call;
+/// - takes a name for the bytes it covers, whatever name they were written through (`rax` sees a
+///   write to `al`), and `xmm0` for its low eight; on ARM64, a name for itself alone (`x8` does
+///   not see a write to `w8`) and no vector register;
+/// - leaves the replay a step earlier, so a second name has to be asked about from a fresh seek.
+///
+/// TTD also records every instruction it replays, with its position, thread and address, and the
+/// decoder says which registers each writes. Over those same instructions no register changed
+/// inside a sequence that it does not list; between sequences one can, the kernel having run. For
+/// A64 its lists were held against the architecture's encodings instead: over 4.8 million words
+/// of code in the SDK's four ARM64 debugger DLLs they leave out no general register an instruction
+/// writes.
+struct Hunt<'a> {
+    timeline: &'a dyn Timeline,
     set: InstructionSet,
-    full: &str,
+    full: &'a str,
     offset: u32,
     size: u32,
     before: TtdPosition,
-) -> Result<Scan, Stop> {
-    let execute = TtdAccessMask {
-        execute: true,
-        ..TtdAccessMask::default()
-    };
-    let from = TtdPosition {
-        sequence: before.sequence,
-        steps: before.steps.saturating_sub(SCAN_WINDOW),
-    };
-    if from == before {
-        return Ok(Scan::NotFound(0));
+    /// The bytes at `before`, whose writer is wanted.
+    now: Option<Vec<u8>>,
+}
+
+impl Hunt<'_> {
+    fn label(&self) -> String {
+        register_label(self.set, self.full, self.offset, self.size)
     }
-    let Some(thread) = e
-        .ttd_accesses_at(before, execute)?
-        .first()
-        .map(|access| access.unique_thread_id)
-    else {
-        return Ok(Scan::NotFound(0));
-    };
-    let ran: Vec<TtdMemoryAccess> = e
-        .ttd_accesses_in(0..u64::MAX, from, before, execute)?
-        .into_iter()
-        .filter(|access| access.kind == TtdAccessKind::Execute && access.unique_thread_id == thread)
-        .collect();
-    for access in ran.iter().rev() {
-        let instruction = instruction_at(e, access.instruction)?;
-        if let Some(view) = written_view(set, &instruction, full, offset, size) {
-            return Ok(Scan::Found(access.start, view));
+
+    fn run(&self) -> Result<Sought, Stop> {
+        // Nothing at or after this instruction wrote the bytes. Each turn of the loop moves it
+        // earlier or ends the hunt.
+        let mut edge = self.before;
+        // The step after `edge`, where that is known to be one: the place to ask TTD from, whose
+        // search does not see `edge` there.
+        let mut ask_from = None;
+        // Instructions looked at since TTD last answered, and in all.
+        let (mut looked, mut total) = (0, 0u64);
+        loop {
+            let (mut unread, mut chunk) = (edge.steps, FIRST_LOOK);
+            while unread > 0 && (looked < LOOK || ask_from.is_none()) {
+                let from = unread.saturating_sub(chunk);
+                for ran in self.timeline.ran(edge.sequence, from, unread)?.iter().rev() {
+                    if let Some(sought) = self.judge(ran, Via::Sequence { next: edge })? {
+                        return Ok(sought);
+                    }
+                    (looked, total) = (looked + 1, total + 1);
+                    (ask_from, edge) = (Some(edge), ran.start);
+                }
+                (unread, chunk) = (from, chunk * 4);
+            }
+            if looked < LOOK || ask_from.is_none() {
+                // The start of the sequence. The one before it may be another thread's.
+                match self.timeline.previous(edge)? {
+                    Previous::Ran(ran) => {
+                        if let Some(sought) = self.judge(&ran, Via::Crossing { next: edge })? {
+                            return Ok(sought);
+                        }
+                        (looked, total) = (looked + CROSSING, total + 1);
+                        (ask_from, edge) = (None, ran.start);
+                        continue;
+                    }
+                    Previous::Nothing => return Ok(Sought::Nothing),
+                    Previous::Unknown => {}
+                }
+            }
+            match self.timeline.search(ask_from.unwrap_or(edge))? {
+                Searched::Nothing => return Ok(Sought::Nothing),
+                Searched::Refused => {
+                    return Ok(Sought::Lost {
+                        at: None,
+                        why: format!(
+                            "TTD's search does not cover `{}`, and none of the {total} \
+                             instructions this thread ran before {} wrote it",
+                            self.label(),
+                            self.before
+                        ),
+                    });
+                }
+                Searched::Changed(ran) if ran.start >= edge => {
+                    return Ok(Sought::Lost {
+                        at: None,
+                        why: format!(
+                            "asked what wrote `{}` before {edge}, TTD answered {}, which is not \
+                             before it",
+                            self.label(),
+                            ran.start
+                        ),
+                    });
+                }
+                Searched::Changed(ran) => {
+                    if let Some(sought) = self.judge(&ran, Via::Search)? {
+                        return Ok(sought);
+                    }
+                    // What changed was another part of what TTD searched for, or it named the
+                    // instruction after the one that did it.
+                    (ask_from, edge, looked) = (None, ran.start, 0);
+                }
+            }
         }
     }
-    Ok(Scan::NotFound(ran.len()))
+
+    /// What the instruction `ran` settles, or `None` where the hunt goes on past it.
+    fn judge(&self, ran: &TtdMemoryAccess, via: Via) -> Result<Option<Sought>, Stop> {
+        let position = ran.start;
+        let lost = |at, why| Ok(Some(Sought::Lost { at, why }));
+        let instruction = self.timeline.decode(ran)?;
+        if let Some(view) = written_view(self.set, &instruction, self.full, self.offset, self.size)
+        {
+            // What it left is read where the next instruction runs. If that is not what was there
+            // at the end, something came between that the decoder does not list. (After the last
+            // instruction of a sequence that reading is of what the kernel left, which is not told
+            // apart from what the instruction did.)
+            if let Via::Sequence { next } | Via::Crossing { next } = via
+                && next != self.before
+                && self.differed(next)? == Some(true)
+            {
+                return lost(
+                    None,
+                    format!(
+                        "`{}` changed between {next} and {}, where no instruction is listed as \
+                         writing it",
+                        self.label(),
+                        self.before
+                    ),
+                );
+            }
+            // What ARM64's search passes over has not been measured, so nothing is said of it.
+            let searched = matches!(via, Via::Search) && self.set != InstructionSet::Arm64;
+            return Ok(Some(Sought::Writer {
+                position,
+                view,
+                note: searched.then(|| {
+                    "found by TTD's search, which passes over a write that changed nothing".into()
+                }),
+            }));
+        }
+        let call = is_system_call(&instruction);
+        if call && is_system_call_result(self.full) {
+            return Ok(Some(Sought::SystemCall(position)));
+        }
+        let unknown = undecoded(&instruction) && may_have_written(&instruction, self.full);
+        if matches!(via, Via::Sequence { .. }) && !call && !unknown {
+            return Ok(None);
+        }
+        match (self.differed(position)?, via) {
+            (Some(false), _) => Ok(None),
+            (Some(true), _) if call => Ok(Some(Sought::SystemCall(position))),
+            (None, _) if call => lost(
+                Some(position),
+                format!(
+                    "the kernel may have changed `{}` during this call, and it cannot be read to \
+                     tell",
+                    self.label()
+                ),
+            ),
+            (_, _) if unknown => lost(
+                Some(position),
+                format!(
+                    "this instruction was not decoded, and may be what wrote `{}`",
+                    self.label()
+                ),
+            ),
+            (Some(true), Via::Crossing { next }) => lost(
+                None,
+                format!(
+                    "`{}` changed after the instruction at {position} and before the one this \
+                     thread ran next, at {next}, and the first does not write it: the kernel set \
+                     it, as it does to deliver an exception",
+                    self.label()
+                ),
+            ),
+            (Some(true), _) | (None, Via::Search) => lost(
+                Some(position),
+                format!(
+                    "`{}` changed over this instruction, which is not listed as writing it",
+                    self.label()
+                ),
+            ),
+            (None, _) => Ok(None),
+        }
+    }
+
+    /// Whether the bytes at `position` were other than they are at the end, where both are known.
+    fn differed(&self, position: TtdPosition) -> Result<Option<bool>, Stop> {
+        let Some(now) = &self.now else {
+            return Ok(None);
+        };
+        Ok(self.timeline.bytes(position)?.map(|then| then != *now))
+    }
 }
 
-/// The writer of a register at the one step TTD's register search does not see.
+/// Whether a system call returns its result in `full`, so that the call wrote it even where it
+/// holds what it held before.
+fn is_system_call_result(full: &str) -> bool {
+    matches!(full, "rax" | "eax" | "x0")
+}
+
+/// Whether an instruction the decoder did not take apart may be one that wrote `full`.
 ///
-/// Measured 2026-12-14: from `37:E3B`, `PrevRegisterWrite("w8")` skipped the `ldrb w8,[x8]` at
-/// `37:E3A` and answered an older write, and found it from `37:E3C` — the search ignores the
-/// instruction one step before the position it is asked from. A load immediately followed by the
-/// store of what it loaded puts the writer exactly there, so the instruction at that step is
-/// decoded here and asked first. At a sequence's first step the previous instruction is in an
-/// earlier sequence at a step this cannot name, and is not checked.
-fn adjacent_register_write(
+/// A64's names the encoding space of such a one, and leaves most vector instructions that way: of
+/// the words in the same four DLLs that would write a vector register, two thirds, `movi
+/// v16.16b,#0` the commonest and some of the rest data between functions. What it leaves in these
+/// two spaces reaches vector registers only, and A64 puts the one written in the low five bits.
+fn may_have_written(ins: &Instruction, full: &str) -> bool {
+    let [Operand::Undecoded(space)] = ins.operands.as_slice() else {
+        return true;
+    };
+    if !matches!(space.as_str(), "advanced-simd" | "floating-point") {
+        return true;
+    }
+    let Some(number) = full.strip_prefix('v').and_then(|n| n.parse::<u32>().ok()) else {
+        return false;
+    };
+    u32::from_str_radix(&ins.bytes, 16).map_or(true, |word| word & 0x1f == number)
+}
+
+fn joined(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A replay, for one thread's register.
+struct Replay<'a> {
+    e: &'a DebugEngine,
+    set: InstructionSet,
+    budget: &'a dyn Fn() -> Option<u32>,
+    halt: &'a dyn Fn() -> Option<WalkHalt>,
+    /// The thread, by system id.
+    thread: u32,
+    full: &'a str,
+    offset: u32,
+    size: u32,
+    /// What has been decoded, by address.
+    decoded: RefCell<HashMap<u64, Rc<Instruction>>>,
+}
+
+const EXECUTE: TtdAccessMask = TtdAccessMask {
+    read: false,
+    write: false,
+    execute: true,
+    code_fetch: false,
+};
+
+impl Replay<'_> {
+    fn go_on(&self) -> Result<(), Stop> {
+        (self.halt)().map_or(Ok(()), |why| Err(Stop::Halted(why)))
+    }
+
+    fn budget_ms(&self) -> Result<u32, Stop> {
+        (self.budget)().ok_or(Stop::Halted(WalkHalt::Deadline))
+    }
+
+    /// Moves the replay to `position` with this thread the current one.
+    fn stand(&self, position: TtdPosition) -> Result<(), Stop> {
+        self.go_on()?;
+        self.e.ttd_seek(position)?;
+        match select_thread(self.e, self.thread)? {
+            true => Ok(()),
+            false => Err(Stop::Failed(format!(
+                "thread {:#x} is not in the session at {position}",
+                self.thread
+            ))),
+        }
+    }
+
+    fn ran_at(&self, position: TtdPosition) -> Result<Option<TtdMemoryAccess>, Stop> {
+        Ok(self
+            .e
+            .ttd_accesses_at(position, EXECUTE)?
+            .into_iter()
+            .find(|ran| ran.kind == TtdAccessKind::Execute))
+    }
+}
+
+impl Timeline for Replay<'_> {
+    fn ran(&self, sequence: u64, from: u64, to: u64) -> Result<Vec<TtdMemoryAccess>, Stop> {
+        self.go_on()?;
+        let at = |steps| TtdPosition { sequence, steps };
+        Ok(self
+            .e
+            .ttd_accesses_in(0..u64::MAX, at(from), at(to), EXECUTE)?
+            .into_iter()
+            .filter(|ran| ran.kind == TtdAccessKind::Execute && ran.thread_id == self.thread)
+            .collect())
+    }
+
+    /// From memory where the replay stands, which is right unless the code has been written since
+    /// it ran — an unpacker's, or a JIT's. TTD records the bytes it ran, so that is seen, and the
+    /// instruction is then read where it ran.
+    fn decode(&self, ran: &TtdMemoryAccess) -> Result<Rc<Instruction>, Stop> {
+        let known = self.decoded.borrow().get(&ran.instruction).cloned();
+        if let Some(known) = known.filter(|known| is_what_ran(self.set, known, ran)) {
+            return Ok(known);
+        }
+        let here = instruction_at(self.e, ran.instruction)
+            .ok()
+            .filter(|here| is_what_ran(self.set, here, ran) && !undecoded(here));
+        let instruction = Rc::new(match here {
+            Some(here) => here,
+            None => {
+                self.stand(ran.start)?;
+                instruction_at(self.e, ran.instruction)?
+            }
+        });
+        self.decoded
+            .borrow_mut()
+            .insert(ran.instruction, instruction.clone());
+        Ok(instruction)
+    }
+
+    /// By stepping the replay back, which follows the thread over the sequences other threads ran
+    /// in between — right for 141 of 141 sequences, measured 2026-12-30.
+    ///
+    /// At a thread's first instruction that step does not fail: it lands at the start of the
+    /// recording, on the thread that began it. So where it landed has to be this thread's before
+    /// it is believed.
+    fn previous(&self, position: TtdPosition) -> Result<Previous, Stop> {
+        self.stand(position)?;
+        let step = self.e.execute_and_wait("t-", self.budget_ms()?)?;
+        if let Some(why) = step.cut_short {
+            return Err(Stop::Halted(halt_of(why)));
+        }
+        let landed = self.e.ttd_position()?.ok_or(DbgEngError::NotAReplay)?;
+        if landed < position
+            && let Some(ran) = self.ran_at(landed)?
+            && ran.thread_id == self.thread
+        {
+            return Ok(Previous::Ran(ran));
+        }
+        let began = self
+            .e
+            .ttd_threads()?
+            .iter()
+            .any(|span| span.thread.id == self.thread && span.active.0 == position);
+        Ok(match began {
+            true => Previous::Nothing,
+            false => Previous::Unknown,
+        })
+    }
+
+    fn bytes(&self, position: TtdPosition) -> Result<Option<Vec<u8>>, Stop> {
+        self.stand(position)?;
+        Ok(register_bytes(
+            self.e,
+            self.set,
+            self.full,
+            self.offset,
+            self.size,
+        ))
+    }
+
+    fn search(&self, position: TtdPosition) -> Result<Searched, Stop> {
+        let mut latest = None;
+        let mut answered = false;
+        for name in searched_names(self.set, self.full, self.offset, self.size) {
+            self.stand(position)?;
+            match self.e.ttd_previous_register_write(&name, self.budget_ms()?) {
+                Ok(found) => {
+                    answered = true;
+                    latest = latest.max(bounded(Ok(found))?.map(|write| write.position));
+                }
+                // A name this TTD does not search for.
+                Err(DbgEngError::Context { ref source, .. })
+                    if source.code().0 as u32 == 0x8007_0057 => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        match latest {
+            None if answered => Ok(Searched::Nothing),
+            None => Ok(Searched::Refused),
+            Some(position) => self
+                .ran_at(position)?
+                .map(Searched::Changed)
+                .ok_or_else(|| Stop::Failed(format!("no instruction was recorded at {position}"))),
+        }
+    }
+}
+
+/// Whether `ins` is the instruction `ran` records, by the bytes TTD gives for it: up to eight.
+fn is_what_ran(set: InstructionSet, ins: &Instruction, ran: &TtdMemoryAccess) -> bool {
+    match set {
+        // Printed as the instruction word. That TTD gives the word for A64 has not been measured;
+        // where it does not, every instruction is read where it ran.
+        InstructionSet::Arm64 => {
+            u32::from_str_radix(&ins.bytes, 16).is_ok_and(|word| word == ran.value as u32)
+        }
+        _ => {
+            let recorded: String = ran
+                .value
+                .to_le_bytes()
+                .iter()
+                .take(ran.size as usize)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            ins.bytes.starts_with(&recorded)
+        }
+    }
+}
+
+/// The names TTD is asked about for the bytes `[offset, offset + size)` of `full`; what a name
+/// stands for is in [`Hunt`].
+fn searched_names(set: InstructionSet, full: &str, offset: u32, size: u32) -> Vec<String> {
+    let end = offset + size;
+    let views = register_views(set, full).unwrap_or_default();
+    match set {
+        InstructionSet::Arm64 => views
+            .into_iter()
+            .filter(|view| view.footprint.0 < end && offset < view.footprint.1)
+            .map(|view| view.name)
+            .collect(),
+        // The narrowest that covers them all, so that fewer writes to other bytes answer.
+        _ => views
+            .into_iter()
+            .rev()
+            .find(|view| view.offset <= offset && end <= view.offset + view.width.min(8))
+            .map(|view| view.name)
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// The bytes `[offset, offset + size)` of `full` where the replay stands, on the current thread.
+/// `None` for those the engine does not give: on x64 it names an x86 vector register's upper
+/// halves and holds no value for them.
+fn register_bytes(
     e: &DebugEngine,
     set: InstructionSet,
     full: &str,
     offset: u32,
     size: u32,
-    before: TtdPosition,
-) -> Result<Option<(TtdPosition, View)>, Stop> {
-    let Some(steps) = before.steps.checked_sub(1) else {
-        return Ok(None);
+) -> Option<Vec<u8>> {
+    let bytes: Vec<u8> = match full.strip_prefix("zmm") {
+        Some(number) => (0..4)
+            .map(|lane| {
+                let lane = e.integer_register(&format!("xmm{number}/{lane}")).ok()?;
+                Some((lane as u32).to_le_bytes())
+            })
+            .collect::<Option<Vec<_>>>()?
+            .concat(),
+        None => {
+            let printed = A64_ALIASES
+                .iter()
+                .find(|(_, numbered)| set == InstructionSet::Arm64 && *numbered == full)
+                .map_or(full, |(printed, _)| *printed);
+            [printed, full]
+                .iter()
+                .find_map(|name| e.integer_register(name).ok())?
+                .to_le_bytes()
+                .to_vec()
+        }
     };
-    let previous = TtdPosition {
-        sequence: before.sequence,
-        steps,
-    };
-    let execute = TtdAccessMask {
-        execute: true,
-        ..TtdAccessMask::default()
-    };
-    let thread = |position| -> Result<Option<TtdMemoryAccess>, Stop> {
-        Ok(e.ttd_accesses_at(position, execute)?
-            .into_iter()
-            .find(|access| access.kind == TtdAccessKind::Execute))
-    };
-    let (Some(here), Some(ran)) = (thread(before)?, thread(previous)?) else {
-        return Ok(None);
-    };
-    if here.unique_thread_id != ran.unique_thread_id {
-        return Ok(None);
-    }
-    let instruction = instruction_at(e, ran.instruction)?;
-    Ok(written_view(set, &instruction, full, offset, size).map(|view| (previous, view)))
+    bytes
+        .get(offset as usize..(offset + size) as usize)
+        .map(<[u8]>::to_vec)
 }
 
 /// The view of `full` through which `ins` wrote any byte of `[offset, offset + size)`, from the
 /// registers the decoder says it writes.
-fn written_view(
+///
+/// The decoder lists the whole register where the instruction names part of it: `ldrb w8,[x9]`
+/// writes `x8`, `mov eax,ecx` writes `rax`, and `vmovups xmm0,[rcx]` writes `zmm0`. The operand
+/// that names it says how much of it was written, and the rest of what is listed was zeroed.
+pub(crate) fn written_view(
     set: InstructionSet,
     ins: &Instruction,
     full: &str,
     offset: u32,
     size: u32,
 ) -> Option<View> {
+    let named = |listed: &View| {
+        ins.operands
+            .iter()
+            .filter_map(operand_register)
+            .filter_map(|register| decoded_register(set, register))
+            .find(|(register, view)| {
+                register == full
+                    && listed.offset <= view.offset
+                    && view.offset + view.width <= listed.offset + listed.width
+            })
+            .map(|(_, view)| View {
+                footprint: listed.footprint,
+                ..view
+            })
+    };
     ins.writes
         .iter()
         .filter_map(|register| decoded_register(set, register))
-        .find(|(register, view)| {
-            register == full && view.footprint.0 < offset + size && offset < view.footprint.1
+        .filter(|(register, _)| register == full)
+        .map(|(_, listed)| named(&listed).unwrap_or(listed))
+        .map(|view| match set {
+            InstructionSet::Arm64 => view,
+            _ => ttd_x86::written(set, ins, view),
         })
-        .map(|(_, view)| view)
+        .find(|view| view.footprint.0 < offset + size && offset < view.footprint.1)
 }
 
 /// One traced location: its writer and how it wrote, or why there is none.
@@ -2182,174 +2695,364 @@ fn trace_one(
     e: &DebugEngine,
     set: InstructionSet,
     budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
     pending: &Pending,
-) -> Result<(Option<Writer>, Hop), Stop> {
-    use structured::OriginHow as How;
-    let budget_ms = || budget().ok_or(Stop::Halted(WalkHalt::Deadline));
+) -> Result<Traced, Stop> {
     place(e, pending.before)?;
     match &pending.loc {
         Loc::Memory { address, size } => {
-            let found = bounded(e.ttd_previous_access(
-                TtdAccessMask::WRITES,
-                *address,
-                *size,
-                budget_ms()?,
-            ))?;
-            let Some(found) = found else {
-                return Ok((None, Hop::leaf(How::NoEarlierWrite, None)));
-            };
-            let pc = place(e, found.position)?.ok_or_else(|| {
-                Stop::Failed(format!("no instruction was recorded at {}", found.position))
-            })?;
-            let instruction = instruction_at(e, pc)?;
-            let writes: Vec<TtdMemoryAccess> = e
-                .ttd_accesses_at(found.position, TtdAccessMask::WRITES)?
-                .into_iter()
-                .filter(|access| access.kind == TtdAccessKind::Write)
-                .collect();
-            let write = writes
-                .iter()
-                .find(|w| w.address < address + size && *address < w.address + w.size)
-                .map(|w| {
-                    (
-                        Read {
-                            address: w.address,
-                            size: w.size,
-                        },
-                        w.value,
-                    )
-                })
-                .unwrap_or((
-                    Read {
-                        address: found.address,
-                        size: found.size,
-                    },
-                    0,
-                ));
-            let reads = reads_at(e, found.position)?;
-            let hop = memory_hop(set, &instruction, *address, *size, write.0, &reads);
-            let start = (*address).max(write.0.address);
-            let end = (address + size).min(write.0.address + write.0.size);
-            let value = writes
-                .iter()
-                .any(|w| w.address == write.0.address)
-                .then(|| slice_value(write.1, start - write.0.address, end - start, write.0.size))
-                .flatten();
-            Ok((
-                Some(Writer {
-                    position: found.position,
-                    instruction,
-                    value,
-                }),
-                hop,
-            ))
+            trace_memory(e, set, budget, halt, *address, *size, pending.before)
         }
         Loc::Register { full, offset, size } => {
-            let views = register_views(set, full)
-                .ok_or_else(|| Stop::Failed(format!("`{full}` is not a register this traces")))?;
-            if let Some((position, view)) =
-                adjacent_register_write(e, set, full, *offset, *size, pending.before)?
-            {
-                return placed_register_writer(e, set, full, *offset, *size, position, view, None);
-            }
-            let mut latest: Option<(dbgscope::dbgeng::TtdRegisterWrite, View)> = None;
-            let mut searched = 0;
-            for view in views
-                .into_iter()
-                .filter(|v| v.footprint.0 < offset + size && *offset < v.footprint.1)
-            {
-                match e.ttd_previous_register_write(&view.name, budget_ms()?) {
-                    Ok(found) => {
-                        searched += 1;
-                        if let Some(found) = bounded(Ok(found))?
-                            && latest
-                                .as_ref()
-                                .is_none_or(|(best, _)| found.position > best.position)
-                        {
-                            latest = Some((found, view));
-                        }
-                    }
-                    // A spelling this TTD does not search: the others still answer.
-                    Err(DbgEngError::Context { ref source, .. })
-                        if source.code().0 as u32 == 0x8007_0057 => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            let (position, view, after) = if searched > 0 {
-                let Some((write, view)) = latest else {
-                    return Ok((None, Hop::leaf(How::NoEarlierWrite, None)));
-                };
-                (write.position, view, Some(write.after))
-            } else {
-                // TTD refused every name of this register — measured for A64's vector registers —
-                // so look for its writer among the instructions this thread ran just before. The
-                // searches above may have spent the clock, so it is read again first.
-                budget_ms()?;
-                match scan_for_writer(e, set, full, *offset, *size, pending.before)? {
-                    Scan::Found(position, view) => (position, view, None),
-                    Scan::NotFound(looked) => {
-                        return Ok((
-                            None,
-                            Hop::leaf(
-                                How::Unresolved,
-                                Some(format!(
-                                    "TTD does not search `{}`, and none of the {looked} \
-                                     instructions this thread ran before {} in its sequence \
-                                     wrote it",
-                                    register_label(set, full, *offset, *size),
-                                    pending.before
-                                )),
-                            ),
-                        ));
-                    }
-                }
+            let replay = Replay {
+                e,
+                set,
+                budget,
+                halt,
+                thread: e.current_thread_system_id()?,
+                full,
+                offset: *offset,
+                size: *size,
+                decoded: RefCell::default(),
             };
-            placed_register_writer(e, set, full, *offset, *size, position, view, after)
+            trace_register(&replay, pending.before)
         }
     }
 }
 
-/// The register writer found at `position`, placed and decoded, with how it wrote the bytes.
-/// `after` is the register's value after the write where TTD's search reported one.
-#[allow(clippy::too_many_arguments)]
-fn placed_register_writer(
-    e: &DebugEngine,
-    set: InstructionSet,
-    full: &str,
-    offset: u32,
-    size: u32,
-    position: TtdPosition,
-    view: View,
-    after: Option<u64>,
-) -> Result<(Option<Writer>, Hop), Stop> {
+/// The instruction at `position`, with the replay moved there.
+fn placed(e: &DebugEngine, position: TtdPosition) -> Result<Instruction, Stop> {
     let pc = place(e, position)?
         .ok_or_else(|| Stop::Failed(format!("no instruction was recorded at {position}")))?;
-    let instruction = instruction_at(e, pc)?;
-    let reads = reads_at(e, position)?;
-    let hop = register_hop(set, &instruction, full, offset, size, &view, &reads);
-    // The value of the bytes this writer reached, as a memory step reports the bytes its store
-    // covered: the rest of the location is owed to an older writer.
-    let (offset, size) = {
-        let start = offset.max(view.footprint.0);
-        (
-            start,
-            (offset + size).min(view.footprint.1).saturating_sub(start),
-        )
+    instruction_at(e, pc)
+}
+
+fn trace_register(replay: &Replay<'_>, before: TtdPosition) -> Result<Traced, Stop> {
+    use structured::OriginHow as How;
+    let Replay {
+        e,
+        set,
+        full,
+        offset,
+        size,
+        ..
+    } = *replay;
+    let hunt = Hunt {
+        timeline: replay,
+        set,
+        full,
+        offset,
+        size,
+        before,
+        now: replay.bytes(before)?,
     };
-    let value = after.and_then(|after| {
-        offset
-            .checked_sub(view.offset)
-            .and_then(|from| slice_value(after, u64::from(from), u64::from(size), 8))
-            .or((offset == 0 && size >= view.width).then_some(after))
-    });
-    Ok((
-        Some(Writer {
+    let value = |from: u32, to: u32| {
+        let now = hunt.now.as_ref()?;
+        number(now.get((from - offset) as usize..(to - offset) as usize)?)
+    };
+    let (at, hop, value) = match hunt.run()? {
+        Sought::Writer {
             position,
-            instruction,
-            value,
-        }),
+            view,
+            note,
+        } => {
+            let instruction = placed(e, position)?;
+            let reads = reads_at(e, position)?;
+            let mut hop = register_hop(set, &instruction, full, offset, size, &view, &reads);
+            hop.note = joined(hop.note, note);
+            // As a memory step gives the bytes its store covered: the rest of the location is
+            // owed to an older writer.
+            let start = offset.max(view.footprint.0);
+            let end = (offset + size).min(view.footprint.1);
+            return Ok(Traced {
+                writer: Some((position, instruction)),
+                value: value(start, end),
+                hop,
+            });
+        }
+        Sought::SystemCall(position) => (
+            Some(position),
+            Hop::leaf(How::SystemCall, None),
+            value(offset, offset + size),
+        ),
+        Sought::Nothing => (None, Hop::leaf(How::NoEarlierWrite, None), None),
+        Sought::Lost { at, why } => (at, Hop::leaf(How::Unresolved, Some(why)), None),
+    };
+    let writer = match at {
+        Some(position) => Some((position, placed(e, position)?)),
+        None => None,
+    };
+    Ok(Traced { writer, value, hop })
+}
+
+fn trace_memory(
+    e: &DebugEngine,
+    set: InstructionSet,
+    budget: &dyn Fn() -> Option<u32>,
+    halt: &dyn Fn() -> Option<WalkHalt>,
+    address: u64,
+    size: u64,
+    before: TtdPosition,
+) -> Result<Traced, Stop> {
+    let now = e.read_memory(address, size as usize).ok();
+    let memory = Shown { e, budget, halt };
+    let Some(Wrote { position, covering }) = last_write(&memory, address, size, before)? else {
+        return Ok(Traced {
+            writer: None,
+            value: None,
+            hop: Hop::leaf(structured::OriginHow::NoEarlierWrite, None),
+        });
+    };
+    if let Some(now) = &now
+        && let Some(traced) = unrecorded_write(&memory, address, now, position, before)?
+    {
+        return Ok(traced);
+    }
+    let instruction = placed(e, position)?;
+    let covering = e
+        .ttd_accesses_at(position, TtdAccessMask::WRITES)?
+        .iter()
+        .filter(|access| access.kind == TtdAccessKind::Write)
+        .find(|w| w.address < address + size && address < w.address + w.size)
+        .map_or(covering, |w| Read {
+            address: w.address,
+            size: w.size,
+        });
+    let reads = reads_at(e, position)?;
+    let hop = memory_hop(set, &instruction, address, size, covering, &reads);
+    let start = address.max(covering.address);
+    let end = (address + size).min(covering.address + covering.size);
+    // Not the value given with the write above. TTD's position-range query, which found it, gave
+    // what was there *before* the write for 86 of 37,952 writes (four recordings, x64 and x86,
+    // 2026-12-30); its `TTD.Memory` gave the right value for the ten of them asked about.
+    let value =
+        now.and_then(|now| number(now.get((start - address) as usize..(end - address) as usize)?));
+    Ok(Traced {
+        writer: Some((position, instruction)),
+        value,
         hop,
-    ))
+    })
+}
+
+/// A recorded write.
+#[derive(Clone, Copy)]
+struct Wrote {
+    position: TtdPosition,
+    covering: Read,
+}
+
+/// The replay's memory, and what TTD holds of the writes to it. A trait for the reason
+/// [`Timeline`] is one.
+trait Memory {
+    /// TTD's search for the last write to any of the bytes, back from where the replay stands.
+    fn search(&self, address: u64, size: u64) -> Result<Option<Wrote>, Stop>;
+    /// The last write to any of them in `[from, to)`, from TTD's list of the writes there.
+    fn listed(
+        &self,
+        address: u64,
+        size: u64,
+        from: TtdPosition,
+        to: TtdPosition,
+    ) -> Result<Option<Wrote>, Stop>;
+    /// Moves the replay to `position` — or, where there is no such position, on to the next there
+    /// is — and answers where it came to.
+    fn arrive(&self, position: TtdPosition) -> Result<TtdPosition, Stop>;
+    fn read(&self, address: u64, size: usize) -> Option<Vec<u8>>;
+}
+
+struct Shown<'a> {
+    e: &'a DebugEngine,
+    budget: &'a dyn Fn() -> Option<u32>,
+    halt: &'a dyn Fn() -> Option<WalkHalt>,
+}
+
+impl Memory for Shown<'_> {
+    fn search(&self, address: u64, size: u64) -> Result<Option<Wrote>, Stop> {
+        let budget_ms = (self.budget)().ok_or(Stop::Halted(WalkHalt::Deadline))?;
+        let writes = TtdAccessMask::WRITES;
+        let found = bounded(self.e.ttd_previous_access(writes, address, size, budget_ms))?;
+        Ok(found.map(|write| Wrote {
+            position: write.position,
+            covering: Read {
+                address: write.address,
+                size: write.size,
+            },
+        }))
+    }
+
+    fn listed(
+        &self,
+        address: u64,
+        size: u64,
+        from: TtdPosition,
+        to: TtdPosition,
+    ) -> Result<Option<Wrote>, Stop> {
+        if let Some(why) = (self.halt)() {
+            return Err(Stop::Halted(why));
+        }
+        let bytes = address..address.saturating_add(size);
+        let found = self
+            .e
+            .ttd_accesses_in(bytes, from, to, TtdAccessMask::WRITES)?;
+        Ok(found.last().map(|write| Wrote {
+            position: write.start,
+            covering: Read {
+                address: write.address,
+                size: write.size,
+            },
+        }))
+    }
+
+    fn arrive(&self, position: TtdPosition) -> Result<TtdPosition, Stop> {
+        if let Some(why) = (self.halt)() {
+            return Err(Stop::Halted(why));
+        }
+        match self.e.ttd_seek(position) {
+            Ok(()) => Ok(position),
+            Err(DbgEngError::TtdSeekMissed {
+                arrived: Some(arrived),
+                ..
+            }) => Ok(arrived),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+        self.e.read_memory(address, size).ok()
+    }
+}
+
+/// The last recorded write to any of the bytes before `before`, where the replay stands.
+///
+/// TTD's search is not always to be believed. Asked from the first step of a sequence it answered
+/// a *later* write for 15 of 510 loads, and from any other step for none of 2,313 (four
+/// recordings, x64 and x86, 2026-12-30). Its list of the writes in a range had the right one each
+/// time, so that is read instead, over twice as many sequences at a time: a list from the start
+/// of the recording could be of every write there was to a stack slot.
+fn last_write(
+    memory: &dyn Memory,
+    address: u64,
+    size: u64,
+    before: TtdPosition,
+) -> Result<Option<Wrote>, Stop> {
+    let found = memory.search(address, size)?;
+    if found.is_none_or(|wrote| wrote.position < before) {
+        return Ok(found);
+    }
+    let (mut to, mut sequences) = (before, 1);
+    while (to.sequence, to.steps) > (0, 0) {
+        let from = TtdPosition {
+            sequence: to.sequence.saturating_sub(sequences),
+            steps: 0,
+        };
+        if let Some(last) = memory.listed(address, size, from, to)? {
+            return Ok(Some(last));
+        }
+        (to, sequences) = (from, sequences * 2);
+    }
+    Ok(None)
+}
+
+/// The answer for bytes that the last recorded write to them, at `wrote`, did not leave: the
+/// kernel, or another process, wrote them since. `None` where the write left every one of `now`,
+/// the bytes at `address` as they are at `before`.
+///
+/// A recording holds neither's writes, but the replay's memory shows what they wrote, and where a
+/// load is about to run it is what the load read — so for each of 41,806 loads in four
+/// recordings, 2026-12-30. Without this a buffer cleared and then filled by `ReadFile` is traced
+/// to what cleared it.
+///
+/// The call that wrote them is not named. The replay does not show the bytes at once: a file read
+/// into a buffer was seen there from the next call's return in one case and from the third's in
+/// another, so the call they appear after need not be the one.
+fn unrecorded_write(
+    memory: &dyn Memory,
+    address: u64,
+    now: &[u8],
+    wrote: TtdPosition,
+    before: TtdPosition,
+) -> Result<Option<Traced>, Stop> {
+    let after = memory.arrive(TtdPosition {
+        steps: wrote.steps + 1,
+        ..wrote
+    })?;
+    if after >= before {
+        return Ok(None);
+    }
+    let Some(changed) = memory
+        .read(address, now.len())
+        .and_then(|then| differing(&then, now))
+    else {
+        return Ok(None);
+    };
+    let (first, bytes) = (address + changed.start as u64, &now[changed.clone()]);
+    let (without, with) = first_shown(after, before, &mut |position| {
+        let arrived = memory.arrive(position)?;
+        let there = memory.read(first, bytes.len());
+        Ok((arrived, there.is_some_and(|there| there == bytes)))
+    })?;
+    let others = match changed.len() == now.len() {
+        true => "other bytes".to_string(),
+        false => format!("others in the {} byte(s) at {}", bytes.len(), addr(first)),
+    };
+    let end = first + bytes.len() as u64;
+    let rest = [(address, first), (end, address + now.len() as u64)]
+        .into_iter()
+        .filter(|(start, end)| start < end)
+        .map(|(start, end)| Loc::Memory {
+            address: start,
+            size: end - start,
+        })
+        .collect();
+    Ok(Some(Traced {
+        writer: None,
+        value: number(bytes),
+        hop: Hop {
+            how: structured::OriginHow::UnrecordedWrite,
+            inputs: Vec::new(),
+            rest,
+            note: Some(format!(
+                "the last recorded write, at {wrote}, left {others}, and the replay shows these \
+                 at {with} and not yet at {without}; the kernel and other processes write without \
+                 being recorded"
+            )),
+        },
+    }))
+}
+
+/// The smallest range that holds every byte in which `then` and `now` differ.
+fn differing(then: &[u8], now: &[u8]) -> Option<std::ops::Range<usize>> {
+    let differs = |at: &usize| then.get(*at) != now.get(*at);
+    let first = (0..now.len()).find(differs)?;
+    let last = (0..now.len()).rfind(differs)?;
+    Some(first..last + 1)
+}
+
+/// Narrows down where something first shows between `after`, where it does not, and `before`,
+/// where it does, by halving the sequences between: the last place found without it and the first
+/// found with it. `probe` answers where it arrived, which may be later than it was sent, and
+/// whether the thing shows there.
+fn first_shown(
+    after: TtdPosition,
+    before: TtdPosition,
+    probe: &mut dyn FnMut(TtdPosition) -> Result<(TtdPosition, bool), Stop>,
+) -> Result<(TtdPosition, TtdPosition), Stop> {
+    let (mut without, mut with) = (after, before);
+    let (mut low, mut high) = (after.sequence, before.sequence + 1);
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        let (arrived, shown) = probe(TtdPosition {
+            sequence: middle,
+            steps: 0,
+        })?;
+        // Where nothing ran in between, that is the place where it is already known to show.
+        if shown || arrived >= with {
+            (with, high) = (with.min(arrived), middle);
+        } else {
+            (without, low) = (arrived, arrived.sequence);
+        }
+    }
+    Ok((without, with))
 }
 
 /// `ttd_origin`: where the value of a location came from, traced back writer by writer.
@@ -2373,7 +3076,7 @@ pub(crate) fn origin(
                     ErrorCategory::InvalidArgument,
                     format!(
                         "`{name}` is not a register this can trace on this target: give a \
-                         general-purpose register, or on ARM64 a vector register"
+                         general-purpose register or a vector one"
                     ),
                 )
             })?;
@@ -2427,23 +3130,23 @@ pub(crate) fn origin(
                     value: None,
                     note: None,
                 };
-                match trace_one(e, set, budget, &pending) {
+                match trace_one(e, set, budget, halt, &pending) {
                     Err(Stop::Halted(why)) => {
                         halted = Some(why);
                         stack.push(pending);
                         break;
                     }
                     Err(Stop::Failed(why)) => step.note = Some(why),
-                    Ok((writer, hop)) => {
+                    Ok(Traced { writer, value, hop }) => {
                         step.how = hop.how;
                         step.note = hop.note;
+                        step.value = value.map(addr);
                         match &writer {
-                            Some(writer) => {
-                                step.position = Some(writer.position.to_string());
-                                step.instruction_address = Some(addr(writer.instruction.address));
-                                step.instruction = Some(writer.instruction.text.clone());
-                                step.symbol = symbol_text(e, budget, writer.instruction.address);
-                                step.value = writer.value.map(addr);
+                            Some((position, instruction)) => {
+                                step.position = Some(position.to_string());
+                                step.instruction_address = Some(addr(instruction.address));
+                                step.instruction = Some(instruction.text.clone());
+                                step.symbol = symbol_text(e, budget, instruction.address);
                             }
                             None => {
                                 if let Loc::Memory { address, .. } = &pending.loc {
@@ -2451,7 +3154,7 @@ pub(crate) fn origin(
                                 }
                             }
                         }
-                        let from = writer.map(|w| w.position).unwrap_or(pending.before);
+                        let from = writer.map_or(pending.before, |(position, _)| position);
                         // Pushed in reverse so the first input is followed first, which keeps
                         // one value's chain contiguous in the steps.
                         for loc in hop.rest.into_iter().rev() {
@@ -2533,6 +3236,7 @@ pub(crate) fn render_origin(report: &structured::OriginTrace) -> String {
             How::ReturnAddress => "a return address",
             How::SystemCall => "written by a system call",
             How::NoEarlierWrite => "no write recorded before",
+            How::UnrecordedWrite => "changed by no recorded write",
             How::Unresolved => "not followed",
         };
         let mut line = format!("{}[{index}] {location} <- {how}", "  ".repeat(depth(index)));
@@ -2557,6 +3261,9 @@ pub(crate) fn render_origin(report: &structured::OriginTrace) -> String {
     out.push_str(&replay_line(&report.replay));
     out
 }
+
+#[cfg(test)]
+mod recorded;
 
 #[cfg(test)]
 mod tests {
@@ -2620,6 +3327,10 @@ mod tests {
         dbgscope::dbgeng::decode_instruction(bytes, 0x1000, InstructionSet::Amd64)
     }
 
+    fn x86(bytes: &[u8]) -> Instruction {
+        dbgscope::dbgeng::decode_instruction(bytes, 0x1000, InstructionSet::X86)
+    }
+
     fn register(full: &str, offset: u32, size: u32) -> Loc {
         Loc::Register {
             full: full.into(),
@@ -2635,7 +3346,14 @@ mod tests {
         assert_eq!(resolve_register(set, "ah").unwrap().1.offset, 1);
         assert_eq!(resolve_register(set, "r9d").unwrap().0, "r9");
         assert_eq!(resolve_register(set, "SIL").unwrap().0, "rsi");
-        assert_eq!(resolve_register(set, "xmm15").unwrap().0, "xmm15");
+        // The x64 decoder's spelling of `r9b`, which TTD refuses.
+        assert_eq!(resolve_register(set, "r9l").unwrap().1.name, "r9b");
+        // Every width of a vector register is one register here too, under its widest name.
+        for (name, width) in [("xmm15", 16), ("ymm15", 32), ("zmm15", 64)] {
+            let (full, view) = resolve_register(set, name).unwrap();
+            assert_eq!((full.as_str(), view.width), ("zmm15", width), "{name}");
+        }
+        assert!(resolve_register(set, "xmm32").is_none());
         assert!(resolve_register(InstructionSet::X86, "xmm8").is_none());
         assert!(resolve_register(set, "st0").is_none());
         let arm = InstructionSet::Arm64;
@@ -2663,27 +3381,6 @@ mod tests {
             resolve_register(InstructionSet::X86, "dh").unwrap().0,
             "edx"
         );
-    }
-
-    #[test]
-    fn a_register_is_searched_under_every_name_whose_write_reaches_its_bytes() {
-        // Measured: TTD matches a register's exact name, so `x8` skips a write to `w8`. Tracking
-        // the low byte of rax must therefore ask about rax, eax, ax and al — and not ah, whose
-        // write leaves al alone.
-        let views = register_views(InstructionSet::Amd64, "rax").unwrap();
-        let reaching: Vec<&str> = views
-            .iter()
-            .filter(|v| v.footprint.0 < 1 && 0 < v.footprint.1)
-            .map(|v| v.name.as_str())
-            .collect();
-        assert_eq!(reaching, ["rax", "eax", "ax", "al"]);
-        // The upper half of rax is reached by a 32-bit write, which zeroes it.
-        let upper: Vec<&str> = views
-            .iter()
-            .filter(|v| v.footprint.0 < 8 && 4 < v.footprint.1)
-            .map(|v| v.name.as_str())
-            .collect();
-        assert_eq!(upper, ["rax", "eax"]);
     }
 
     #[test]
@@ -2717,19 +3414,19 @@ mod tests {
     #[test]
     fn bytes_a_write_did_not_cover_are_still_traced() {
         // Four bytes asked about, a one-byte store found: the other three came from earlier.
-        let ins = instruction(
-            "mov",
-            vec![
-                memory(reg("rcx", "rcx", 8)),
-                Operand::Register(reg("al", "rax", 1)),
-            ],
-            Effect::Move,
-        );
+        // `mov [rcx],al`.
         let write = Read {
             address: 0x4001,
             size: 1,
         };
-        let hop = memory_hop(InstructionSet::Amd64, &ins, 0x4000, 4, write, &[]);
+        let hop = memory_hop(
+            InstructionSet::Amd64,
+            &x64(&[0x88, 0x01]),
+            0x4000,
+            4,
+            write,
+            &[],
+        );
         assert_eq!(hop.how, How::Stored);
         assert_eq!(
             hop.rest,
@@ -2748,16 +3445,22 @@ mod tests {
 
     #[test]
     fn a_store_of_an_immediate_is_a_constant() {
-        let ins = instruction(
-            "mov",
-            vec![memory(reg("rcx", "rcx", 8)), Operand::Immediate(5)],
-            Effect::Move,
-        );
+        // `mov byte ptr [rcx],5`, and `str wzr,[x0]`, whose source is the zero register.
         let write = Read {
             address: 0x10,
             size: 1,
         };
-        let hop = memory_hop(InstructionSet::Amd64, &ins, 0x10, 1, write, &[]);
+        let mov = x64(&[0xc6, 0x01, 0x05]);
+        let hop = memory_hop(InstructionSet::Amd64, &mov, 0x10, 1, write, &[]);
+        assert_eq!(hop.how, How::Constant);
+        let hop = memory_hop(
+            InstructionSet::Arm64,
+            &a64(0xb900_001f),
+            0x10,
+            1,
+            write,
+            &[],
+        );
         assert_eq!(hop.how, How::Constant);
     }
 
@@ -3009,16 +3712,9 @@ mod tests {
                 size: 1
             }]
         );
-        let x64 = instruction(
-            "xor",
-            vec![
-                Operand::Register(reg("al", "rax", 1)),
-                Operand::Immediate(0x5a),
-            ],
-            Effect::BitXor,
-        );
-        let al = resolve_register(InstructionSet::Amd64, "al").unwrap().1;
-        let hop = register_hop(InstructionSet::Amd64, &x64, "rax", 0, 1, &al, &[]);
+        let xor = x64(&[0x34, 0x5a]);
+        let al = x64_view("al");
+        let hop = register_hop(InstructionSet::Amd64, &xor, "rax", 0, 1, &al, &[]);
         assert_eq!(hop.how, How::Computed);
         assert_eq!(
             hop.inputs,
@@ -3187,14 +3883,651 @@ mod tests {
             hop.note.as_deref(),
             Some("also read `za`, which this does not trace")
         );
+        // `cmpxchg16b [rdi]` stores what two pairs of registers and the memory decide between them.
+        let ins = x64(&[0x48, 0x0f, 0xc7, 0x0f]);
+        let whole = Read {
+            address: 0x2000,
+            size: 16,
+        };
+        let hop = memory_hop(InstructionSet::Amd64, &ins, 0x2000, 8, whole, &[whole]);
+        assert_eq!((hop.how, hop.inputs.len()), (How::Computed, MAX_INPUTS));
+        assert_eq!(
+            hop.note.as_deref(),
+            Some("and from 1 more input(s), not followed")
+        );
     }
 
     #[test]
-    fn an_access_value_is_sliced_to_the_bytes_traced() {
-        assert_eq!(slice_value(0x4433_2211, 1, 2, 4), Some(0x3322));
-        assert_eq!(slice_value(0x46, 0, 1, 1), Some(0x46));
-        assert_eq!(slice_value(0x46, 0, 2, 1), None);
-        assert_eq!(slice_value(u64::MAX, 0, 8, 8), Some(u64::MAX));
+    fn a_result_that_depends_on_the_flags_says_so() {
+        use InstructionSet::{Amd64, Arm64, X86};
+        let also = Some("also read `flags`, which this does not trace");
+        let only = Some("from the processor's flags or state, which this does not trace");
+        for (set, ins, mnemonic, to, inputs, note) in [
+            (
+                Amd64,
+                x64(&[0x48, 0x0f, 0x44, 0xc1]),
+                "cmove",
+                "rax",
+                2,
+                also,
+            ),
+            (X86, x86(&[0x0f, 0x44, 0xc1]), "cmove", "eax", 2, also),
+            (Amd64, x64(&[0x48, 0x11, 0xc8]), "adc", "rax", 2, also),
+            (X86, x86(&[0xd1, 0xd0]), "rcl", "eax", 1, also),
+            (Amd64, x64(&[0x48, 0x01, 0xc8]), "add", "rax", 2, None),
+            (X86, x86(&[0x19, 0xc0]), "sbb", "eax", 0, only),
+            (Amd64, x64(&[0x0f, 0x94, 0xc0]), "sete", "rax", 0, only),
+            (Arm64, a64(0x9a89_1108), "csel", "x8", 2, also),
+            (Arm64, a64(0x9a87_24e7), "cinc", "x7", 1, also),
+            (Arm64, a64(0x9a02_0020), "adc", "x0", 2, also),
+            (Arm64, a64(0x8b02_0020), "add", "x0", 2, None),
+            (Arm64, a64(0x9a9f_37e0), "cset", "x0", 0, only),
+            (Arm64, a64(0x9a1f_03e0), "adc", "x0", 0, only),
+        ] {
+            assert_eq!(ins.mnemonic, mnemonic);
+            let (full, view) = resolve_register(set, to).unwrap();
+            let hop = register_hop(set, &ins, &full, 0, 1, &view, &[]);
+            assert_eq!(hop.how, How::Computed, "{mnemonic}");
+            assert_eq!(hop.inputs.len(), inputs, "{mnemonic}");
+            assert_eq!(hop.note.as_deref(), note, "{mnemonic}");
+        }
+        // `mul x0,xzr,xzr` depends on nothing at all.
+        let hop = register_hop(Arm64, &a64(0x9b1f_7fe0), "x0", 0, 1, &arm_view("x0"), &[]);
+        assert_eq!((hop.how, hop.note), (How::Constant, None));
+    }
+
+    fn at(sequence: u64, steps: u64) -> TtdPosition {
+        TtdPosition { sequence, steps }
+    }
+
+    /// One thread's timeline, written out by hand: what it ran, what a register held as each
+    /// instruction was about to run, and what TTD's own search answers.
+    struct Made {
+        set: InstructionSet,
+        full: String,
+        view: View,
+        /// Oldest first. A hunt starts from one of these, which it does not look at.
+        ran: Vec<(TtdPosition, Rc<Instruction>, Option<u64>)>,
+        /// TTD's answer by the position it is asked from. Asked from any other, the test fails.
+        answers: Vec<(TtdPosition, Option<TtdPosition>)>,
+        refuses: bool,
+        /// The replay cannot be stepped back over the start of a sequence.
+        stuck: bool,
+    }
+
+    impl Made {
+        fn of(set: InstructionSet, register: &str) -> Self {
+            let (full, view) = resolve_register(set, register).unwrap();
+            Self {
+                set,
+                full,
+                view,
+                ran: Vec::new(),
+                answers: Vec::new(),
+                refuses: false,
+                stuck: false,
+            }
+        }
+
+        /// Adds an instruction, with the whole register's value as it was about to run — or
+        /// nothing, for a register the engine cannot read.
+        fn ran(mut self, at: TtdPosition, ins: Instruction, held: impl Into<Option<u64>>) -> Self {
+            self.ran.push((at, Rc::new(ins), held.into()));
+            self
+        }
+
+        /// Asks about `width` bytes from `offset` instead of all the register's name covers.
+        fn only(mut self, offset: u32, width: u32) -> Self {
+            (self.view.offset, self.view.width) = (offset, width);
+            self
+        }
+
+        fn answering(mut self, from: TtdPosition, with: Option<TtdPosition>) -> Self {
+            self.answers.push((from, with));
+            self
+        }
+
+        fn row(&self, index: usize) -> TtdMemoryAccess {
+            let start = self.ran[index].0;
+            TtdMemoryAccess {
+                kind: TtdAccessKind::Execute,
+                address: index as u64,
+                size: 1,
+                value: 0,
+                instruction: index as u64,
+                thread_id: 1,
+                unique_thread_id: 1,
+                start,
+                end: start,
+            }
+        }
+
+        /// Who wrote the register last before the newest instruction, in a few words.
+        fn hunt(&self) -> String {
+            let before = self.ran.last().unwrap().0;
+            let hunt = Hunt {
+                timeline: self,
+                set: self.set,
+                full: &self.full,
+                offset: self.view.offset,
+                size: self.view.width,
+                before,
+                now: self.bytes(before).unwrap(),
+            };
+            match hunt.run().unwrap() {
+                Sought::Writer {
+                    position,
+                    view,
+                    note,
+                } => match note {
+                    Some(note) => format!("{} at {position}: {note}", view.name),
+                    None => format!("{} at {position}", view.name),
+                },
+                Sought::SystemCall(position) => format!("the call at {position}"),
+                Sought::Nothing => "nothing".into(),
+                Sought::Lost { at: Some(at), why } => format!("lost at {at}: {why}"),
+                Sought::Lost { at: None, why } => format!("lost: {why}"),
+            }
+        }
+    }
+
+    impl Timeline for Made {
+        fn ran(&self, sequence: u64, from: u64, to: u64) -> Result<Vec<TtdMemoryAccess>, Stop> {
+            Ok((0..self.ran.len())
+                .map(|index| self.row(index))
+                .filter(|row| {
+                    row.start.sequence == sequence && (from..to).contains(&row.start.steps)
+                })
+                .collect())
+        }
+
+        fn decode(&self, ran: &TtdMemoryAccess) -> Result<Rc<Instruction>, Stop> {
+            Ok(self.ran[ran.instruction as usize].1.clone())
+        }
+
+        fn previous(&self, position: TtdPosition) -> Result<Previous, Stop> {
+            if self.stuck {
+                return Ok(Previous::Unknown);
+            }
+            Ok((0..self.ran.len())
+                .rev()
+                .find(|&index| self.ran[index].0 < position)
+                .map_or(Previous::Nothing, |index| Previous::Ran(self.row(index))))
+        }
+
+        fn bytes(&self, position: TtdPosition) -> Result<Option<Vec<u8>>, Stop> {
+            let held = self.ran.iter().find(|row| row.0 == position).unwrap().2;
+            let part = self.view.offset as usize..(self.view.offset + self.view.width) as usize;
+            Ok(held.map(|held| held.to_le_bytes()[part].to_vec()))
+        }
+
+        fn search(&self, position: TtdPosition) -> Result<Searched, Stop> {
+            if self.refuses {
+                return Ok(Searched::Refused);
+            }
+            let answer = self.answers.iter().find(|(from, _)| *from == position);
+            let (_, answer) = answer.unwrap_or_else(|| panic!("TTD was asked from {position}"));
+            Ok(match answer {
+                None => Searched::Nothing,
+                Some(at) => Searched::Changed(
+                    self.row(self.ran.iter().position(|row| row.0 == *at).unwrap()),
+                ),
+            })
+        }
+    }
+
+    const NOP: &[u8] = &[0x90];
+    const SYSCALL: &[u8] = &[0x0f, 0x05];
+    /// `mov eax,22h`.
+    const EAX_22: &[u8] = &[0xb8, 0x22, 0, 0, 0];
+
+    #[test]
+    fn a_write_that_changed_nothing_is_still_the_last_one() {
+        // TTD's search answers 5:0 here, the last write that changed `eax`. It is not asked.
+        let made = Made::of(InstructionSet::Amd64, "eax")
+            .ran(at(5, 0), x64(EAX_22), 0x11)
+            .ran(at(5, 1), x64(NOP), 0x22)
+            .ran(at(5, 2), x64(EAX_22), 0x22)
+            .ran(at(5, 3), x64(NOP), 0x22)
+            .ran(at(5, 4), x64(NOP), 0x22);
+        assert_eq!(made.hunt(), "eax at 5:2");
+    }
+
+    #[test]
+    fn a_write_to_other_bytes_of_the_register_is_passed_over() {
+        // `mov ah,66h` after `mov al,55h`, asked of each half.
+        let halves = |register| {
+            Made::of(InstructionSet::Amd64, register)
+                .ran(at(5, 0), x64(&[0xb0, 0x55]), 0)
+                .ran(at(5, 1), x64(&[0xb4, 0x66]), 0x55)
+                .ran(at(5, 2), x64(NOP), 0x6655)
+        };
+        assert_eq!(halves("al").hunt(), "al at 5:0");
+        assert_eq!(halves("ah").hunt(), "ah at 5:1");
+        // And a 32-bit write reaches the bytes it cleared.
+        let upper = Made::of(InstructionSet::Amd64, "rax")
+            .only(4, 4)
+            .ran(at(5, 0), x64(EAX_22), 0xffff_0000_0000)
+            .ran(at(5, 1), x64(&[0xb0, 0x55]), 0x22)
+            .ran(at(5, 2), x64(NOP), 0x55);
+        assert_eq!(upper.hunt(), "eax at 5:0");
+    }
+
+    /// `eax` written once at the start of a sequence, and then `count` instructions that leave it.
+    fn long_ago(count: u64) -> Made {
+        let made = Made::of(InstructionSet::Amd64, "eax").ran(at(5, 0), x64(EAX_22), 0x11);
+        (1..=count).fold(made, |made, step| made.ran(at(5, step), x64(NOP), 0x22))
+    }
+
+    #[test]
+    fn ttd_is_asked_only_past_what_was_read_and_never_where_it_cannot_see() {
+        // The writer is among the instructions read.
+        assert_eq!(long_ago(LOOK).hunt(), "eax at 5:0");
+        // It is not here. The queries are of 64, 256 and 1,024 steps, so the oldest one read is
+        // that many back, and the step TTD is asked from is the one after it.
+        let count = LOOK * 4;
+        let oldest = count - (64 + 256 + 1024);
+        let made = long_ago(count).answering(at(5, oldest + 1), Some(at(5, 0)));
+        assert_eq!(
+            made.hunt(),
+            "eax at 5:0: found by TTD's search, which passes over a write that changed nothing"
+        );
+        let made = long_ago(count).answering(at(5, oldest + 1), None);
+        assert_eq!(made.hunt(), "nothing");
+    }
+
+    #[test]
+    fn an_answer_about_other_bytes_sends_the_hunt_further_back() {
+        // TTD is asked about `rax` for its upper half, and answers a write to `al`.
+        let mut made = Made::of(InstructionSet::Amd64, "rax")
+            .only(4, 4)
+            .ran(at(5, 0), x64(EAX_22), 0xffff_0000_0000)
+            .ran(at(5, 1), x64(&[0xb0, 0x55]), 0x22);
+        let count = LOOK * 4;
+        for step in 2..=count {
+            made = made.ran(at(5, step), x64(NOP), 0x55);
+        }
+        let made = made.answering(at(5, count - 1344 + 1), Some(at(5, 1)));
+        // `mov eax,22h` cleared it, and is then found by reading: there is nothing to say of
+        // TTD's search.
+        assert_eq!(made.hunt(), "eax at 5:0");
+    }
+
+    #[test]
+    fn an_answer_that_is_not_earlier_ends_the_hunt() {
+        // Measured: from the first step of a sequence, TTD can name a later position. Taken, the
+        // hunt would go round for as long as its clock let it.
+        for answered in [at(9, 0), at(9, 1)] {
+            let made = Made::of(InstructionSet::Amd64, "ecx")
+                .ran(at(9, 0), x64(NOP), 7)
+                .ran(at(9, 1), x64(NOP), 7);
+            let mut made = made.answering(at(9, 1), Some(answered));
+            made.stuck = true;
+            let said = made.hunt();
+            assert!(said.contains("which is not before it"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_register_changed_between_two_sequences_was_changed_by_the_kernel() {
+        // `rcx` as it is after the last instruction of one sequence and at the start of the next.
+        let across = |last: Instruction, before: u64, after: u64| {
+            Made::of(InstructionSet::Amd64, "rbx")
+                .ran(at(5, 0), x64(&[0x48, 0x89, 0xc3]), 0)
+                .ran(at(5, 1), last, before)
+                .ran(at(8, 0), x64(NOP), after)
+                .ran(at(8, 1), x64(NOP), after)
+        };
+        // By the call that was made there.
+        assert_eq!(across(x64(SYSCALL), 1, 2).hunt(), "the call at 5:1");
+        assert_eq!(across(x64(SYSCALL), 1, 1).hunt(), "rbx at 5:0");
+        // By no instruction of the program's, where there was no call. It is not named as one.
+        let said = across(x64(NOP), 1, 2).hunt();
+        assert!(
+            said.starts_with("lost: `rbx` changed after the instruction at 5:1"),
+            "{said}"
+        );
+        assert_eq!(across(x64(NOP), 1, 1).hunt(), "rbx at 5:0");
+    }
+
+    #[test]
+    fn a_system_calls_result_is_the_calls_whatever_it_was_before() {
+        let called = |register, before: u64, after: u64| {
+            Made::of(InstructionSet::Amd64, register)
+                .ran(at(5, 0), x64(EAX_22), 0)
+                .ran(at(6, 0), x64(SYSCALL), before)
+                .ran(at(7, 0), x64(NOP), after)
+        };
+        assert_eq!(called("rax", 0x22, 0).hunt(), "the call at 6:0");
+        // Success is 0, and so was the service's number.
+        assert_eq!(called("rax", 0, 0).hunt(), "the call at 6:0");
+        // The processor itself leaves the return address in `rcx`, which the decoder lists.
+        assert_eq!(called("rcx", 1, 2).hunt(), "rcx at 6:0");
+        let far = [0xea, 0x78, 0x56, 0x34, 0x12, 0x33, 0];
+        let wow = Made::of(InstructionSet::X86, "eax")
+            .ran(at(6, 0), x86(&far), 0x55)
+            .ran(at(7, 0), x86(NOP), 0x55);
+        assert_eq!(wow.hunt(), "the call at 6:0");
+    }
+
+    #[test]
+    fn a_register_that_cannot_be_read_is_not_followed_past_a_call() {
+        // `vmovdqu ymm3,[rcx]`, then a call the kernel may have changed `ymm3` in.
+        let load = [0xc5, 0xfe, 0x6f, 0x19];
+        let across = |last: &[u8]| {
+            let mut made = Made::of(InstructionSet::Amd64, "ymm3")
+                .ran(at(5, 0), x64(&load), None)
+                .ran(at(5, 1), x64(last), None)
+                .ran(at(8, 0), x64(NOP), None);
+            made.refuses = true;
+            made.hunt()
+        };
+        assert_eq!(across(NOP), "ymm3 at 5:0");
+        let said = across(SYSCALL);
+        assert!(
+            said.starts_with("lost at 5:1: the kernel may have changed `ymm3`"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_register_ttd_does_not_search_says_how_far_it_was_looked_for() {
+        let mut made = Made::of(InstructionSet::Amd64, "ymm3");
+        for step in 0..=LOOK * 4 {
+            made = made.ran(at(5, step), x64(NOP), None);
+        }
+        made.refuses = true;
+        assert_eq!(
+            made.hunt(),
+            "lost: TTD's search does not cover `ymm3`, and none of the 1344 instructions this \
+             thread ran before 5:1000 wrote it"
+        );
+    }
+
+    #[test]
+    fn a_change_that_no_listed_write_made_is_not_put_on_an_older_one() {
+        // `mov eax,22h` left 22h. Something the decoder lists nowhere made it 33h.
+        let made = Made::of(InstructionSet::Amd64, "eax")
+            .ran(at(5, 0), x64(EAX_22), 0x11)
+            .ran(at(5, 1), x64(NOP), 0x22)
+            .ran(at(5, 2), x64(NOP), 0x33);
+        let said = made.hunt();
+        assert!(
+            said.starts_with("lost: `eax` changed between 5:1 and 5:2"),
+            "{said}"
+        );
+        // The same where the writer is the last of its sequence.
+        let made = Made::of(InstructionSet::Amd64, "eax")
+            .ran(at(5, 0), x64(EAX_22), 0x11)
+            .ran(at(8, 0), x64(NOP), 0x22)
+            .ran(at(8, 1), x64(NOP), 0x33);
+        let said = made.hunt();
+        assert!(
+            said.starts_with("lost: `eax` changed between 8:0 and 8:1"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_threads_first_instruction_has_nothing_before_it() {
+        let made = Made::of(InstructionSet::Amd64, "rcx").ran(at(0x74, 0), x64(NOP), 9);
+        assert_eq!(made.hunt(), "nothing");
+    }
+
+    #[test]
+    fn going_back_over_a_system_call_counts_for_more_than_an_instruction() {
+        // `mov rbx,rax`, and then two hundred times round a loop of one instruction and one call.
+        // Each time counts for 65, so TTD is asked after sixteen of them — where reading back to
+        // the start would find the same writer, some two hundred steps back of the replay later.
+        let mut made =
+            Made::of(InstructionSet::Amd64, "rbx").ran(at(0, 0), x64(&[0x48, 0x89, 0xc3]), 0);
+        for call in 1..=200 {
+            made = made
+                .ran(at(call, 0), x64(NOP), 7)
+                .ran(at(call, 1), x64(SYSCALL), 7);
+        }
+        let made = made
+            .ran(at(201, 0), x64(NOP), 7)
+            .answering(at(201 - 16, 1), Some(at(0, 0)));
+        let said = made.hunt();
+        assert!(
+            said.starts_with("rbx at 0:0: found by TTD's search"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_vector_instruction_that_was_not_decoded_is_passed_over_only_for_another_register() {
+        // `ldr q16,[x0]`, `movi v16.16b,#0`, and `mov w8,w9` where the walk starts. The decoder
+        // does not take the second apart, and it is what cleared `v16`.
+        let (load, clear) = (0x3dc0_0010, 0x4f00_e410);
+        assert!(undecoded(&a64(clear)));
+        let cleared = |register, load| {
+            let mut made = Made::of(InstructionSet::Arm64, register)
+                .ran(at(5, 0), a64(load), None)
+                .ran(at(5, 1), a64(clear), None)
+                .ran(at(5, 2), a64(0x2a09_03e8), None);
+            made.refuses = true;
+            made.hunt()
+        };
+        let said = cleared("q16", load);
+        assert_eq!(
+            said,
+            "lost at 5:1: this instruction was not decoded, and may be what wrote `q16`"
+        );
+        // The same load of `q17`, which that instruction does not name.
+        assert_eq!(cleared("q17", load + 1), "q17 at 5:0");
+        // And it does not reach a general register, whose bytes need not be readable to say so.
+        assert_eq!(cleared("x1", 0xf940_0001), "x1 at 5:0");
+    }
+
+    #[test]
+    fn a_register_is_searched_for_under_the_names_that_find_its_bytes() {
+        let names = |set, name: &str| {
+            let (full, view) = resolve_register(set, name).unwrap();
+            searched_names(set, &full, view.offset, view.width)
+        };
+        // Measured on ARM64: `x8` does not see a write to `w8`, so both are asked for either.
+        assert_eq!(names(InstructionSet::Arm64, "w8"), ["x8", "w8"]);
+        // On x64 a name sees any write to its bytes, so the narrowest that covers them is enough.
+        let x64 = InstructionSet::Amd64;
+        assert_eq!(names(x64, "al"), ["al"]);
+        assert_eq!(names(x64, "ah"), ["ah"]);
+        assert_eq!(names(x64, "ax"), ["ax"]);
+        assert_eq!(searched_names(x64, "rax", 1, 2), ["eax"]);
+        assert_eq!(searched_names(x64, "rax", 4, 1), ["rax"]);
+        // Of a vector register it watches the low eight bytes, by the SSE name.
+        assert_eq!(searched_names(x64, "zmm3", 0, 8), ["xmm3"]);
+        assert!(searched_names(x64, "zmm3", 8, 1).is_empty());
+        assert!(names(x64, "xmm3").is_empty());
+    }
+
+    /// Memory as a replay shows it: the positions there are, and the bytes at 1000h from each of
+    /// some of them on. And what TTD says of the writes to it: where each was, by its list, and
+    /// the one its search answers.
+    struct Told {
+        there: Vec<TtdPosition>,
+        held: Vec<(TtdPosition, &'static [u8])>,
+        stands: std::cell::Cell<TtdPosition>,
+        written: Vec<TtdPosition>,
+        searched: Option<TtdPosition>,
+    }
+
+    fn wrote(position: TtdPosition) -> Wrote {
+        let covering = Read {
+            address: 0x1000,
+            size: 1,
+        };
+        Wrote { position, covering }
+    }
+
+    impl Memory for Told {
+        fn search(&self, _: u64, _: u64) -> Result<Option<Wrote>, Stop> {
+            Ok(self.searched.map(wrote))
+        }
+
+        fn listed(
+            &self,
+            _: u64,
+            _: u64,
+            from: TtdPosition,
+            to: TtdPosition,
+        ) -> Result<Option<Wrote>, Stop> {
+            assert!(from < to, "TTD refuses the empty range [{from}, {to})");
+            let last = self.written.iter().rfind(|at| (from..to).contains(at));
+            Ok(last.copied().map(wrote))
+        }
+
+        fn arrive(&self, position: TtdPosition) -> Result<TtdPosition, Stop> {
+            let next = self.there.iter().find(|there| **there >= position);
+            self.stands.set(*next.expect("a seek past the end"));
+            Ok(self.stands.get())
+        }
+
+        fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+            let from = address as usize - 0x1000;
+            let shown = self
+                .held
+                .iter()
+                .rfind(|(from, _)| *from <= self.stands.get());
+            shown.map(|(_, bytes)| bytes[from..from + size].to_vec())
+        }
+    }
+
+    /// What is said of all the bytes at 1000h at C:4, the last recorded write to them being at 5:3.
+    fn supplied(held: &[(TtdPosition, &'static [u8])]) -> Option<Traced> {
+        let told = Told {
+            // Nothing ran in sequences 7 and 8, so a seek there goes on to 9.
+            there: [
+                (5, 3),
+                (5, 4),
+                (6, 0),
+                (9, 0),
+                (0xa, 0),
+                (0xb, 0),
+                (0xc, 0),
+                (0xc, 4),
+            ]
+            .map(|(sequence, steps)| at(sequence, steps))
+            .to_vec(),
+            held: held.to_vec(),
+            stands: std::cell::Cell::new(at(0xc, 4)),
+            written: Vec::new(),
+            searched: None,
+        };
+        let now = held.last().unwrap().1;
+        unrecorded_write(&told, 0x1000, now, at(5, 3), at(0xc, 4)).unwrap()
+    }
+
+    #[test]
+    fn a_write_that_came_after_a_read_is_not_where_it_got_its_bytes() {
+        // What is said of a read at 40:0, of writes TTD lists, from what its search answers.
+        let last = |written: &[TtdPosition], searched| {
+            let told = Told {
+                there: Vec::new(),
+                held: Vec::new(),
+                stands: std::cell::Cell::new(at(0x40, 0)),
+                written: written.to_vec(),
+                searched: Some(searched),
+            };
+            let found = last_write(&told, 0x1000, 1, at(0x40, 0)).unwrap();
+            found.map(|wrote| wrote.position)
+        };
+        let written = [at(2, 9), at(0x31, 7), at(0x31, 8), at(0x40, 0), at(0x40, 3)];
+        assert_eq!(last(&written, at(0x31, 8)), Some(at(0x31, 8)));
+        // The write three steps on, and the one the reading instruction makes itself.
+        assert_eq!(last(&written, at(0x40, 3)), Some(at(0x31, 8)));
+        assert_eq!(last(&written, at(0x40, 0)), Some(at(0x31, 8)));
+        // The first there ever was, and none.
+        assert_eq!(last(&[at(0, 0), at(0x40, 3)], at(0x40, 3)), Some(at(0, 0)));
+        assert_eq!(last(&[at(0x40, 3)], at(0x40, 3)), None);
+    }
+
+    #[test]
+    fn bytes_the_last_recorded_write_did_not_leave_are_not_traced_to_it() {
+        // A buffer cleared to 11h at 5:3 and filled by a call's `MZ`.
+        let filled = supplied(&[(at(5, 4), b"\x11\x11"), (at(0xa, 0), b"MZ")]).unwrap();
+        assert_eq!(filled.hop.how, How::UnrecordedWrite);
+        assert_eq!(filled.value, Some(0x5a4d));
+        assert!(
+            filled.writer.is_none() && filled.hop.inputs.is_empty() && filled.hop.rest.is_empty()
+        );
+        let note = filled.hop.note.unwrap();
+        assert!(note.contains("at 5:3, left other bytes"), "{note}");
+        assert!(
+            note.contains("shows these at A:0 and not yet at 9:0"),
+            "{note}"
+        );
+        // The write left what is there now, so it is what wrote it.
+        assert!(supplied(&[(at(5, 4), b"\x11\x11")]).is_none());
+    }
+
+    #[test]
+    fn only_the_bytes_that_changed_are_put_down_to_an_unrecorded_write() {
+        let part = supplied(&[(at(5, 4), b"abcdef"), (at(0xb, 0), b"abXdYf")]).unwrap();
+        assert_eq!(part.value, Some(u64::from_le_bytes(*b"XdY\0\0\0\0\0")));
+        // The others are still that write's, or an older one's.
+        let memory = |address, size| Loc::Memory { address, size };
+        assert_eq!(part.hop.rest, [memory(0x1000, 2), memory(0x1005, 1)]);
+        let note = part.hop.note.unwrap();
+        assert!(
+            note.contains("left others in the 3 byte(s) at 0x0000000000001002"),
+            "{note}"
+        );
+        assert!(
+            note.contains("shows these at B:0 and not yet at A:0"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn where_bytes_first_show_is_found_wherever_seeks_arrive() {
+        // Shown from the sequence after the write, from one a missed seek passed over, and from
+        // the last.
+        for (from, note) in [
+            (at(6, 0), "shows these at 6:0 and not yet at 5:4"),
+            (at(9, 0), "shows these at 9:0 and not yet at 6:0"),
+            (at(0xc, 0), "shows these at C:0 and not yet at B:0"),
+            (at(0xc, 4), "shows these at C:4 and not yet at C:0"),
+        ] {
+            let found = supplied(&[(at(5, 4), b"\x11"), (from, b"M")]).unwrap();
+            let said = found.hop.note.unwrap();
+            assert!(said.contains(note), "{said}");
+        }
+    }
+
+    #[test]
+    fn an_instruction_is_the_one_that_ran_only_if_its_bytes_are() {
+        let recorded = |code: &[u8]| {
+            let mut value = [0; 8];
+            let most = code.len().min(8);
+            value[..most].copy_from_slice(&code[..most]);
+            let mut row = Made::of(InstructionSet::Amd64, "rax")
+                .ran(at(5, 0), x64(NOP), None)
+                .row(0);
+            (row.size, row.value) = (code.len() as u64, u64::from_le_bytes(value));
+            row
+        };
+        let amd64 = InstructionSet::Amd64;
+        assert!(is_what_ran(amd64, &x64(EAX_22), &recorded(EAX_22)));
+        // A byte of it patched since, and an instruction that begins with the same one.
+        assert!(!is_what_ran(
+            amd64,
+            &x64(EAX_22),
+            &recorded(&[0xb8, 0x23, 0, 0, 0])
+        ));
+        assert!(!is_what_ran(amd64, &x64(NOP), &recorded(&[0x90, 0x90])));
+        // `mov rax,1122334455667788h`, of which TTD keeps the first eight bytes of ten.
+        let long = [0x48, 0xb8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11];
+        assert!(is_what_ran(amd64, &x64(&long), &recorded(&long)));
+        let word = 0xf940_0001u32;
+        let arm = InstructionSet::Arm64;
+        assert!(is_what_ran(arm, &a64(word), &recorded(&word.to_le_bytes())));
+        assert!(!is_what_ran(
+            arm,
+            &a64(word + 1),
+            &recorded(&word.to_le_bytes())
+        ));
     }
 
     #[test]

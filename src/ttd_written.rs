@@ -41,11 +41,12 @@
 //!
 //! The bytes a row ran were produced, byte by byte, by the last recorded write to each before it
 //! ran, so a writer whose bytes were all overwritten first is not named. Where a patch rewrites
-//! part of an instruction — an x86 `mov`'s immediate and not its opcode — the instruction's new
-//! version names both the patch and the earlier writer of the byte it left; on ARM64 a patch
-//! rewrites whole instructions, and the fixture's second version names the patch alone. Only
-//! ARM64 is measured: an `ec` row there is one four-byte instruction, and that an x86 row is one
-//! instruction of its own length is assumed.
+//! part of an instruction — an x86 `mov`'s immediate and not its opcode, as in the fixture on x64
+//! and x86 — the instruction's new version names both the patch and the earlier writer of the byte
+//! it left; on ARM64 a patch rewrites whole instructions, and the fixture's second version names
+//! the patch alone. An `ec` row is one instruction: four bytes on ARM64, and on x64 and x86 the
+//! length of the instruction at its address, for each of 6,399 rows of two recordings
+//! (2026-12-30).
 
 use std::collections::BTreeMap;
 
