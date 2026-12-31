@@ -3073,8 +3073,9 @@ pub struct DebugBatchArgs {
 /// Whether an operand may legitimately contain a double quote.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Quotes {
-    /// Only `dx`, whose data-model expressions use quoted string literals as a matter of
-    /// course (`@$cursession.TTD.Calls("ntdll!Nt*")`).
+    /// `dx`, whose data-model expressions use quoted string literals as a matter of course
+    /// (`@$cursession.TTD.Calls("ntdll!Nt*")`), and `ttd_calls`, whose function may be a C++
+    /// literal operator, `operator "" _km`, and is put inside no quotes by anything.
     Allowed,
     /// Everywhere else. A quote either escapes a string literal this server wrapped around
     /// the operand, or — for a `bp` location — opens a *breakpoint command string*, which
@@ -3099,8 +3100,8 @@ pub(crate) enum Quotes {
 /// separator costs nothing real: `execute` exists for anything that genuinely needs to
 /// chain, and it is annotated and handle-checked accordingly.
 ///
-/// Quotes are refused everywhere except `dx` — see [`Quotes`] for why a quote is never a
-/// legitimate part of an address, symbol, device name or breakpoint location.
+/// Quotes are refused except where [`Quotes::Allowed`] says, which has why a quote is never a
+/// legitimate part of an address, device name or breakpoint location.
 pub(crate) fn reject_command_breakers(
     field: &str,
     value: &str,
@@ -8038,6 +8039,12 @@ impl WindbgServer {
         &self,
         Parameters(args): Parameters<TtdCallsArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        // The query is typed, and its text still reaches a command: TTD runs `x /v <pattern>` for
+        // one it cannot evaluate. Unscreened, `kernelbase!WriteFil[e]; r $t0 = 0x5678` set `$t0`,
+        // from a tool annotated read-only.
+        if let Err(e) = reject_command_breakers("function", &args.function, Quotes::Allowed) {
+            return typed_error(ErrorCategory::InvalidArgument, e, args.session_id);
+        }
         let patterns = ttd_call_patterns(&args.function);
         if patterns.is_empty() {
             return typed_error(
@@ -12059,12 +12066,12 @@ mod tests {
         }
     }
 
-    /// A quote is refused everywhere except `dx`, for two separate reasons.
+    /// A quote is refused except in `dx` and `ttd_calls`, for two separate reasons.
     #[test]
-    fn operands_may_not_carry_quotes_except_in_dx() {
+    fn operands_may_not_carry_quotes_except_in_dx_and_ttd_calls() {
         // Escaping the string literal this server wrapped around the operand.
         assert!(
-            reject_command_breakers("function", "nt!*\") ; .detach //", Quotes::Rejected).is_err()
+            reject_command_breakers("address", "nt!*\") ; .detach //", Quotes::Rejected).is_err()
         );
 
         // Opening a `bp` command string, which WinDbg runs on every hit — a target swap
@@ -12086,6 +12093,10 @@ mod tests {
                 Quotes::Allowed
             )
             .is_ok()
+        );
+        // And a literal operator has them in its name.
+        assert!(
+            reject_command_breakers("function", "probe!operator \"\" _km", Quotes::Allowed).is_ok()
         );
         // Even there, a separator still ends the command.
         assert!(
@@ -12113,9 +12124,9 @@ mod tests {
             );
         }
         assert!(
-            reject_command_breakers("function", "kernelbase!CreateFileW", Quotes::Rejected).is_ok()
+            reject_command_breakers("function", "kernelbase!CreateFileW", Quotes::Allowed).is_ok()
         );
-        assert!(reject_command_breakers("function", "ntdll!Nt*", Quotes::Rejected).is_ok());
+        assert!(reject_command_breakers("function", "ntdll!Nt*", Quotes::Allowed).is_ok());
     }
 
     /// The other half of item 107: an argument that is well-named and *ill-formed*.

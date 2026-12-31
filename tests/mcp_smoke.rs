@@ -5038,6 +5038,59 @@ fn a_reference_scan_with_a_malformed_target_is_refused_before_a_session_is_neede
     );
 }
 
+/// An operand that ends up in a debugger command's text is screened by the tool that takes it. The
+/// function that screens has tests of its own, and they do not say who calls it: `ttd_calls` lost
+/// its screen when its query stopped being `dx` text, and a `;` in it then ran a second command.
+///
+/// The refusal comes before a session is looked for, so none is needed here. It names the operand,
+/// which an answer about the missing session does not.
+#[test]
+fn an_operand_that_would_start_a_second_command_is_refused_by_its_own_tool() {
+    let mut server = Server::started();
+    for (tool, operand, other) in [
+        ("disassemble", "address", json!({})),
+        ("dx", "expression", json!({})),
+        ("ttd_calls", "function", json!({})),
+        ("set_breakpoint", "expression", json!({})),
+        ("run_to_address", "address", json!({})),
+        ("goto_position", "position", json!({})),
+        ("walk_memory", "start", json!({})),
+        ("driver_object", "name", json!({})),
+        ("device_object", "device", json!({})),
+        ("irp_stack", "irp", json!({})),
+        ("ioctl_trace", "dispatch", json!({})),
+        ("ioctl_map", "dispatch", json!({})),
+        ("xrefs_to", "address", json!({})),
+        (
+            "reachable_from_dispatch",
+            "from",
+            json!({ "address": "nt!KeBugCheckEx" }),
+        ),
+    ] {
+        for separator in ["; ", "\n", "\r"] {
+            let mut arguments = other.clone();
+            arguments[operand] = json!(format!("nt!KeBugCheckE[x]{separator}.detach"));
+            let refused = server.call_tool(tool, arguments, STEP);
+            assert!(is_tool_error(&refused), "{tool}: {refused}");
+            let text = text_of(&refused["result"]);
+            assert!(
+                text.contains(&format!("`{operand}` contains")),
+                "{tool} did not refuse a {separator:?} in `{operand}`: {text}"
+            );
+        }
+    }
+
+    // What the screen must let through: a wildcard, and a literal operator, whose name has quotes.
+    for function in ["ntdll!Nt*", "probe!operator \"\" _km"] {
+        let answered = server.call_tool("ttd_calls", json!({ "function": function }), STEP);
+        let text = text_of(&answered["result"]);
+        assert!(
+            !text.contains("`function`"),
+            "`{function}` is a function: {text}"
+        );
+    }
+}
+
 /// The managed group's two caller-controlled SOS fragments are settled before routing. The type
 /// filter is the only one interpolated into a command; the object address is parsed to `u64`
 /// before it crosses the worker boundary, so neither can smuggle a second extension command.
