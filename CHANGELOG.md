@@ -52,8 +52,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asked; and a write TTD names is not taken where it comes after the read, where the replay's
   memory shows other bytes since, or where the status of an ARM64 exclusive store says that it was
   not made, which TTD lists all the same. A return address that an ARM64 function signed before it
-  saved it is followed to the call. Measured on recordings of ARM64, x64 and 32-bit x86
-  programs. Replay is put back where it was.
+  saved it is followed to the call, and a byte that ARM64's `memcpy` moved through vector registers
+  as that one byte. Measured on recordings of ARM64, x64 and 32-bit x86 programs. Replay is put back
+  where it was.
 - **`ttd_console` reads back what a recorded program printed** (`FOLLOWUPS.md` item 145): every
   `WriteFile`, `WriteConsoleA` and `WriteConsoleW` call, read at the position it was made and
   attributed to standard output or standard error by the handles the process held then, in trace

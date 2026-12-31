@@ -214,6 +214,7 @@ reads — so the entry records the split as it was measured.
 - [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct--done-2026-12-31-dbgscope220) — [dbgscope] Its TTD methods pass on answers this server has to correct — done (2026-12-31, dbgscope#220)
 - [Item 153](#153-windbg-mcp-ttd_origin-stops-at-arm64-registers-it-could-follow--done-2026-12-31) — [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow — done (2026-12-31)
 - [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls--done-2026-12-31) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls — done (2026-12-31)
+- [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored--done-2026-12-31-dbgscope221) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — done (2026-12-31, dbgscope#221)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12880,3 +12881,41 @@ gives TTD the pattern wherever the list was cut.
 
 **Left for items of their own:** two faults in dbgscope's `ttd_calls` (154, 155), a breakpoint on a name
 its module does not have (156), and the other tools that take a name (157).
+
+## 152. [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — **done** (2026-12-31, dbgscope#221)
+
+**What it was filed for.** A byte that `st1` stored was said to be computed from all of each register it
+lists, and it is one byte of one of them. ARM64's `memcpy` copies with `ld1` and `st1`, so a walk came
+out of it with up to 64 bytes to follow where it was asked about one. What one lane, `st2` to `st4`, `ld2`
+to `ld4`, `dup`, `ins`, `umov` and `smov` move was said to be computed too. And `mov v1.16b,v0.16b` was
+not decoded, so a walk ended there.
+
+**What is said of them now:**
+
+- **A byte that one of these moved is traced to the byte it was**, in a register or in memory. Several
+  bytes are traced to the parts they came from, four at most. All sixteen that `ld2 {v0.16b,v1.16b},[x0]`
+  puts in a register lie apart, so those are `computed` from the range that holds them, and a note says
+  which elements of it they are.
+- **A write to one element keeps the others**, so what is in those is looked for in an older
+  instruction.
+- **What a load read when its list runs on from `v31` to `v0` is worked out from its base.** TTD listed no
+  read for such an `ld1`, `ld2` or `ld4`, and no write for such an `st1`, `st2` or `st4`.
+
+dbgscope says which elements an instruction names, as `Operand::Vector`, where it gave some of them as
+text and the others not at all. It decodes that `mov`, and three more copies between vector registers that
+it had left unread. And it no longer takes twelve words in the code of an ARM64 kernel for loads or stores
+of a lane: the processor refuses such encodings, and one of the twelve is the text `ad M`.
+
+**In the recording of `rustfmt` it was filed with**, the walk that took 21 steps takes 5, and the one that
+had not finished in 32 takes 8. Twelve walks from bytes that `memcpy`'s two stores of 64 left all reached
+an end, eleven of them in the default 32 steps. Of five made with the code before, one had reached it in 64.
+
+**How it was checked.** An ARM64 processor was given 10,926 encodings of these instructions. It ran 4,557,
+each four times from random registers and memory, and refused the others. What the server's own code said
+of every byte they wrote was right. The recording check found nothing wrong in nine ARM64 recordings of
+eight programs: 33,025 instructions, 806 searches and 182 loads. One is of `arm64_accesses.rs`, which
+now runs the forms it had left out. Thirty rules were broken one at a time, and a unit test failed for
+each. Eight of those were broken for the recording check too, and it failed for each. In the kernel that
+dbgscope checks its decoder against, all 989 lanes and lists are where WinDbg prints them.
+
+**What was not.** None of this was run on x64 or x86, of which the server says what it said before.
