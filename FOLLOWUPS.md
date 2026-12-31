@@ -93,7 +93,7 @@ reopen it). An unmarked line is simply open.
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 - [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
-- [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
+- [Item 150](#150-windbg-mcp-ttd_origin-gets-some-stores-wrong-on-arm64-and-its-register-search-has-not-run-there-since-it-was-rewritten) — [windbg-mcp] `ttd_origin` gets some stores wrong on ARM64, and its register search has not run there since it was rewritten
 - [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct) — [dbgscope] Its TTD methods pass on answers this server has to correct
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
@@ -2535,14 +2535,32 @@ is answered. Until then a `*` after the name is enough, which is what the tier's
 **Where it picks up:** `calls` in `src/ttd_analysis.rs`, which hands the patterns on, and the registry
 query in `calls_decodes_what_a_known_api_was_passed_and_returned`.
 
-## 150. [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
+## 150. [windbg-mcp] `ttd_origin` gets some stores wrong on ARM64, and its register search has not run there since it was rewritten
 
-**Repo:** `windbg-mcp`. **Origin:** closing item 142, 2026-12-30.
+**Repo:** `windbg-mcp`. **Origin:** closing item 142, 2026-12-30, and answering its review.
 
-Item 142 closed on an x64 host, and what that host showed replaced the way a register's writer is
-found on every architecture. ARM64 passed the TTD tier with the code before. With this code it is
-type-checked and unit-tested, and no ARM64 program has been traced by it, because TTD on an x64 host
-does not record one. What the search takes for granted there, from x64 and x86 or from A64's encodings:
+**The stores.** `memory_store` takes each register that an ARM64 store names outside its memory operand
+to fill its own part of what is written, in order. That is right for `str`, `stp` and `swp`, and wrong
+for at least these:
+
+- **`stxr`, `stlxr`, `stxp` and `stlxp`** name the status they return first, and the data after it. Rust
+  makes its atomics of these by default on ARM64 Windows. The status itself is said to be loaded from
+  memory if TTD records a read there.
+- **`cas` and `casp`** name what memory is compared with first, and the data after it.
+- **`ldadd`, `stadd` and the rest of that family** are said to store their register alone. What was in
+  memory goes into the result too.
+- **`st1` to `st4`**, where the address steps by a register, are said to store that register.
+- **`dc zva`** is said to store the address of the block it clears. It stores zero.
+
+Decoding each and asking about every byte showed it (2026-12-31), with no recording needed. The rule
+came with the tool, and no test covers any of these. The recording check compares the bytes, so it
+should report the ones it samples.
+
+**The register search.** Item 142 closed on an x64 host, and what that host showed replaced the way a
+register's writer is found on every architecture. ARM64 passed the TTD tier with the code before. With
+this code it is type-checked and unit-tested, and no ARM64 program has been traced by it, because TTD on
+an x64 host does not record one. What the search takes for granted there, from x64 and x86 or from A64's
+encodings:
 
 - Between two instructions of one sequence nothing but the first changes a register. The decoder's
   lists of what an instruction writes were held against A64's encodings, which says nothing of what
@@ -2556,11 +2574,14 @@ does not record one. What the search takes for granted there, from x64 and x86 o
 The origin test also has two assertions ARM64 has not run: `x0` after `NtCreateFile` is a
 `system_call` step, and the byte `ReadFile` put over a zeroed buffer an `unrecorded_write`.
 
-**What would close it:** on the ARM64 bench, the TTD tier and the recording check
+**What would close it:** the stores given their own inputs, with a test of each kind, which any host can
+do. Then, on the ARM64 bench, the TTD tier and the recording check
 ([`docs/smoke-test.md`](docs/smoke-test.md), *Holding `ttd_origin` to a recording*), both green or fixed
-until they are, and the last of the four measured. The changelog's sentence about ARM64 then goes.
+until they are, and the last of the search's four assumptions measured. The changelog's sentence about
+ARM64 then goes.
 
-**Where it picks up:** `Hunt` and `Replay` in `src/ttd_analysis.rs`.
+**Where it picks up:** in `src/ttd_analysis.rs`, `memory_store` and `load_slot` for the stores, and `Hunt`
+and `Replay` for the search.
 
 ## 151. [dbgscope] Its TTD methods pass on answers this server has to correct
 
@@ -2622,6 +2643,8 @@ running service, which raised the question of what else an old process starts fr
 
 Items 149-151 came from closing item 142 on an x64 host, 2026-12-30: a name the TTD tier's decode
 test asked for, what the new register search leaves to check on ARM64, and what belongs in dbgscope.
+The stores in item 150 were found while answering the review of
+[#586](https://github.com/glslang/windbg-mcp/pull/586).
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
