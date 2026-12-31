@@ -561,6 +561,13 @@
   (after a `go`/breakpoint, not straight off a `!tt`) so the module's PDB is matched and loaded.
   With those, e.g. `ttd_calls("ucrtbase!__stdio_common_vfprintf")` returns the exact call count.
   Without symbols, the data model, navigation, and memory reads still work — query by address.
+- **A name two functions have is resolved to one of them.** `kernelbase!RegOpenKeyExW` on Windows 11
+  build 26300 is the function and a stub, and the debugger picks the stub without saying so.
+  `ttd_calls` asks for both, and `set_breakpoint` and `ioctl_trace` give the other's address in
+  `other_symbols`. `run_to_address`, `disassemble`, `evaluate`, `symbols` with an exact name and a name
+  inside a `dx` expression go to the one the debugger picks. `symbols` with a pattern lists them all:
+  put the first letter in brackets, `kernelbase![R]egOpenKeyExW`. A C++ template instance that takes a
+  class needs a `*` before the class as well (`vector_nothrow<*change_sequence>`).
 - **One command at a time per session.** Sessions run concurrently, but each one is a single engine
   processing operations serially, so a call against a busy session waits its turn. Issue tool calls
   for a given session **sequentially — await each result before sending the next**: the server does

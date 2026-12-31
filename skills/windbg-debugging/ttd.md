@@ -63,6 +63,9 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   where the program first read it, and what it read. `decode: false` gives the words alone.
   To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
+  Two functions of a module can have one name. `ttd_calls` finds the calls to both, and `dx` only to
+  the one the debugger picks, so there put the first letter in brackets:
+  `kernelbase![R]egOpenKeyExW`.
 - **Accesses to a memory range:**
   `ttd_memory { "address": "0x...", "size": 14, "mode": "w" }` — each access with its kind,
   position, instruction and function, thread, and the bytes read or written (`mode` = any of

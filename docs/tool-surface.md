@@ -26,9 +26,9 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 86 | 148,395 B |
-| `all` | 112 | 188,527 B |
-| `session,inspect,exec,crash` | 50 | 88,107 B |
+| *(absent)* — ordinary groups | 86 | 148,504 B |
+| `all` | 112 | 188,636 B |
+| `session,inspect,exec,crash` | 50 | 88,216 B |
 | `session,inspect,crash` | 36 | 65,110 B |
 | `crash` | 14 | 24,597 B |
 

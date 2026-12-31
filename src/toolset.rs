@@ -27,7 +27,7 @@
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         11   18,290  opening or capturing a target, ending it, and watching this server
-//!   exec            14   22,844  breakpoints, state mutation and execution control
+//!   exec            14   22,953  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
 //!   ttd             12   12,971  recording, indexing and querying a Time Travel trace, its
@@ -42,7 +42,7 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-15** and move with any edit to a description — the
+//! Those bytes are a measurement of **2026-12-31** and move with any edit to a description — the
 //! whole surface they are shares of is 112 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!

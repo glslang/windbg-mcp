@@ -94,6 +94,7 @@ use crate::server::{
 };
 use crate::structured;
 use crate::surface;
+use crate::symname;
 use crate::target::{Arch, Opening};
 use crate::triage::{self, Analysis, AttributedFrame, Attribution};
 use crate::ttd_analysis;
@@ -8930,13 +8931,26 @@ fn set_breakpoint(
     // fetch with this session's engine held for all of it — 2445 ms measured for a cold
     // `KERNELBASE!CreateFileW`. `SetInterrupt` reaches that resolve, which is what makes this a
     // bound rather than a promise.
+    let deadline = Instant::now() + Duration::from_millis(u64::from(budget_ms));
     let done = e.set_breakpoint_bounded(&spec, budget_ms).map_err(failed)?;
+    // Asked after the set, which it can then neither delay nor fail, and which has loaded the
+    // symbols it reads.
+    let other_symbols = match done.cut_short {
+        Some(_) => None,
+        None => symname::others_at(
+            e,
+            &|| walk_budget_ms(deadline, Instant::now()),
+            expression,
+            done.breakpoint.address,
+        ),
+    };
     // Best-effort and deliberately not a `?`: the breakpoint is set, and a session whose list
     // cannot be read must not have that reported as the set having failed.
     let breakpoints = held_breakpoints(e).unwrap_or_default();
     let set = structured::BreakpointSet {
         breakpoint: structured::BreakpointInfo::from(&done.breakpoint),
         replaced: done.replaced,
+        other_symbols,
         breakpoints,
         cut_short: done.cut_short.is_some(),
     };
@@ -8999,12 +9013,16 @@ fn render_breakpoints(set: &structured::BreakpointSet) -> String {
             .as_deref()
             .or(bp.expression.as_deref())
             .unwrap_or("an unresolved location"),
-        if bp.deferred {
-            " — deferred, so it has no address until its module loads"
-        } else {
-            ""
+        match &set.other_symbols {
+            _ if !bp.deferred => "",
+            // Its module is loaded: the symbols below are in it.
+            Some(others) if !others.addresses.is_empty() => " — unresolved, so it has no address",
+            _ => " — deferred, so it has no address until its module loads",
         },
     );
+    if let Some(others) = &set.other_symbols {
+        out.push_str(&told_other_symbols(others, bp.deferred));
+    }
     // The watch as the **engine** holds it, read back rather than echoed from the request, which
     // is the half of a `ba` most worth confirming: a size the engine narrowed or an access it
     // reinterpreted is the difference between a breakpoint that fires and one that does not.
@@ -9059,6 +9077,33 @@ fn render_breakpoints(set: &structured::BreakpointSet) -> String {
     ));
     out.push_str(&breakpoint_rows(&set.breakpoints, Some(set.breakpoint.id)));
     out
+}
+
+/// The sentence for the symbols of a breakpoint's name that it is not on.
+fn told_other_symbols(others: &structured::OtherSymbols, deferred: bool) -> String {
+    let count = others.addresses.len();
+    if count == 0 {
+        return "Whether its name has other symbols is not known: that lookup did not finish.\n"
+            .to_string();
+    }
+    let count = format!(
+        "{}{count} {}symbol{}",
+        if others.complete { "" } else { "at least " },
+        if deferred { "" } else { "other " },
+        if count == 1 { "" } else { "s" },
+    );
+    let at = others.addresses.join(", ");
+    match deferred {
+        false => format!(
+            "Its name has {count}, at {at}. This breakpoint is on none of them: to stop there, \
+             give that address.\n"
+        ),
+        true => format!(
+            "Its name has {count} in a loaded module, at {at}, and the debugger took none of them. \
+             This breakpoint will not fire, and a resume can fail while it is set: clear it, and \
+             give the address you mean.\n"
+        ),
+    }
 }
 
 /// The table of breakpoints, one row each, with `marked` starred.
@@ -27569,6 +27614,7 @@ mod tests {
         structured::BreakpointSet {
             breakpoint: set,
             replaced: Vec::new(),
+            other_symbols: None,
             breakpoints,
             cut_short: false,
         }
@@ -27642,6 +27688,50 @@ mod tests {
         let out = render_breakpoints(&set);
         assert!(out.contains("replaced"), "{out}");
         assert!(out.contains('1') && out.contains('2'), "{out}");
+    }
+
+    /// A name with other symbols: the text says where they are, and that this breakpoint is not on
+    /// them. For a deferred one it does not blame a module that is loaded.
+    #[test]
+    fn a_breakpoint_whose_name_has_other_symbols_says_where_they_are() {
+        let other = |addresses: &[&str], complete| {
+            Some(structured::OtherSymbols {
+                addresses: addresses.iter().map(|at| at.to_string()).collect(),
+                complete,
+            })
+        };
+        let rendered = |address: Option<&str>, others| {
+            let mut set = breakpoint_set(breakpoint(1, address), vec![breakpoint(1, address)]);
+            set.other_symbols = others;
+            render_breakpoints(&set)
+        };
+        let on = Some("0x00007ff9f65e4420");
+
+        let out = rendered(on, other(&["0x00007ff9f649a6d0"], true));
+        assert!(
+            out.contains("1 other symbol, at 0x00007ff9f649a6d0."),
+            "{out}"
+        );
+        assert!(out.contains("on none of them"), "{out}");
+        assert!(!out.contains("deferred"), "{out}");
+
+        let out = rendered(None, other(&["0x1000", "0x2000"], true));
+        assert!(
+            out.contains("2 symbols in a loaded module, at 0x1000, 0x2000"),
+            "{out}"
+        );
+        assert!(out.contains("will not fire"), "{out}");
+        assert!(!out.contains("until its module loads"), "{out}");
+
+        // More than are read, and a lookup that did not finish: neither reads as the whole of it.
+        let out = rendered(on, other(&["0x1000", "0x2000"], false));
+        assert!(out.contains("at least 2 other symbols"), "{out}");
+        let out = rendered(None, other(&[], false));
+        assert!(out.contains("not known"), "{out}");
+        assert!(out.contains("until its module loads"), "{out}");
+
+        let out = rendered(on, None);
+        assert!(!out.contains("symbol"), "nothing to say: {out}");
     }
 
     /// Cut short and **resolved**: the location got an address, so the only thing to say is not to

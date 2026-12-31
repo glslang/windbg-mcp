@@ -11423,6 +11423,109 @@ fn a_sign_extended_error_code_is_accepted_and_a_wider_one_is_refused() {
 /// A live user-mode target that runs long enough to be driven and exits on its own.
 const LIVE_TARGET: &str = "cmd.exe /c ping -n 30 127.0.0.1";
 
+/// `FOLLOWUPS.md` item 149: a breakpoint on a name that other symbols have too says where they are.
+/// The debugger takes one of them and does not mention the rest, or takes none and leaves the
+/// breakpoint deferred.
+///
+/// The TTD fixture has a name of each kind. It is launched here, not recorded, and never resumed.
+#[test]
+fn a_breakpoint_says_where_the_other_symbols_of_its_name_are() {
+    if !launch_tier() {
+        return;
+    }
+    let dir = W6TempDir::create("names");
+    let exe = built_fixture(dir.path(), "analysis_fixture.rs", Built::ForThisHost);
+    let mut server = Server::started();
+    let session = server.open_session(
+        "launch",
+        json!({ "command_line": exe.to_string_lossy() }),
+        TARGET_STEP,
+    );
+    let mut set = |expression: &str| {
+        let set = server.tool_data(
+            "set_breakpoint",
+            json!({ "session_id": &session, "expression": expression }),
+            TARGET_STEP,
+        );
+        println!("{expression}: {set}");
+        set
+    };
+
+    // Each function's address, by a name that is its alone: what `named_twice` has to be told
+    // apart from.
+    let other = set("fixture!analysis_fixture::also_named_twice")["breakpoint"]["address"].clone();
+    assert!(other.is_string());
+
+    let named = set("fixture!analysis_fixture::named_twice");
+    let on = named["breakpoint"]["address"].clone();
+    assert!(on.is_string() && on != other, "on the first: {named}");
+    let others = json!({ "addresses": [other], "complete": true });
+    assert_eq!(named["other_symbols"], others, "{named}");
+
+    // A place inside it is a place inside that one of the two.
+    let inside = set("fixture!analysis_fixture::named_twice+0x4");
+    let four_in = on.as_str().and_then(hex).map(|on| on + 4);
+    assert_eq!(
+        inside["breakpoint"]["address"].as_str().and_then(hex),
+        four_in,
+        "{inside}"
+    );
+    assert_eq!(inside["other_symbols"], others, "{inside}");
+
+    // Nothing to say of a name with one symbol, or of an address.
+    let alone = set("fixture!analysis_fixture::decode");
+    assert!(alone["breakpoint"]["address"].is_string(), "{alone}");
+    assert!(alone["other_symbols"].is_null(), "{alone}");
+    let address = set(on.as_str().unwrap_or_default());
+    assert_eq!(address["breakpoint"]["address"], on, "{address}");
+    assert!(address["other_symbols"].is_null(), "{address}");
+
+    // A name the debugger cannot choose for: deferred, in a module that is loaded.
+    let ambiguous = set("fixture!analysis_fixture::call_two_locals::local");
+    assert_eq!(ambiguous["breakpoint"]["deferred"], true, "{ambiguous}");
+    assert_eq!(ambiguous["other_symbols"]["complete"], true, "{ambiguous}");
+    let locals = ambiguous["other_symbols"]["addresses"].clone();
+    let locals = locals.as_array().expect("where the two are");
+    assert_eq!(locals.len(), 2, "{ambiguous}");
+    for local in locals {
+        let nearest = server.tool_data(
+            "symbols",
+            json!({
+                "session_id": &session,
+                "query": { "kind": "nearest", "address": local },
+            }),
+            TARGET_STEP,
+        );
+        let symbol = &nearest["symbols"][0];
+        assert_eq!(
+            symbol["name"], "fixture!analysis_fixture::call_two_locals::local",
+            "{nearest}"
+        );
+        assert_eq!(symbol["address"], *local, "at its start: {nearest}");
+    }
+
+    // The text half says the same, to a client that reads only that.
+    let mut told = |expression: &str| {
+        server.tool_text(
+            "set_breakpoint",
+            json!({ "session_id": &session, "expression": expression }),
+            TARGET_STEP,
+        )
+    };
+    let text = told("fixture!analysis_fixture::named_twice");
+    let at = others["addresses"][0].as_str().unwrap_or_default();
+    assert!(text.contains(&format!("1 other symbol, at {at}")), "{text}");
+    let text = told("fixture!analysis_fixture::call_two_locals::local");
+    assert!(text.contains("2 symbols in a loaded module"), "{text}");
+    assert!(!text.contains("until its module loads"), "{text}");
+
+    server.tool_text(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+}
+
 /// Issue #226: a raw `execute` of execution-control text must **move the target**, not set a run
 /// state nobody pumps.
 ///
@@ -25139,12 +25242,11 @@ fn calls_decodes_what_a_known_api_was_passed_and_returned(built: Built) {
     written_or_flagged(unread, "\"payl\"", "\"\\0\\0\\0\\0\"");
 
     // On x64 and x86 advapi32's entry is a jump to kernelbase's function, and its PDB calls it
-    // `RegOpenKeyExWStub`. The `*` is for a second symbol there of the one name, which nothing
-    // calls: TTD takes an exact name for one symbol, and here for that one (`FOLLOWUPS.md`
-    // item 149).
+    // `RegOpenKeyExWStub`. On Windows 11 build 26300 kernelbase has a stub of that name as well,
+    // and the debugger takes the name for the stub (`FOLLOWUPS.md` item 149).
     let open_key = match cfg!(target_arch = "aarch64") {
         true => "advapi32!RegOpenKeyExW",
-        false => "kernelbase!RegOpenKeyExW*",
+        false => "kernelbase!RegOpenKeyExW",
     };
     let opens = decoded_calls(&mut server, &session, open_key);
     let present = calls_where(
@@ -25225,6 +25327,81 @@ fn calls_decodes_what_a_known_api_was_passed_and_returned(built: Built) {
             "nothing decoded: {call}"
         );
     }
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `FOLLOWUPS.md` item 149: a name that two functions have is answered for both, where the
+/// debugger resolves it to one and says nothing of the other.
+///
+/// In the `kernelbase.dll` of Windows 11 build 26300, 247 exported functions have such a name. The
+/// next build may have others or none, so the fixture has one of its own: one of its two functions
+/// is called once, and the other twice.
+#[test]
+fn ttd_calls_lists_the_calls_to_every_function_a_name_has() {
+    calls_lists_the_calls_to_every_function_a_name_has(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_calls_lists_the_calls_to_every_function_a_name_has() {
+    calls_lists_the_calls_to_every_function_a_name_has(Built::ForX86);
+}
+
+fn calls_lists_the_calls_to_every_function_a_name_has(built: Built) {
+    if !ttd_fixture_tier(built) {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "named", built) else {
+        return;
+    };
+    // How many calls each function has, fewest first, and what the listing says of itself.
+    let mut counted = |function: &str| {
+        let listing = server.tool_data(
+            "ttd_calls",
+            json!({ "session_id": session, "function": function }),
+            TARGET_STEP,
+        );
+        println!("{function}: {listing}");
+        let mut by_function = std::collections::BTreeMap::new();
+        for call in listing["calls"].as_array().into_iter().flatten() {
+            let at = call["function_address"].as_str().unwrap_or_default();
+            *by_function.entry(at.to_string()).or_insert(0u64) += 1;
+        }
+        let mut counts: Vec<u64> = by_function.into_values().collect();
+        counts.sort_unstable();
+        assert_eq!(listing["total"], counts.iter().sum::<u64>(), "{listing}");
+        assert_eq!(listing["complete"], true, "{listing}");
+        assert_eq!(
+            listing["patterns"],
+            json!([function]),
+            "as asked: {listing}"
+        );
+        counts
+    };
+
+    for name in [
+        "fixture!analysis_fixture::named_twice",
+        // Without its module, and in another case.
+        "analysis_fixture::named_twice",
+        "fixture!analysis_fixture::NAMED_twice",
+        // A name the debugger calls ambiguous, which TTD answered for both functions already.
+        "fixture!analysis_fixture::call_two_locals::local",
+    ] {
+        assert_eq!(counted(name), [1, 2], "{name}");
+    }
+    // A function with a name to itself, and a wildcard, are asked for as they were.
+    assert_eq!(counted("fixture!analysis_fixture::decode"), [1]);
+    assert_eq!(counted("fixture!analysis_fixture::named_twic*"), [1, 2]);
+
+    // A name no function has is refused, as it was.
+    let unknown = server.call_tool(
+        "ttd_calls",
+        json!({ "session_id": session, "function": "fixture!analysis_fixture::no_such" }),
+        TARGET_STEP,
+    );
+    assert!(is_tool_error(&unknown), "{unknown}");
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);

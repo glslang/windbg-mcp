@@ -24,7 +24,11 @@
 //!   (The runtime makes no other call that would be decoded on that thread: it asks for its
 //!   own variables on the main thread.)
 //! * **which handles it left open** (`FOLLOWUPS.md` item 144): `ttd-fixture-left-open.txt`,
-//!   created and never closed, beside the output file closed both times it was opened.
+//!   created and never closed, beside the output file closed both times it was opened;
+//! * **which functions have one name** (`FOLLOWUPS.md` item 149): [`named_twice`], called once,
+//!   and [`also_named_twice`], called twice, which the linker knows by the first one's name, so
+//!   the debugger answers for the first and says nothing of the second; and two functions local
+//!   to [`call_two_locals`], both called `local`, between which it cannot choose.
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -426,6 +430,38 @@ fn patch_own_image() -> (u32, u32, u32) {
     )
 }
 
+/// Called once. The debugger finds it by its name in the debug information, `named_twice` in this
+/// crate, which is the linker's name of [`also_named_twice`].
+#[inline(never)]
+fn named_twice() -> u32 {
+    std::hint::black_box(0x149)
+}
+
+/// Called twice, and found by the name [`named_twice`] has only when both are asked for.
+#[inline(never)]
+#[unsafe(export_name = "analysis_fixture::named_twice")]
+fn also_named_twice() -> u32 {
+    std::hint::black_box(0x14A)
+}
+
+/// Two functions that the debug information gives one name, `call_two_locals::local`: the first
+/// called once and the second twice.
+#[inline(never)]
+fn call_two_locals() -> u32 {
+    let first = {
+        #[inline(never)]
+        fn local() -> u32 {
+            std::hint::black_box(1)
+        }
+        local()
+    };
+    #[inline(never)]
+    fn local() -> u32 {
+        std::hint::black_box(2)
+    }
+    first + local() + local()
+}
+
 /// Memory committed where the program asked for no reservation: a page committed with no base and
 /// `MEM_COMMIT` alone, which the kernel reserves as well; and a view of a section created
 /// `SEC_RESERVE`, which is reserved until a page is committed into it.
@@ -488,4 +524,6 @@ fn main() {
     write(stdout, format!("ttd-fixture: stub returned {returned:x}\n").as_bytes());
     commit_without_reserving();
     std::hint::black_box(patch_own_image());
+    std::hint::black_box((named_twice(), also_named_twice(), also_named_twice()));
+    std::hint::black_box(call_two_locals());
 }

@@ -86,6 +86,7 @@ mod sksym;
 mod stackprobe;
 mod structured;
 mod surface;
+mod symname;
 mod target;
 mod toolset;
 mod triage;

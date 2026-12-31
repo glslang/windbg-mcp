@@ -3313,6 +3313,13 @@ pub struct BreakpointSet {
     /// clear.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<u32>,
+    /// The other symbols of the name the location gives, which this breakpoint is not on.
+    ///
+    /// Absent when that name has no other symbol, and when the location gives none: an address,
+    /// or an expression that is more than a name and an offset. Not looked for when
+    /// [`Self::cut_short`], which leaves the name's own symbol in doubt already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_symbols: Option<OtherSymbols>,
     /// Every breakpoint the session now holds, this call's included.
     ///
     /// An inspection taken after the fact, and **best-effort**: if it cannot be read this is empty,
@@ -3339,6 +3346,24 @@ pub struct BreakpointSet {
     /// Defaulted so a record written before this field existed still reads.
     #[serde(default)]
     pub cut_short: bool,
+}
+
+/// Symbols of a breakpoint's name that the breakpoint is not on.
+///
+/// A module can have two symbols of one name, and the debugger takes one without saying so: for
+/// `kernelbase!RegOpenKeyExW` on Windows 11 build 26300 it is a stub, and not the function
+/// programs call (`crate::symname`). Beside a [deferred](BreakpointInfo::deferred) breakpoint
+/// these are symbols of a module that *is* loaded, and the debugger resolved the name to none of
+/// them: it found the name ambiguous, or could not read it, as it cannot `operator int`. Such a
+/// breakpoint never fires, and one on a `module!name` stops the target from resuming at all until
+/// it is cleared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OtherSymbols {
+    /// Where they are, lowest first.
+    pub addresses: Vec<String>,
+    /// Whether that is all of them. False when the name has more than are read, and, with none
+    /// listed, when the lookup did not finish and it is not known whether there are any.
+    pub complete: bool,
 }
 
 /// One breakpoint the session holds.
