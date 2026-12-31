@@ -1564,6 +1564,10 @@ fn register_write(
             )),
         );
     };
+    // What an exclusive store writes is whether it stored, which none of its operands says.
+    if is_exclusive_store(ins) {
+        return computed(ins, Vec::new(), Vec::new());
+    }
     if let Some(slot) = load_slot(set, ins, full) {
         return load_hop(ins, slot, relative, size, reads);
     }
@@ -1720,6 +1724,15 @@ fn load_slot(set: InstructionSet, ins: &Instruction, full: &str) -> Option<(usiz
         .position(|operand| matches!(operand, Operand::Memory(_)))?;
     if !is_move(ins.effect) && ins.effect != Effect::Other {
         return None;
+    }
+    // A pair load reads for both of the registers it names, and one of them can be the zero
+    // register, which is in no list of what is written.
+    if begins_with(ins, &["ldp", "ldnp", "ldxp", "ldaxp"]) {
+        let named = ins.operands.iter().map_while(operand_register);
+        let slot = named
+            .map(|register| decoded_register(set, register))
+            .position(|register| register.is_some_and(|(name, _)| name == full))?;
+        return Some((slot, 2));
     }
     let writes = |name: &str| {
         name == full
@@ -1909,91 +1922,138 @@ fn memory_store(
     if set != InstructionSet::Arm64 {
         return ttd_x86::memory_store(set, ins, start, covered, write, reads);
     }
-    let into = start - write.address;
-    // The registers that are data: the explicit operands, in the order written — which for
-    // `stp` is the order they are stored in. The registers that form the address are inside
-    // the memory operand and not among these, so one named in both places is data as well:
-    // `str x0,[x0]` stores `x0`.
-    let data: Vec<&RegisterOperand> = ins.operands.iter().filter_map(operand_register).collect();
+    a64_store(ins, start, covered, write).unwrap_or_else(|| {
+        Hop::leaf(
+            How::Unresolved,
+            Some("a store with no source this can follow".into()),
+        )
+    })
+}
 
-    if !is_move(ins.effect) && ins.effect != Effect::Other {
-        // A read-modify-write of memory: the old bytes and the register operands both feed it.
-        let mut inputs = vec![Loc::Memory {
-            address: start,
-            size: covered,
-        }];
-        let mut unfollowed = Vec::new();
-        for register in data {
-            match decoded_register(set, register) {
-                Some((full, view)) => inputs.push(Loc::Register {
-                    full,
-                    offset: view.offset,
-                    size: view.width,
-                }),
-                None => unfollowed.push(register.name.clone()),
-            }
-        }
-        inputs.truncate(MAX_INPUTS);
-        return Hop {
-            how: How::Computed,
+/// Whether the A64 instruction's name begins with one of `names`, as the byte, halfword and
+/// ordered forms of one do: `casalb` is a `cas`.
+fn begins_with(ins: &Instruction, names: &[&str]) -> bool {
+    names.iter().any(|name| ins.mnemonic.starts_with(name))
+}
+
+/// `stxr`, `stlxp` and the like, which name the status they return before what they store.
+fn is_exclusive_store(ins: &Instruction) -> bool {
+    begins_with(ins, &["stx", "stlx"])
+}
+
+/// [`memory_store`] for A64, or `None` for a store that is not one of those told apart here.
+///
+/// What a store names before its memory operand is what it stores and, for some, something else as
+/// well. A register that forms the address is inside that operand, so one that is named before it
+/// too is stored: `str x0,[x0]` stores `x0`.
+fn a64_store(ins: &Instruction, start: u64, covered: u64, write: Read) -> Option<Hop> {
+    use structured::OriginHow as How;
+    let named: Vec<&RegisterOperand> = ins.operands.iter().map_while(operand_register).collect();
+    let into = start - write.address;
+    let whole = (0, write.size);
+    let old = |(at, size): (u64, u64)| Loc::Memory {
+        address: write.address + at,
+        size,
+    };
+    // `dc zva,x0`, spelled as the `sys` it is. The register says where.
+    if let [
+        Operand::Immediate(3),
+        Operand::Other(n),
+        Operand::Other(m),
+        Operand::Immediate(1),
+        _,
+    ] = &ins.operands[..]
+        && (ins.mnemonic.as_str(), n.as_str(), m.as_str()) == ("dc", "C7", "C4")
+    {
+        let why = "`dc zva` zeroes a whole block";
+        return Some(Hop::leaf(How::Constant, Some(why.into())));
+    }
+    if matches!(ins.mnemonic.as_str(), "st1" | "st2" | "st3" | "st4") {
+        let vectors = ins
+            .reads
+            .iter()
+            .filter_map(|register| decoded_register(InstructionSet::Arm64, register))
+            .filter(|(full, _)| full.starts_with('v'))
+            .map(|(full, view)| Loc::Register {
+                full,
+                offset: view.offset,
+                size: view.width,
+            });
+        return Some(Hop {
+            note: Some("elements of these registers; which ones is not worked out".into()),
+            ..computed(ins, vectors.collect(), Vec::new())
+        });
+    }
+    // `cas x8,x2,[x0]` stores `x2` where `x8` is what was there, and `casp` pairs. The comparison
+    // is of all of it, whichever of its bytes are asked about.
+    if begins_with(ins, &["cas"]) {
+        let (compared, stored) = named.split_at(named.len() / 2);
+        let mut inputs = vec![old(whole)];
+        inputs.extend(shares(stored, (into, covered))?);
+        inputs.extend(shares(compared, whole)?);
+        return Some(computed(ins, inputs, Vec::new()));
+    }
+    // `ldadd x1,x2,[x0]`, which gives `x2` what was there, and `stadd x1,[x0]`. A bit of a sum or
+    // of the larger of two numbers can depend on bits of other bytes.
+    let bitwise = ["ldclr", "ldeor", "ldset", "stclr", "steor", "stset"];
+    let numeric = [
+        "ldadd", "ldsmax", "ldsmin", "ldumax", "ldumin", "stadd", "stsmax", "stsmin", "stumax",
+        "stumin",
+    ];
+    let bytes = match () {
+        () if begins_with(ins, &bitwise) => Some((into, covered)),
+        () if begins_with(ins, &numeric) => Some(whole),
+        () => None,
+    };
+    if let Some(bytes) = bytes {
+        let mut inputs = vec![old(bytes)];
+        inputs.extend(shares(named.get(..1)?, bytes)?);
+        return Some(computed(ins, inputs, Vec::new()));
+    }
+    let stored = match () {
+        () if is_exclusive_store(ins) => named.get(1..)?,
+        // `swp x1,x2,[x0]` gives `x2` what was there.
+        () if begins_with(ins, &["swp"]) => named.get(..1)?,
+        () if is_move(ins.effect) || begins_with(ins, &["stp", "stnp", "stgp"]) => &named[..],
+        () => return None,
+    };
+    let inputs = shares(stored, (into, covered))?;
+    Some(match inputs.is_empty() {
+        true => Hop::leaf(How::Constant, Some("the zero register".into())),
+        false => Hop {
+            how: How::Stored,
             inputs,
             rest: Vec::new(),
-            note: not_followed(&unfollowed),
-        };
-    }
-    if let Some(first) = data.first() {
-        // Each register stored fills its own slot of the write, in order, so bytes that cross a
-        // slot came from two registers: all sixteen of `stp x1,x2,[sp]` are both.
-        let width = u64::from(first.width.max(1));
-        let mut inputs = Vec::new();
-        let mut unfollowed = Vec::new();
-        let mut zero = false;
-        let mut at = into;
-        while at < into + covered {
-            let within = at % width;
-            let take = (width - within).min(into + covered - at);
-            let Some(register) = data.get((at / width) as usize) else {
-                return Hop::leaf(
-                    How::Unresolved,
-                    Some("the store's data register could not be matched to these bytes".into()),
-                );
-            };
-            if is_zero_register(set, &register.name) {
-                zero = true;
-            } else {
-                match decoded_register(set, register) {
-                    Some((full, view)) => inputs.push(Loc::Register {
-                        full,
-                        offset: view.offset + within as u32,
-                        size: take as u32,
-                    }),
-                    None => unfollowed.push(register.name.clone()),
-                }
-            }
-            at += take;
+            note: None,
+        },
+    })
+}
+
+/// What fills `size` bytes, from byte `at`, of a store that each of `registers` fills its own share
+/// of, in order: bytes that cross into the next share came from two registers, as all sixteen of
+/// `stp x1,x2,[sp]` did. The zero register's share is left out. `None` where they do not reach
+/// that far.
+fn shares(registers: &[&RegisterOperand], (at, size): (u64, u64)) -> Option<Vec<Loc>> {
+    let set = InstructionSet::Arm64;
+    let width = u64::from(registers.first()?.width.max(1));
+    let (mut at, end) = (at, at + size);
+    let mut parts = Vec::new();
+    while at < end {
+        let within = at % width;
+        let take = (width - within).min(end - at);
+        let register = registers.get((at / width) as usize)?;
+        match decoded_register(set, register) {
+            Some((full, view)) => parts.push(Loc::Register {
+                full,
+                offset: view.offset + within as u32,
+                size: take as u32,
+            }),
+            None if is_zero_register(set, &register.name) => {}
+            None => return None,
         }
-        return match (inputs.is_empty(), unfollowed.first(), zero) {
-            (false, _, _) => Hop {
-                how: How::Stored,
-                inputs,
-                rest: Vec::new(),
-                note: not_followed(&unfollowed),
-            },
-            (true, Some(name), _) => Hop::leaf(
-                How::Unresolved,
-                Some(format!("`{name}` is not a register this traces")),
-            ),
-            (true, None, true) => Hop::leaf(How::Constant, Some("the zero register".into())),
-            (true, None, false) => Hop::leaf(
-                How::Unresolved,
-                Some("the store's data register could not be matched to these bytes".into()),
-            ),
-        };
+        at += take;
     }
-    Hop::leaf(
-        How::Unresolved,
-        Some("a store with no source this can follow".into()),
-    )
+    Some(parts)
 }
 
 /// A location still to trace, and where to trace it back from.
@@ -2815,15 +2875,16 @@ fn trace_memory(
         return Ok(traced);
     }
     let instruction = placed(e, position)?;
-    let covering = e
+    let listed: Vec<Read> = e
         .ttd_accesses_at(position, TtdAccessMask::WRITES)?
         .iter()
         .filter(|access| access.kind == TtdAccessKind::Write)
-        .find(|w| w.address < address + size && address < w.address + w.size)
-        .map_or(covering, |w| Read {
-            address: w.address,
-            size: w.size,
-        });
+        .map(|write| Read {
+            address: write.address,
+            size: write.size,
+        })
+        .collect();
+    let covering = store_among(set, &listed, address, size).unwrap_or(covering);
     let reads = reads_at(e, position)?;
     let hop = memory_hop(set, &instruction, address, size, covering, &reads);
     let start = address.max(covering.address);
@@ -2837,6 +2898,25 @@ fn trace_memory(
         writer: Some((position, instruction)),
         value,
         hop,
+    })
+}
+
+/// The store that reached `[address, address + size)`, of the writes TTD lists at one position.
+///
+/// On ARM64 it is all of them together, as [`load_hop`] takes the reads: the registers of a pair
+/// share out the whole of what it stored, and whether TTD lists that as one write has not been
+/// looked at.
+fn store_among(set: InstructionSet, listed: &[Read], address: u64, size: u64) -> Option<Read> {
+    let reached = |w: &&Read| w.address < address + size && address < w.address + w.size;
+    let one = listed.iter().find(reached)?;
+    if set != InstructionSet::Arm64 {
+        return Some(*one);
+    }
+    let first = listed.iter().map(|w| w.address).min()?;
+    let end = listed.iter().map(|w| w.address + w.size).max()?;
+    Some(Read {
+        address: first,
+        size: end - first,
     })
 }
 
@@ -3661,6 +3741,184 @@ mod tests {
         let hop = memory_hop(InstructionSet::Amd64, &mov, 0x3000, 8, quad, &[]);
         assert_eq!(hop.how, How::Stored);
         assert_eq!(hop.inputs, [register("rax", 0, 8)]);
+    }
+
+    /// What is said of bytes `[at, at + size)` of what the A64 store `word` wrote, `width` of them
+    /// at 0x3000, where TTD lists a read of the same bytes too.
+    fn a64_stored(word: u32, width: u64, (at, size): (u64, u64)) -> Hop {
+        let write = Read {
+            address: 0x3000,
+            size: width,
+        };
+        let address = write.address + at;
+        memory_hop(
+            InstructionSet::Arm64,
+            &a64(word),
+            address,
+            size,
+            write,
+            &[write],
+        )
+    }
+
+    fn stored_there(at: u64, size: u64) -> Loc {
+        Loc::Memory {
+            address: 0x3000 + at,
+            size,
+        }
+    }
+
+    #[test]
+    fn an_exclusive_store_stores_what_it_names_after_its_status() {
+        // `stxr w8,x1,[x0]`, `stlxrb w8,w1,[x0]` and `stlxp w8,x1,x2,[x0]`.
+        let hop = a64_stored(0xc808_7c01, 8, (2, 4));
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(hop.inputs, [register("x1", 2, 4)]);
+        let hop = a64_stored(0x0808_fc01, 1, (0, 1));
+        assert_eq!(hop.inputs, [register("x1", 0, 1)]);
+        let hop = a64_stored(0xc828_8801, 16, (7, 2));
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(hop.inputs, [register("x1", 7, 1), register("x2", 0, 1)]);
+        // The status is not what a read listed there read.
+        let read = [Read {
+            address: 0x3000,
+            size: 8,
+        }];
+        let arm = InstructionSet::Arm64;
+        let status = arm_view("w8");
+        let hop = register_hop(arm, &a64(0xc808_7c01), "x8", 0, 4, &status, &read);
+        assert_eq!((hop.how, hop.inputs.len()), (How::Computed, 0));
+        assert!(hop.note.unwrap().contains("state"));
+    }
+
+    #[test]
+    fn a_compare_and_swap_stores_its_second_half_where_the_first_matches() {
+        // `cas x8,x2,[x0]`: the same byte of `x2`, and all of the two that are compared.
+        let hop = a64_stored(0xc8a8_7c02, 8, (3, 1));
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(
+            hop.inputs,
+            [
+                stored_there(0, 8),
+                register("x2", 3, 1),
+                register("x8", 0, 8)
+            ]
+        );
+        // `casalb w8,w2,[x0]` compares one byte.
+        let hop = a64_stored(0x08e8_fc02, 1, (0, 1));
+        assert_eq!(
+            hop.inputs,
+            [
+                stored_there(0, 1),
+                register("x2", 0, 1),
+                register("x8", 0, 1)
+            ]
+        );
+        // `casp x10,x11,x12,x13,[x0]`.
+        let hop = a64_stored(0x482a_7c0c, 16, (9, 1));
+        assert_eq!(
+            hop.inputs,
+            [
+                stored_there(0, 16),
+                register("x13", 1, 1),
+                register("x10", 0, 8),
+                register("x11", 0, 8)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_atomic_operation_is_traced_to_what_was_there_too() {
+        // `ldadd x1,x2,[x0]`, which gives `x2` what was there, and `stadd x1,[x0]`; and then `clr`,
+        // `eor`, `set`, `smax`, `smin`, `umax` and `umin` for the `add`. One bit goes into the same
+        // bit of the second three, and can go into others of the rest.
+        for operation in 0..8 {
+            let (at, size) = match operation {
+                1..=3 => (3, 1),
+                _ => (0, 8),
+            };
+            for form in [0xf821_0002, 0xf821_001f] {
+                let word = form | operation << 12;
+                let hop = a64_stored(word, 8, (3, 1));
+                assert_eq!(hop.how, How::Computed, "{word:08x}");
+                let data = register("x1", at as u32, size as u32);
+                assert_eq!(hop.inputs, [stored_there(at, size), data], "{word:08x}");
+            }
+        }
+        // `ldaddb w1,w2,[x0]` adds one byte of `w1`.
+        let hop = a64_stored(0x3821_0002, 1, (0, 1));
+        assert_eq!(hop.inputs, [stored_there(0, 1), register("x1", 0, 1)]);
+        // `swp x1,x2,[x0]` keeps nothing of it, and stores nothing of `x2`.
+        let hop = a64_stored(0xf821_8002, 8, (3, 1));
+        assert_eq!(hop.how, How::Stored);
+        assert_eq!(hop.inputs, [register("x1", 3, 1)]);
+    }
+
+    #[test]
+    fn a_store_of_vector_elements_is_traced_to_the_registers_it_lists() {
+        // `st2 {v0.16b,v1.16b},[x1],x4`, whose `x4` steps the address, and `st1 {v0.s}[1],[x1]`.
+        let hop = a64_stored(0x4c84_8020, 32, (3, 1));
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(hop.inputs, [register("v0", 0, 16), register("v1", 0, 16)]);
+        assert!(hop.note.unwrap().contains("which ones"));
+        let hop = a64_stored(0x0d00_9020, 4, (3, 1));
+        assert_eq!(hop.inputs, [register("v0", 0, 16)]);
+    }
+
+    #[test]
+    fn a_store_that_is_not_known_is_not_given_a_source() {
+        // `dc zva,x0` zeroes the block `x0` is in.
+        let hop = a64_stored(0xd50b_7420, 64, (3, 1));
+        assert_eq!((hop.how, hop.inputs.len()), (How::Constant, 0));
+        // `dc civac,x0` and `dc gva,x0`, which leave the data alone, and `stg x1,[x0]`, which
+        // stores a tag of `x1`.
+        for word in [0xd50b_7e20, 0xd50b_7460, 0xd920_0801] {
+            let hop = a64_stored(word, 16, (3, 1));
+            assert_eq!(hop.how, How::Unresolved, "{word:08x}");
+        }
+        // A ninth byte, where `str x1,[x0]`, `swp x1,x2,[x0]` and `ldadd x1,x2,[x0]` store eight.
+        for word in [0xf900_0001, 0xf821_8002, 0xf821_0002] {
+            let hop = a64_stored(word, 16, (8, 1));
+            assert_eq!(hop.how, How::Unresolved, "{word:08x}");
+        }
+    }
+
+    #[test]
+    fn a_pair_load_reads_for_the_zero_register_too() {
+        let arm = InstructionSet::Arm64;
+        let read = |size| {
+            [Read {
+                address: 0x3000,
+                size,
+            }]
+        };
+        // `ldp`, `ldnp`, `ldxp` and `ldaxp xzr,x1,[x0]`.
+        for word in [0xa940_041f, 0xa840_041f, 0xc87f_041f, 0xc87f_841f] {
+            let pair = a64(word);
+            let hop = register_hop(arm, &pair, "x1", 0, 8, &arm_view("x1"), &read(16));
+            assert_eq!(hop.how, How::Loaded, "{word:08x}");
+            assert_eq!(hop.inputs, [stored_there(8, 8)], "{word:08x}");
+        }
+        // `ldpsw x1,xzr,[x0]`: four bytes are `x1`'s, and the rest of it is their sign.
+        let ldpsw = a64(0x6940_7c01);
+        let hop = register_hop(arm, &ldpsw, "x1", 4, 4, &arm_view("x1"), &read(8));
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(hop.inputs, [stored_there(3, 1)]);
+    }
+
+    #[test]
+    fn an_arm64_store_is_all_the_writes_listed_for_it() {
+        let quad = |address| Read { address, size: 8 };
+        let listed = [quad(0x3000), quad(0x3008)];
+        let (arm, x64) = (InstructionSet::Arm64, InstructionSet::Amd64);
+        let whole = Read {
+            address: 0x3000,
+            size: 16,
+        };
+        assert_eq!(store_among(arm, &listed, 0x300a, 2), Some(whole));
+        // `pushad` stores eight registers, and its hop is of one of them.
+        assert_eq!(store_among(x64, &listed, 0x300a, 2), Some(quad(0x3008)));
+        assert_eq!(store_among(arm, &listed, 0x3010, 2), None);
     }
 
     #[test]
