@@ -93,9 +93,9 @@ reopen it). An unmarked line is simply open.
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 - [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
-- [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
 - [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct) — [dbgscope] Its TTD methods pass on answers this server has to correct
 - [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-stops-in-memcpy-on-arm64) — [windbg-mcp + dbgscope] `ttd_origin` stops in `memcpy` on ARM64
+- [Item 153](#153-windbg-mcp-ttd_origin-stops-at-arm64-registers-it-could-follow) — [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2536,38 +2536,6 @@ is answered. Until then a `*` after the name is enough, which is what the tier's
 **Where it picks up:** `calls` in `src/ttd_analysis.rs`, which hands the patterns on, and the registry
 query in `calls_decodes_what_a_known_api_was_passed_and_returned`.
 
-## 150. [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten
-
-**Repo:** `windbg-mcp`. **Origin:** closing item 142, 2026-12-30.
-
-Item 142 closed on an x64 host, and what that host showed replaced the way a register's writer is
-found on every architecture. ARM64 passed the TTD tier with the code before. With this code it is
-type-checked and unit-tested, and no ARM64 program has been traced by it, because TTD on an x64 host
-does not record one. What the search takes for granted there, from x64 and x86 or from A64's encodings:
-
-- Between two instructions of one sequence nothing but the first changes a register. The decoder's
-  lists of what an instruction writes were held against A64's encodings, which says nothing of what
-  happens between instructions.
-- Stepping the replay back from a sequence's first instruction lands on the same thread's last one.
-- TTD gives an execute row the instruction word as its value. Where it does not, the answers are the
-  same and slower.
-- `PrevRegisterWrite` may pass over a write that changed nothing. A step TTD's search answered says so
-  on x64 and x86, and says nothing on ARM64.
-
-The origin test also has two assertions ARM64 has not run: `x0` after `NtCreateFile` is a
-`system_call` step, and the byte `ReadFile` put over a zeroed buffer an `unrecorded_write`.
-
-What is said of ARM64's stores was held to an emulator (2026-12-31) and not yet to a
-recording. All the writes TTD lists for one instruction are taken as one store, because whether it
-lists a pair's as one or two has not been looked at.
-
-**What would close it:** on the ARM64 bench, the TTD tier and the recording check
-([`docs/smoke-test.md`](docs/smoke-test.md), *Holding `ttd_origin` to a recording*), both green or fixed
-until they are, and the last of the four measured. The changelog's sentence about ARM64 then goes.
-
-**Where it picks up:** in `src/ttd_analysis.rs`, `Hunt` and `Replay` for the search, and `a64_store` for
-the stores.
-
 ## 151. [dbgscope] Its TTD methods pass on answers this server has to correct
 
 **Repo:** `dbgscope`. **Origin:** closing item 142, 2026-12-30, on x64 and x86 recordings.
@@ -2576,7 +2544,7 @@ The answers are TTD's own, and what is wrong with each is known here and not whe
 would look:
 
 - **`ttd_previous_access` can name a later write.** Asked from the first step of a sequence, TTD did
-  so for 15 loads of 510. `last_write` in `src/ttd_analysis.rs` sees that such an answer is not before
+  so for 15 loads of 510. `last_listed` in `src/ttd_analysis.rs` sees that such an answer is not before
   the position and takes the last write from TTD's list instead. The method already makes up for the
   search's other fault, the instruction one step back.
 - **`ttd_accesses_in` and `ttd_accesses_at` can give a write the value it replaced**, as they did for 86
@@ -2587,18 +2555,23 @@ would look:
   whichever name they were written through, and x64 takes `xmm0`. It does not say that a write which
   changed nothing is passed over, that a later position can come back, or that the replay is left a
   step earlier.
+- **`ttd_previous_access`, `ttd_accesses_in` and `ttd_accesses_at` answer a write that was not made**,
+  for an ARM64 exclusive store that failed. The value listed with it is what was there already. Its
+  status register says whether it stored, and `Shown::made` reads that. And they answer nothing for
+  `dc zva`, `stnp`, `sttr`, `ldnp`, `ldpsw`, `ldtr`, `ld1r` and `ld2r`, or for four of x64's stores
+  (items 142 and 150).
 
 Besides those, `ttd_origin` steps the replay back with the command text `t-`, because dbgscope has no
 typed method for it.
 
-**What would close it:** the first made up for in dbgscope, as the other fault is, and `last_write`'s
-part in it dropped; the other two said in the comments; and a typed step back that answers where it
+**What would close it:** the first made up for in dbgscope, as the other fault is, and `last_listed`'s
+part in it dropped; the others said in the comments; and a typed step back that answers where it
 landed.
 
 **Why deferred:** a dbgscope change is a PR of its own, merged and pinned before this server can use
 it, and this server makes up for the answers meanwhile.
 
-**Where it picks up:** the four methods in dbgscope's `src/dbgeng/ttd.rs`; here `last_write` and
+**Where it picks up:** the four methods in dbgscope's `src/dbgeng/ttd.rs`; here `last_listed` and
 `Replay::previous`.
 
 ## 152. [windbg-mcp + dbgscope] `ttd_origin` stops in `memcpy` on ARM64
@@ -2628,6 +2601,32 @@ host.
 **Where it picks up:** `vector_structures` in dbgscope's `src/arm64/operand.rs`; here, `load_slot` and
 `a64_store` in `src/ttd_analysis.rs`.
 
+## 153. [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 150, 2026-12-31.
+
+In 4,806 instructions of three recordings (`hostname`, `whoami` and the TTD tier's fixture) 423
+registers written were said to be `unresolved`, and all but two are of these kinds:
+
+- **A base register that the access moves on**, as `stp fp,lr,[sp,#-0x20]!` and `ldrb w9,[x0],#1` do:
+  289, the stack pointer in 242 of them.
+- **The link register over `pacibsp` and `autibsp`**: 132. Nearly every function in a Windows ARM64
+  image signs its return address, so a walk from one that was saved on the stack ends at the
+  `pacibsp` and does not reach the call.
+
+None of them was of a third kind, which a program written for item 150 runs. TTD lists no read for
+`ldpsw`, `ldnp`, `ldtr`, `ld1r` and `ld2r`, so what one of them loaded is `unresolved` too.
+
+**What would close it:** for the first two, `computed` from the registers the decoder says were read,
+which are the base, and `x30` with `sp`. The recording check then holds that to what a recording
+shows. For the third, the address worked out from the registers that form it, which no load needs
+otherwise, and which is worth doing once a program is met that runs them.
+
+**Why deferred:** what is said meanwhile is not wrong. The walk ends and says where.
+
+**Where it picks up:** `register_write` in `src/ttd_analysis.rs`, where a register `is written without
+being named as an operand`, and `load_hop` for the third.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2653,11 +2652,13 @@ rule was right as it stood, and the gap it pointed at was in `build.rs`.
 Item 148 came from the first real run of `/redeploy` the same day. The build replaced the exe under the
 running service, which raised the question of what else an old process starts from that path.
 
-Items 149-151 came from closing item 142 on an x64 host, 2026-12-30: a name the TTD tier's decode
-test asked for, what the new register search leaves to check on ARM64, and what belongs in dbgscope.
+Items 149-151 — item 150 now in [`DONE.md`](./DONE.md) — came from closing item 142 on an x64 host,
+2026-12-30: a name the TTD tier's decode test asked for, what the new register search leaves to check
+on ARM64, and what belongs in dbgscope.
 Item 150 also listed ARM64 stores `ttd_origin` got wrong, found while answering the review of
 [#586](https://github.com/glslang/windbg-mcp/pull/586) and fixed on 2026-12-31. Item 152 came from
-fixing them, when the C runtime's `memcpy` was run in the emulator they were held to.
+fixing them, when the C runtime's `memcpy` was run in the emulator they were held to. Item 153 came
+from closing item 150, when what the recording check leaves `unresolved` was counted.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

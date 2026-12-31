@@ -210,6 +210,7 @@ reads — so the entry records the split as it was measured.
 - [Item 144](#144-windbg-mcp-a-traces-handles-and-memory-map-are-not-answerable-at-a-position--done-2026-12-15) — [windbg-mcp] A trace's handles and memory map are not answerable at a position — done (2026-12-15)
 - [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran--done-2026-12-15) — [windbg-mcp] Code a recorded program wrote and then ran — done (2026-12-15)
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from--done-2026-12-30) — [windbg-mcp + dbgscope] Where a value in a trace came from — done (2026-12-30)
+- [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten--done-2026-12-31) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten — done (2026-12-31)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12523,7 +12524,7 @@ which TTD's own record shows read seventeen times and never written.
 It landed on ARM64 on 2026-12-14 and the item stayed open for x64 and x86, which that bench cannot
 record ("Tracing of ARM64EC processes is not supported on ARM64", `0x80070032`). It closed on an x64
 host on 2026-12-30. What that host showed replaced the search for a register's writer on every
-architecture, and ARM64 has yet to run the new one: item 150.
+architecture, and ARM64 ran the new one the day after: item 150.
 
 **Two of TTD's own answers had to be corrected on ARM64**, both measured on 2026-12-14 (TTD
 1.11.610.0):
@@ -12636,3 +12637,58 @@ None of them has been run.
 
 **Left for items of their own:** the ARM64 run (150), a name with two symbols (149), which the decode
 test met on this host, and what belongs in dbgscope (151).
+
+## 150. [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten — **done** (2026-12-31)
+
+**What it was filed for.** Item 142 closed on an x64 host and replaced the way a register's writer is
+found on every architecture. ARM64 had passed the TTD tier with the code before that and had not run
+the new one. The search took four things for granted there, two assertions of the origin test had not
+run, and what is said of ARM64's stores had been held to an emulator only.
+
+**As it stood it passed**, on the ARM64 bench: Windows 11 build 26300, engine 10.0.29617.1000, and TTD
+1.11.610.0 to record and replay. Eleven of the TTD tier's tests ran and passed, with both assertions,
+and the six 32-bit twins stood down. The recording check found nothing wrong in six recordings of five
+programs: the tier's fixture at two optimisation levels, `hostname`, `cmd /c dir`, `whoami` and
+`findstr`.
+
+**The four, measured:**
+
+- **Nothing but the first of two instructions changes a register.** So for general registers: over
+  24,644 instructions in three recordings none changed that the decoder does not list. Vector
+  registers did, each over an instruction that is not decoded and that names it.
+- **Stepping back lands on the thread's last instruction.** It did 1,394 times of 1,394 in seven
+  recordings, 1,039 of them across sequences that other threads ran.
+- **An execute row's value is the instruction word.** So for each of 319,436.
+- **`PrevRegisterWrite` may pass over a write that changed nothing.** It passed over 88 of 89, all but
+  the first instruction of a recording, and answered 127 of 127 that changed the value. A step it
+  answered says so on ARM64 now too. From the first step of a recording it names a later position, and
+  from the first step of another sequence it did not once in 96.
+
+**What was wrong came out of a program written to find it.** Ordinary ones run few of the stores that
+have rules of their own, so `tests/fixtures/ttd/arm64_accesses.rs` runs each kind of load and store.
+
+- **An exclusive store that failed was taken for what wrote the bytes.** TTD lists a write for one, of
+  the bytes that were there already. Its status register says whether it stored, and is read now.
+- **TTD lists no write for `dc zva`, `stnp`, `sttr`, and an `st1` whose registers run on from `v31` to
+  `v0`.** What the first three stored was rightly said to be an `unrecorded_write`, but the note named
+  x64's `maskmovdqu` as what might have done it. On ARM64 it names those three now. The rule for
+  `dc zva` could never run, and is gone.
+- **The engine has no `v0`.** It gives that register as `q0`, so no vector register could be read: a
+  step for one had no `value`, and a walk for one ended at the first system call it came to. They are
+  read as `q0` now. An instruction that is not decoded, and leaves its register as it was, could then
+  have been passed over for an older writer. An A64 one names the register it writes, so the walk
+  still ends at it.
+
+A pair is listed as two writes, one for each register and in either order, which the code already
+allowed for.
+
+**The recording check holds more than it did.** It reads ARM64's vector registers. On every
+architecture a register that changes has to be one the instruction is listed as writing, or one that
+an instruction that is not decoded may have written. An exclusive store that says it failed has to have
+left the memory as it was. It found nothing wrong in seven ARM64 recordings: 25,387 instructions,
+712 searches and 158 loads. The new rules were taken out one at a time, and a unit test or this check
+failed for each. In this form it has not been run on an x64 or x86 recording. What the server says of
+those has not changed.
+
+**Left for items of their own:** ARM64 registers that stay `unresolved` (153), and what TTD lists and
+leaves out, which dbgscope's comments should say (151).

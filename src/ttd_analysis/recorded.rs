@@ -9,12 +9,17 @@
 //!   byte computed has to come out the same whenever its inputs do, or an input is missing; a
 //!   constant is the case of none. The flags are an input where the hop's note names them, and any
 //!   other thing a note says is not traced leaves the byte unchecked.
+//! - **Every register that changed**, which has to be one the instruction is listed as writing, or
+//!   one an instruction that was not decoded is allowed to have written. The hunt goes by that.
+//! - **Every exclusive store that says it failed**, which has to have left the memory as it was,
+//!   and is not to be taken for what wrote it.
 //! - **Every hunt** for a register's writer, from the end of some of those runs. It cannot name an
 //!   instruction before the last one the register was seen to change over.
 //! - **Loads**, traced one step back. The writer has to be the last write TTD lists before the
-//!   load, and to leave what TTD recorded the load reading; where the bytes are put down to an
-//!   unrecorded write, that last one has to have left others. (What a write left is read from the
-//!   replay: the value TTD lists with one is at times what was there before it.)
+//!   load, of those that were made, and to leave what TTD recorded the load reading; where the
+//!   bytes are put down to an unrecorded write, that last one has to have left others. (What a
+//!   write left is read from the replay: the value TTD lists with one is at times what was there
+//!   before it.)
 //!
 //! Nothing here is a second opinion on *which* instruction is meant to be a move: a move called a
 //! computation passes, its inputs being what it read. That is what the unit tests are for.
@@ -63,7 +68,12 @@ impl Recording {
             names.iter().map(|name| (name.to_string(), width)).collect()
         };
         let registers = match set {
-            InstructionSet::Arm64 => [numbered("x", 31, 8), named(&["sp"], 8)].concat(),
+            InstructionSet::Arm64 => [
+                numbered("x", 31, 8),
+                named(&["sp"], 8),
+                numbered("v", 32, 16),
+            ]
+            .concat(),
             InstructionSet::Amd64 => [
                 named(&["rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rbp", "rsp"], 8),
                 numbered("r", 16, 8),
@@ -98,7 +108,22 @@ impl Recording {
                 register_bytes(&self.e, self.set, full, 0, *width)?,
             ))
         };
-        let mut state: State = self.registers.iter().filter_map(read).collect();
+        let mut state: State = self
+            .registers
+            .iter()
+            .filter(|(full, _)| !full.starts_with('v'))
+            .filter_map(read)
+            .collect();
+        if self.set == InstructionSet::Arm64 {
+            // The vector registers all at once: the engine takes as long over one.
+            for register in self.e.register_values().ok()? {
+                if let Some(number) = register.name.strip_prefix('q')
+                    && let RegisterValue::Bytes(bytes) = register.value
+                {
+                    state.insert(format!("v{number}"), bytes);
+                }
+            }
+        }
         let flags = match self.set {
             InstructionSet::Arm64 => "cpsr",
             _ => "efl",
@@ -107,6 +132,15 @@ impl Recording {
             state.insert("flags".into(), flags.to_le_bytes().to_vec());
         }
         Some(state)
+    }
+
+    fn memory(&self) -> Shown<'_> {
+        Shown {
+            e: &self.e,
+            set: self.set,
+            budget: &|| Some(60_000),
+            halt: &|| None,
+        }
     }
 
     /// What the first 150 steps of a sequence did of the kinds `mask` names.
@@ -159,6 +193,8 @@ struct Claim {
     place: String,
     byte: u32,
     address: Option<u64>,
+    /// What a byte of memory was.
+    was: Option<u8>,
     hop: Hop,
     inputs: Option<Vec<u8>>,
     /// The flags, where the hop's note says they went into the byte, and otherwise none.
@@ -168,6 +204,12 @@ struct Claim {
 /// What each byte came out as, by the instruction that computed it — its code as well as its
 /// address, which can be patched between two runs — and what went in.
 type Computed = HashMap<(u64, String, String, u32, Vec<u8>), u8>;
+
+/// Whether the decoder says that `ins` writes `full`.
+fn is_listed(r: &Recording, ins: &Instruction, full: &str) -> bool {
+    let named = |w| decoded_register(r.set, w).is_some_and(|(name, _)| name == full);
+    ins.writes.iter().any(named)
+}
 
 /// Everything that is said of `ins`, from the state before it.
 fn claims(
@@ -215,11 +257,7 @@ fn claims(
     };
     let (mut claims, mut kept) = (Vec::new(), Vec::new());
     for (full, width) in &r.registers {
-        let listed = ins
-            .writes
-            .iter()
-            .any(|w| decoded_register(r.set, w).is_some_and(|(name, _)| name == *full));
-        if !listed || !then.contains_key(full) {
+        if !is_listed(r, ins, full) || !then.contains_key(full) {
             continue;
         }
         for byte in 0..*width {
@@ -232,6 +270,7 @@ fn claims(
                 place: full.clone(),
                 byte,
                 address: None,
+                was: None,
                 inputs: values(&hop),
                 flags: flags(&hop),
                 hop,
@@ -246,6 +285,7 @@ fn claims(
                 place: "memory".into(),
                 byte: (address - whole.address) as u32,
                 address: Some(address),
+                was: memory(address),
                 inputs: values(&hop),
                 flags: flags(&hop),
                 hop,
@@ -371,6 +411,13 @@ fn hops(r: &Recording, found: &mut Findings, most: Duration) -> u64 {
                     found.wrong(name.clone(), what);
                 }
             }
+            let status = exclusive_status(&ins).and_then(|status| now.get(&status));
+            let failed = status.is_some_and(|status| status[..4] != [0; 4]);
+            // This leaves the replay at `next`, where it was.
+            if status.is_some() && r.memory().made(here.start).unwrap() == failed {
+                let what = format!("{}: failed is {failed}, and taken not to be", here.start);
+                found.wrong(name.clone(), what);
+            }
             for claim in claims {
                 let after = match claim.address {
                     Some(address) => r.e.read_memory(address, 1).ok().map(|byte| byte[0]),
@@ -379,14 +426,37 @@ fn hops(r: &Recording, found: &mut Findings, most: Duration) -> u64 {
                         .map(|bytes| bytes[claim.byte as usize]),
                 };
                 let Some(after) = after else { continue };
+                if failed && claim.address.is_some() {
+                    found.saw("Failed");
+                    if claim.was != Some(after) {
+                        let what = format!("{}: failed, and stored {after:x}", here.start);
+                        found.wrong(name.clone(), what);
+                    }
+                    continue;
+                }
                 found.saw(format!("{:?}", claim.hop.how));
                 if let Some(why) = refuted(here, &ins, &claim, after, &mut computed) {
                     found.wrong(name.clone(), format!("{}: {why}", here.start));
                 }
             }
             for (full, bytes) in &now {
-                if then.get(full) != Some(bytes) {
-                    changed.insert(full.clone(), here.start);
+                if then.get(full) == Some(bytes) {
+                    continue;
+                }
+                changed.insert(full.clone(), here.start);
+                if full == "flags" {
+                    continue;
+                }
+                if !(is_listed(r, &ins, full) || (undecoded(&ins) && may_have_written(&ins, full)))
+                {
+                    let what = format!("{}: {full} changed, and is not listed", here.start);
+                    found.wrong(name.clone(), what);
+                }
+                // One of A64's vector registers was read above with the rest, and is not in a hunt.
+                let alone = register_bytes(&r.e, r.set, full, 0, bytes.len() as u32);
+                if alone.as_ref() != Some(bytes) {
+                    let what = format!("{}: {full} is {bytes:x?}, read as {alone:x?}", next.start);
+                    found.wrong(name.clone(), what);
                 }
             }
             then = now;
@@ -418,7 +488,7 @@ fn hunts(
         .registers
         .iter()
         .cycle()
-        .skip(round * 7 % count)
+        .skip(round * 37 % count)
         .take(count)
     {
         if began.elapsed() >= most {
@@ -461,9 +531,10 @@ fn hunts(
                 found.saw("hunts that found no write");
                 None
             }
-            Sought::Lost { .. } => {
+            // It can still say which instruction to look at, and that is held to the same.
+            Sought::Lost { at, .. } => {
                 found.saw("hunts that named no writer");
-                None
+                *at
             }
         };
         if let Some(last) = changed.get(full)
@@ -528,7 +599,9 @@ fn loads(r: &Recording, found: &mut Findings, most: Duration) -> u64 {
             r.e.ttd_accesses_in(address..address + size, from, to, TtdAccessMask::WRITES)
                 .unwrap()
         };
-        let wrote = writes(r.first, load.start).last().map(|wrote| wrote.start);
+        let listed = writes(r.first, load.start);
+        let mut listed = listed.iter().rev().map(|wrote| wrote.start);
+        let wrote = listed.find(|wrote| r.memory().made(*wrote).unwrap());
         if traced.hop.how == How::NoEarlierWrite {
             if let Some(wrote) = wrote {
                 found.wrong(name, format!("said to have no write, and {wrote} is one"));
