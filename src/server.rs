@@ -8023,8 +8023,10 @@ impl WindbgServer {
     /// position, thread, caller, argument words and return value. A call to one of about 190
     /// file, registry, process, memory, module, pipe, network and crypto APIs (Win32 and `Nt*`) is
     /// also decoded by its signature: strings read, flags and status codes named, outputs read at
-    /// the return. Counts every call found, so a `limit` below the total says how many were left
-    /// out.
+    /// the return. An entry of `parameters` is null where TTD cannot be relied on for it, as for a
+    /// structure passed by value and the arguments after it, and a call with no `end` is one whose
+    /// return it did not find. Counts every call found, so a `limit` below the total says how many
+    /// were left out.
     #[rmcp::tool(
         annotations(
             title = "TTD: find calls to a function",

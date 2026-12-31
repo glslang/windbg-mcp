@@ -2305,7 +2305,7 @@ pub struct RecordedState {
     /// memory none allocated or mapped: made before the recording began, or by a direct system
     /// call, a stub not followed or another process.
     pub unmatched: u64,
-    /// Calls that return after the position.
+    /// Calls that return after the position, or have no return in the recording.
     pub later: u64,
     /// Every call up to the position was listed and read.
     pub complete: bool,
@@ -2456,12 +2456,21 @@ pub struct TtdCallRecord {
     /// What [`Self::return_address`] resolves to, when it resolves — the caller, named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
-    /// The raw return register. Absent when the function's symbols say it returns nothing.
+    /// What the call returned: the raw return register, or where the function's symbols carry
+    /// types, a number as its type holds it. Absent when they say it returns nothing, when
+    /// [`Self::return_unread`] is set, and when there is no [`Self::end`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_value: Option<String>,
+    /// The call returned a value that is not given: a structure, anything else over 8 bytes, or
+    /// a `float` or `double` from x86 code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub return_unread: bool,
     /// The argument words by the calling convention: as many as the symbols declare when they
-    /// carry types, otherwise TTD's default of four.
-    pub parameters: Vec<String>,
+    /// carry types, otherwise TTD's default of four. With types, a number is as its type holds
+    /// it — a `double` by its bits, a negative `int` in 32 — and `None` is a structure, anything
+    /// else over 8 bytes, or an argument that TTD may have read from the wrong place because of
+    /// one.
+    pub parameters: Vec<Option<String>>,
     /// Every argument by the function's declared signature, when the function is one
     /// `ttd_calls` has a signature for and the call was decoded: one per declared parameter,
     /// however many [`Self::parameters`] holds.
@@ -2477,8 +2486,11 @@ pub struct TtdCallRecord {
     pub unique_thread_id: u32,
     /// The call, as `Sequence:Steps` in hex — the form TTD prints a position in and travels to.
     pub start: String,
-    /// The return.
-    pub end: String,
+    /// The return. Absent when TTD found none: the call was still running when the recording
+    /// ended, an exception left it, or its function was called again from the same place before
+    /// it returned, as in a recursion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<String>,
 }
 
 /// One argument of a call, by the function's declared signature (`ttd_calls`).
@@ -2699,8 +2711,8 @@ pub struct ConsoleWrite {
     /// Whether [`Self::text`] stops short of [`Self::length`], at the per-write cap.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
-    /// Whether the call reported success. Absent when it had not returned when the recording
-    /// ended.
+    /// Whether the call reported success. Absent when it did not return: it was still running
+    /// when the recording ended, or an exception left it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub succeeded: Option<bool>,
     /// Why the buffer could not be read, when it could not.

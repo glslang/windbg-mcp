@@ -61,8 +61,22 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   return as at the call; for a buffer the kernel filled that usually means the recording does not
   hold the write, not that nothing was written — `ttd_memory` with `mode: "r"` on the buffer finds
   where the program first read it, and what it read. `decode: false` gives the words alone.
+  Where the function's symbols give its types, as a program's own PDB does, an argument or a return
+  value is its type's own bits: a `double` its eight bytes, a negative `int` in 32. Where TTD cannot
+  be relied on for the value, the argument is `null`, or `return_unread` is set: for a structure or
+  anything else over 8 bytes, for every argument after one or of a function that returns one, and for
+  a `float` or `double` that 32-bit code returned. Go to the call's `start` or `end` and read those
+  yourself. A call with no `end` is one whose return TTD did not find: it was still running when the
+  recording ended, an exception left it, or it was made again from the same place before it returned,
+  as most of a recursion's calls are. Where an exception left a call and the same place called the
+  function again, both have the later one's `end` and `return_value`, so two calls to a function with
+  one `end` can mean that the first threw.
   To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
+  `dx` gives every value as TTD has it, right or wrong, and 0 for what a call with no return
+  returned. Reading a 128-bit integer there, through `Parameters` or `ReturnValue`, can end the
+  session. In a recording of a 32-bit program, so can listing the calls to a function that takes long
+  structures by value, from `ttd_calls` as well as from `dx`.
   Two functions of a module can have one name. `ttd_calls` finds the calls to both, and `dx` only to
   the one the debugger picks, so there put the first letter in brackets:
   `kernelbase![R]egOpenKeyExW`.

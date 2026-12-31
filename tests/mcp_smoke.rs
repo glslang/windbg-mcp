@@ -24856,11 +24856,12 @@ fn recorded_fixture_from(
 /// `FOLLOWUPS.md` items 141 and 145: what the recorded program printed, read back from the
 /// recording alone.
 ///
-/// The fixture makes six `WriteFile` calls — four to standard output, one to standard error and
-/// one to a file it created — so the transcript is known before the recording is opened, and a
-/// stream attributed by the wrong handle, a write read at the wrong moment, or a file write
-/// mistaken for output each changes a string below. `ttd_calls` is asserted beside it because the
-/// console is built from those calls: its count is the number of calls the transcript read.
+/// The fixture makes seven `WriteFile` calls — four to standard output, one to standard error, one
+/// to a file it created and one to a pipe, which never returns — so the transcript is known before
+/// the recording is opened, and a stream attributed by the wrong handle, a write read at the wrong
+/// moment, or a file write mistaken for output each changes a string below. `ttd_calls` is asserted
+/// beside it because the console is built from those calls: its count is the number of calls the
+/// transcript read.
 #[test]
 fn ttd_console_reads_back_what_the_recorded_program_printed() {
     console_reads_back_what_the_recorded_program_printed(Built::ForThisHost);
@@ -24887,7 +24888,7 @@ fn console_reads_back_what_the_recorded_program_printed(built: Built) {
     );
     let listed = calls["calls"].as_array().expect("calls is a list");
     assert_eq!(listed.len(), 2, "`limit` keeps the first two: {calls}");
-    assert_eq!(calls["total"], 6, "and the count is of all six: {calls}");
+    assert_eq!(calls["total"], 7, "and the count is of all seven: {calls}");
     assert_eq!(calls["complete"], true, "{calls}");
 
     // Two functions as a list: each is its own pattern, so every call to either is listed, in
@@ -24907,8 +24908,8 @@ fn console_reads_back_what_the_recorded_program_printed(built: Built) {
         "{both}"
     );
     assert_eq!(
-        both["total"], 9,
-        "the output file's two opens, the file left open, and all six writes: {both}"
+        both["total"], 10,
+        "the output file's two opens, the file left open, and all seven writes: {both}"
     );
     let named = |function: &str| {
         both["calls"]
@@ -24923,7 +24924,7 @@ fn console_reads_back_what_the_recorded_program_printed(built: Built) {
             .count()
     };
     assert_eq!(named("kernelbase!CreateFileW"), 3, "{both}");
-    assert_eq!(named("kernelbase!WriteFile"), 6, "{both}");
+    assert_eq!(named("kernelbase!WriteFile"), 7, "{both}");
     let starts: Vec<(u64, u64)> = both["calls"]
         .as_array()
         .into_iter()
@@ -24971,10 +24972,10 @@ fn console_reads_back_what_the_recorded_program_printed(built: Built) {
         "{console}"
     );
     assert_eq!(joined("stderr"), "ttd-fixture: warning\n", "{console}");
-    assert_eq!(console["calls"], 6, "{console}");
+    assert_eq!(console["calls"], 7, "{console}");
     assert_eq!(
-        console["other_handles"], 1,
-        "the file write is counted and left out: {console}"
+        console["other_handles"], 2,
+        "the file write and the pipe's are counted and left out: {console}"
     );
     assert_eq!(console["complete"], true, "{console}");
     assert_eq!(
@@ -24992,8 +24993,23 @@ fn console_reads_back_what_the_recorded_program_printed(built: Built) {
             .as_array()
             .into_iter()
             .flatten()
-            .any(|write| write["stream"] == "other" && write["text"] == "payload"),
+            .any(|write| write["stream"] == "other"
+                && write["text"] == "payload"
+                && write["succeeded"] == true),
         "asked for every handle, the file write is there: {all}"
+    );
+    // TTD gives 0 as what a call it found no return for returned, which reads as a failed write.
+    let waiting: Vec<&Value> = all["writes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|write| write["length"] == 0x1_0000)
+        .collect();
+    assert_eq!(waiting.len(), 1, "the pipe's: {all}");
+    assert!(
+        waiting[0]["succeeded"].is_null() && waiting[0]["stream"] == "other",
+        "neither succeeded nor failed: {}",
+        waiting[0]
     );
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
@@ -25407,6 +25423,154 @@ fn calls_lists_the_calls_to_every_function_a_name_has(built: Built) {
     let _ = std::fs::remove_dir_all(&out_dir);
 }
 
+/// `FOLLOWUPS.md` item 154: a value of a type that is no unsigned integer is read by its type, one
+/// TTD does not give reliably is missing, and neither costs the listing any other call.
+///
+/// Four of the fixture's functions are asked for at once. Any of the first three alone used to
+/// fail the query, or end the session: one takes a `double`, a negative number and a `bool`, one a
+/// structure with numbers on both sides, and one takes and returns a 16-byte integer. The fourth
+/// calls itself, and TTD finds no return for two of its four calls and gives 0 as what they
+/// returned. A call to a known API with no return is listed the same way, its arguments decoded
+/// and its outputs not, and the calls after it are decoded: the first one like it used to stop the
+/// decoding.
+#[test]
+fn ttd_calls_gives_each_value_by_its_type_and_says_which_are_missing() {
+    calls_gives_each_value_by_its_type_and_says_which_are_missing(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_calls_gives_each_value_by_its_type_and_says_which_are_missing() {
+    calls_gives_each_value_by_its_type_and_says_which_are_missing(Built::ForX86);
+}
+
+fn calls_gives_each_value_by_its_type_and_says_which_are_missing(built: Built) {
+    if !ttd_fixture_tier(built) {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture(&mut server, "typed", built) else {
+        return;
+    };
+    let names = [
+        "typed_values",
+        "around_a_slice",
+        "wide_number",
+        "calls_itself",
+    ];
+    let listing = server.tool_data(
+        "ttd_calls",
+        json!({
+            "session_id": session,
+            "function": names
+                .map(|name| format!("fixture!analysis_fixture::{name}"))
+                .join(","),
+        }),
+        TARGET_STEP,
+    );
+    println!("{listing:#}");
+    assert_eq!(listing["total"], 7, "{listing}");
+    assert_eq!(listing["complete"], true, "{listing}");
+    let word = |value: u64| json!(format!("{value:#018x}"));
+    // What each call of `name` was passed, what it returned, whether that is given, and whether
+    // its return was found.
+    let values = |name: &str| -> Vec<(Value, Value, bool, bool)> {
+        listing["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|call| {
+                call["function"]
+                    .as_str()
+                    .is_some_and(|function| function.ends_with(name))
+            })
+            .map(|call| {
+                (
+                    call["parameters"].clone(),
+                    call["return_value"].clone(),
+                    call["return_unread"] == true,
+                    call["end"].is_string(),
+                )
+            })
+            .collect()
+    };
+    let bits = |value: i32| word(value as u32 as u64);
+    assert_eq!(
+        values("typed_values"),
+        [(
+            json!([word((-2.5f64).to_bits()), bits(-7), word(1)]),
+            bits(-9),
+            false,
+            true
+        )],
+        "{listing}"
+    );
+    // TTD gives 0 for every `double` that x86 code returns.
+    let (returned, unread) = match built {
+        Built::ForThisHost => (word(1.5f64.to_bits()), false),
+        Built::ForX86 => (Value::Null, true),
+    };
+    assert_eq!(
+        values("around_a_slice"),
+        [(json!([word(5), null, null]), returned, unread, true)],
+        "{listing}"
+    );
+    assert_eq!(
+        values("wide_number"),
+        [(json!([null]), Value::Null, true, true)],
+        "{listing}"
+    );
+    assert_eq!(
+        values("calls_itself"),
+        [
+            (json!([word(3)]), word(13), false, true),
+            (json!([word(2)]), Value::Null, false, false),
+            (json!([word(1)]), Value::Null, false, false),
+            (json!([word(0)]), word(7), false, true),
+        ],
+        "the outermost and the innermost: {listing}"
+    );
+
+    // The write that never returned is not the last, and those after it are decoded as well.
+    let writes = decoded_calls(&mut server, &session, "kernelbase!WriteFile");
+    assert_eq!(writes["decode"]["known"], 7, "{writes}");
+    assert_eq!(writes["decode"]["decoded"], 7, "{writes}");
+    assert!(writes["decode"]["failed"].is_null(), "{writes}");
+    let returned: Vec<bool> = writes["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|call| {
+            let length = &argument(call, "nNumberOfBytesToWrite")["value"];
+            length.as_str().and_then(hex) != Some(0x1_0000)
+        })
+        .collect();
+    assert_eq!(returned.iter().filter(|returned| !**returned).count(), 1);
+    assert_eq!(returned.last(), Some(&true), "{writes}");
+    for (call, returned) in writes["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .zip(returned)
+    {
+        let written = &argument(call, "lpNumberOfBytesWritten")["at_return"];
+        assert!(
+            [
+                &call["end"],
+                &call["return_value"],
+                &call["returned"],
+                written
+            ]
+            .iter()
+            .all(|field| field.is_string() == returned),
+            "all four, or for the one that never returned none: {call}"
+        );
+        assert!(call["return_unread"].is_null(), "{call}");
+    }
+
+    server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
 /// `handles` or `virtual_memory` on a trace, at the replay's current position, printed so a
 /// failing run says what the rebuild held. Every call it was built from was read: the fixture is
 /// small enough that nothing should have been cut short.
@@ -25563,6 +25727,12 @@ fn handles_and_virtual_memory_answer_at_a_position_from_the_recorded_calls(built
     );
     assert!(
         end["recorded"]["applied"].as_u64().is_some_and(|n| n > 0),
+        "{end}"
+    );
+    // One close was still waiting when the process exited, so the recording has no return for it.
+    // It is counted here, and what `recorded_state` asserts, that the answer is `complete`, holds.
+    assert!(
+        end["recorded"]["later"].as_u64().is_some_and(|n| n > 0),
         "{end}"
     );
     // At exit the process closes handles no recorded call was seen opening: counted, not shown.
@@ -26190,7 +26360,7 @@ fn origin_traces_the_printed_flag_to_the_table_it_was_decoded_from(built: Built)
         TARGET_STEP,
     );
     let calls = calls["calls"].as_array().expect("calls is a list").clone();
-    assert_eq!(calls.len(), 6, "{calls:?}");
+    assert_eq!(calls.len(), 7, "{calls:?}");
 
     // The byte-wise copy stores in `write_volatile` where the compiler calls it and in
     // `copy_to_heap` where it inlines it: rustc 1.100.1 inlines it at `opt-level=0`, and the
