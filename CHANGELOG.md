@@ -93,6 +93,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One call with a `double`, a negative `int` or a `bool` made `ttd_calls` fail** (`FOLLOWUPS.md` item
+  154), and every other call was lost with it. Where a function's symbols give its types, as a
+  program's own PDB does, TTD hands over its arguments and return value as those types, and all of
+  them were read as unsigned integers. A number is now its type's own bits. A value TTD cannot be
+  relied on for is missing: an argument is `null` for a structure or anything else over 8 bytes, and
+  where TTD may have taken it from the wrong place because of one, and `return_unread` says that what
+  a call returned is not given. A function that takes or returns a 128-bit integer is listed too,
+  where asking about one could end the session.
+- **A call that had not returned was said to have returned 0.** TTD gives such a call an end that no
+  replay can go to. So `ttd_calls` stopped decoding there, and `handles` and `virtual_memory` stopped
+  there with `complete: false`, without the calls after it. `ttd_console` said such a write had failed,
+  and left out everything its thread wrote after it, with `complete: true`. Such a call now has no
+  `end` and no `return_value`, and what follows it is read. A program has one where an exception leaves
+  a function, or where it exits while a thread is inside a call, and TTD finds no return for most of a
+  recursion's calls either. The `dbgscope` pin moves to a revision with both fixes.
 - **`ttd_calls` missed the calls to a function that shares its name** (`FOLLOWUPS.md` item 149).
   In `kernelbase.dll` on Windows 11 build 26300, 247 of the exported functions share theirs with
   another function, nearly always a stub, and the debugger takes the name for that one.

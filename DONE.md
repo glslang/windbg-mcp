@@ -215,6 +215,7 @@ reads — so the entry records the split as it was measured.
 - [Item 153](#153-windbg-mcp-ttd_origin-stops-at-arm64-registers-it-could-follow--done-2026-12-31) — [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow — done (2026-12-31)
 - [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls--done-2026-12-31) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls — done (2026-12-31)
 - [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored--done-2026-12-31-dbgscope221) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — done (2026-12-31, dbgscope#221)
+- [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query--done-2026-12-31-dbgscope222) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query — done (2026-12-31, dbgscope#222)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12919,3 +12920,53 @@ each. Eight of those were broken for the recording check too, and it failed for 
 dbgscope checks its decoder against, all 989 lanes and lists are where WinDbg prints them.
 
 **What was not.** None of this was run on x64 or x86, of which the server says what it said before.
+
+## 154. [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query — **done** (2026-12-31, dbgscope#222)
+
+**What it was filed for.** Where a function's symbols give its types, TTD hands its arguments and return
+value over as values of those types, and `ttd_calls` read them all as unsigned integers. One listed call
+with a `double` argument, a negative `int` return or a `bool` failed the query, and every other call was
+lost with it.
+
+**What is said of such a call now:**
+
+- **A number is its type's own bits**: a `double` its eight bytes, a negative `int` in 32, a `bool` 0 or 1.
+- **`parameters` has `null` for a structure or anything else over 8 bytes**, and for an argument that TTD
+  may have taken from the wrong place: each one after such an argument, and all of them in a function that
+  returns one or is `__vectorcall`.
+- **`return_unread` says that something was returned and is not given**: one of those, or a `float` or
+  `double` from x86 code.
+- **A call whose return TTD did not find has no `end` and no `return_value`.**
+
+**What the item had not seen.** It took the values for right and only the reading of them for wrong. Four
+faults were behind that one, measured 2026-12-31 with engine 10.0.29661.1004 and TTD 1.11.617.0:
+
+- **TTD misplaces arguments.** It finds each by counting on from the first, and loses count at a structure
+  passed or returned by value. The TTD tier's fixture passes 5, a string slice and 6 to a function, and on
+  x64 TTD gives 4 for the last of them, which is the length of the string.
+- **It gives 0 for every `float` and `double` that x86 code returns.**
+- **It ends the engine's process when it is asked for an integer of 16 bytes**: an `i128` on x64, and a
+  `u128` on x86, each in 4 of 4 runs. `ttd_calls` no longer asks for one. `dx` still does.
+- **It gives a call with no return as one that returned 0**, at `FFFFFFFFFFFFFFFE:FFFFFFFFFFFFFFFE`, which
+  no replay can go to. A call still running when the recording ended is like this, and so is one that an
+  exception left, or that was made again from the same place before it returned, as in a recursion.
+  `ttd_calls` stopped decoding there. In a recording of a program that exited while its threads opened
+  files and allocated memory, `handles` and `virtual_memory` stopped after 32 of 42 calls. `ttd_console`
+  said that such a write had failed, and took each later write of its thread to be inside it. Of a program
+  that catches exceptions from three of its writes, it gave 2 of the 12.
+
+**What it costs.** `null` is given for arguments that TTD had right as well, since nothing in its record
+says which those are. In the recordings made to measure it, that was 61 arguments on x64 and 49 on x86,
+beside 23 and 27 that it had wrong. Looking up each function's types once takes about 1% of a listing of
+5,741 calls.
+
+**How it was checked.** `examples/ttd_values_probe.rs` in dbgscope makes calls of known values and reads a
+recording of itself: the 136 values given on x64 and the 132 on x86 are all right. The tier's fixture has
+such functions now, a write to a pipe that never returns and a close that waits for it, and the tier asks
+about them on x64 and x86. `ttd_console` gives what the program with the exceptions prints, on both. The
+new rules were then broken on purpose in both repositories, and a test failed each time: for 12 of them,
+only one that reads a recording.
+
+**What was not.** ARM64 has not been measured, and what is left out there is what is left out on the other
+two. Two of TTD's faults are left: with long arguments in a recording of a 32-bit program, which is
+`FOLLOWUPS.md` item 158, and with a call that an exception left, which is item 159.
