@@ -2440,12 +2440,11 @@ cargo test --bins what_is_said_of_a_recording -- --nocapture
 Six recordings of other programs passed (`FOLLOWUPS.md` item 150). This one failed: loads were put
 down to exclusive stores that had failed, for which TTD lists a write all the same.
 
-Run on 2026-12-30 over seven recordings of four programs, x64 and 32-bit x86, it looked at 63,791
-instructions, 443 searches and 374 loads, and found nothing wrong. Run on 2026-12-31 over seven
-recordings of six programs on ARM64, it looked at 25,387 instructions, 712 searches and 158 loads, and
-found nothing wrong. What it asks of registers that change came with the ARM64 run, and has not been
-put to an x64 or x86 recording. How much it looks at depends on the machine, and it fails where that is
-too little to say anything.
+Run on 2026-12-31 over seven recordings of six programs on ARM64, it looked at 25,387 instructions, 712
+searches and 158 loads, and found nothing wrong. Run on the same day over twelve recordings of eight
+programs on an x64 host, seven x64 and five 32-bit x86, it looked at 210,969 instructions, 1,130
+searches and 1,256 loads, and found nothing wrong. How much it looks at depends on the machine, and it
+fails where that is too little to say anything.
 
 ## The user-mode fault fixtures
 
