@@ -12820,9 +12820,9 @@ calls with `complete: true`, and a breakpoint set by the name went on the stub.
   an operand for it.
 
 **Why it happens.** DbgEng looks a name up among a module's private records first. In a public PDB those
-are the functions local to one source file. When one matches, that is its answer, and it neither mentions
-the public symbol of that name nor calls the name ambiguous. When several match it does call it
-ambiguous, and TTD already answered for all of those.
+are the functions local to one source file. When those that match are all at one address, that is its
+answer, and it neither mentions the public symbol of that name nor calls the name ambiguous. When they
+are at several it does call it ambiguous, and TTD already answered for all of those.
 
 **What measuring found**, 2026-12-31, with engine 10.0.29661.1004, TTD 1.11.617.0 and `kernelbase.dll`
 10.0.26100.10248:
@@ -12839,7 +12839,7 @@ ambiguous, and TTD already answered for all of those.
 - The lookup takes about 90 ms in `kernelbase`, 4 ms in `ntdll` and half a second in a private PDB of
   261 MB.
 
-**How it was checked**, with the build that reports `0.25.0+ge3317293`. The debugger's own listing
+**How it was checked**, with the build that reports `0.25.0+g768e6551`. The debugger's own listing
 of the two `kernelbase.dll`s has 503 names with one private function and a public one elsewhere. For
 each, the address `set_breakpoint` answered and its `other_symbols` were together the addresses listed,
 and for one name also an address that the listing leaves out and the debugger finds by name. Asked
@@ -12853,6 +12853,14 @@ answered with all their addresses. The debugger finds those four ambiguous. Of t
 for `nt` there, none has one private function and a public one elsewhere, which is the kind it takes for
 one of two without saying so.
 
+On ARM64 the test of `set_breakpoint` ran in CI, and passed.
+
+**Found in review** ([#592](https://github.com/glslang/windbg-mcp/pull/592)): the lookup reads 64
+symbols of a name, and a list cut there was taken for all of them. In a program built to have one, a
+name had 81 functions that the linker had folded to one address, and one more, for which the PDB had
+only a public symbol. That was the one it called, and `ttd_calls` answered that it never had. It now
+gives TTD the pattern wherever the list was cut.
+
 **Limits:**
 
 - A name with `*`, `?`, `[`, `]`, `#`, `+` or `\` in it is asked for as written, so `operator+` is
@@ -12865,8 +12873,10 @@ one of two without saying so.
   case. No name measured has both.
 - `ttd_console`, `handles` and `virtual_memory` ask for fixed names, and still ask for them as they are.
   Each has one symbol here, on x64 and x86.
+- `other_symbols` is of the first 64 symbols of a name, and says that it is not complete where there
+  are more. In the program above it listed no address.
 
-**Not measured:** ARM64, and the `kernelbase.dll` of any other build of Windows.
+**Not measured:** `ttd_calls` on ARM64, and the `kernelbase.dll` of any other build of Windows.
 
 **Left for items of their own:** two faults in dbgscope's `ttd_calls` (154, 155), a breakpoint on a name
 its module does not have (156), and the other tools that take a name (157).
