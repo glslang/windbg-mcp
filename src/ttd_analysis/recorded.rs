@@ -177,12 +177,15 @@ fn claims(
     then: &State,
 ) -> (Vec<Claim>, Vec<(String, u32)>) {
     let of = |kind: TtdAccessKind| accesses.iter().filter(move |access| access.kind == kind);
-    let reads: Vec<Read> = of(TtdAccessKind::Read)
-        .map(|a| Read {
+    let listed = |kind: TtdAccessKind| -> Vec<Read> {
+        let read = |a: &TtdMemoryAccess| Read {
             address: a.address,
             size: a.size,
-        })
-        .collect();
+        };
+        of(kind).map(read).collect()
+    };
+    let reads = listed(TtdAccessKind::Read);
+    let writes = listed(TtdAccessKind::Write);
     let memory = |address: u64| {
         of(TtdAccessKind::Read)
             .find(|a| (a.address..a.address + a.size.min(8)).contains(&address))
@@ -235,17 +238,13 @@ fn claims(
             });
         }
     }
-    for write in of(TtdAccessKind::Write) {
-        let whole = Read {
-            address: write.address,
-            size: write.size,
-        };
-        for byte in 0..write.size.min(64) {
-            let address = write.address + byte;
+    for write in &writes {
+        for address in write.address..write.address + write.size.min(64) {
+            let whole = store_among(r.set, &writes, address, 1).unwrap_or(*write);
             let hop = memory_hop(r.set, ins, address, 1, whole, &reads);
             claims.push(Claim {
                 place: "memory".into(),
-                byte: byte as u32,
+                byte: (address - whole.address) as u32,
                 address: Some(address),
                 inputs: values(&hop),
                 flags: flags(&hop),
