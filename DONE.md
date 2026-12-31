@@ -211,6 +211,7 @@ reads — so the entry records the split as it was measured.
 - [Item 146](#146-windbg-mcp-code-a-recorded-program-wrote-and-then-ran--done-2026-12-15) — [windbg-mcp] Code a recorded program wrote and then ran — done (2026-12-15)
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from--done-2026-12-30) — [windbg-mcp + dbgscope] Where a value in a trace came from — done (2026-12-30)
 - [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten--done-2026-12-31) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten — done (2026-12-31)
+- [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct--done-2026-12-31-dbgscope220) — [dbgscope] Its TTD methods pass on answers this server has to correct — done (2026-12-31, dbgscope#220)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12694,3 +12695,59 @@ those has not changed.
 
 **Left for items of their own:** ARM64 registers that stay `unresolved` (153), and what TTD lists and
 leaves out, which dbgscope's comments should say (151).
+
+## 151. [dbgscope] Its TTD methods pass on answers this server has to correct — **done** (2026-12-31, dbgscope#220)
+
+**What happens.** dbgscope's typed TTD methods hand on TTD's own answers, and some of those are not
+what was asked for. Closing items 142 and 150 had shown which, and that was written down here and not in
+dbgscope, where the next caller would look. This server corrected one of them itself, and stepped the
+replay back with the command text `t-`.
+
+**What landed**, in [dbgscope#220](https://github.com/glslang/dbgscope/pull/220):
+
+- **`ttd_previous_access` makes up for the later access too.** Where TTD names one that is not before
+  the position, the method takes the last that is from TTD's list, going back over twice as many
+  sequences at a time, under the caller's one bound. `last_listed` in `src/ttd_analysis.rs`, which did
+  that here, is gone.
+- **`ttd_step_back`** steps the current thread back by one instruction and answers where it landed, or
+  that the thread ran nothing earlier. `Replay::previous` uses it. `t-` does not say the second: from a
+  thread's first position it goes to the start of the recording, on whichever thread began it, and
+  reports a step like any other.
+- **The others are said in the comments**, on `ttd_accesses_in`, `ttd_accesses_at` and
+  `ttd_previous_register_write`. One is that an ARM64 exclusive store which failed is listed as a write.
+  `Shown::made` still sorts out those that keep their status, as that takes decoding the instruction.
+
+**What measuring again found**, 2026-12-31, over twelve recordings, seven of x64 programs and five of
+x86 ones. dbgscope's `examples/ttd_answers_probe.rs` asks the same of any recording.
+
+- TTD's search for an access named one not before the position for 75 of 1,152 searches from the first
+  step of a sequence, and for none of 384 from a later step. The method had the right one each time.
+- TTD's position-range query gave what was replaced for 175 of 42,873 writes. `ttd_memory` had the right
+  value for all 175.
+- The register search goes wrong in more ways than this item said. Where another thread ran just before
+  a sequence, it can name that sequence's first instruction though that did not write the register: 20
+  of 416 answers. Where nothing wrote the register, it names the thread's first position. And asked from
+  the first step of a sequence, it can name what another thread wrote to its own register: 23 of 316
+  answers, 21 of them later. `Hunt` turned down an answer that was not earlier, and took an earlier one
+  for this thread's whoever ran it. It checks the thread now.
+- A step back landed where `t-` does each of 1,610 times. For five that was a position with no
+  instruction listed at it, later than the thread's last listed one. `Replay::previous` answers there
+  that it does not know, as it did before.
+
+**And one fault this item did not have.** The step past a sequence's last is not there, and a seek to it
+comes to the start of the next sequence. Asked for from within the first, the replay then showed other
+memory than the next load of it read, for 134 of 926 loads. The registers were right. `ttd_seek`'s
+comment says so now, and two places here had to be kept clear of it:
+
+- The check that holds `ttd_origin` to a recording read memory there, and called a right answer wrong in
+  one of the twelve. It comes there from the end of the recording now.
+- `unrecorded_write` asks for that step as well. On ARM64 the replay is at the write by then, because
+  item 150 has the instruction there decoded first, so it goes back to the read before it asks now. On
+  x64 and x86 it was at the read already.
+
+With all of this in, the check found nothing wrong in any of the twelve (`docs/smoke-test.md`, *Holding
+`ttd_origin` to a recording*). It was the first run on x64 and x86 recordings of what item 150 added to
+it.
+
+**Not measured:** any of dbgscope's new code on ARM64, or whether a seek goes wrong there too. Nor a step
+back over an exception, which none of the recordings holds.
