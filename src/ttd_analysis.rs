@@ -134,7 +134,7 @@ fn every_symbol(
     for pattern in patterns {
         asked.push(pattern.clone());
         if let Some(named) = symname::symbols_of(e, budget, pattern, None)?
-            && named.addresses.len() > 1
+            && named.may_be_several()
         {
             asked.push(named.pattern);
         }

@@ -4,9 +4,9 @@
 //! 26300, 247 exported functions share theirs with another function, and a lookup finds the other:
 //! for `RegOpenKeyExW`, a stub that only returns an error. DbgEng looks a name up among a module's
 //! private records first, which in a public PDB are the functions local to one source file. When
-//! exactly one matches, that is its answer: it does not mention the public symbol of that name, and
-//! does not call the name ambiguous. A *pattern* is looked up among both, so a name is asked about
-//! here as the pattern its own symbols match.
+//! those that match are all at one address, that is its answer: it does not mention the public
+//! symbol of that name, and does not call the name ambiguous. A *pattern* is looked up among both,
+//! so a name is asked about here as the pattern its own symbols match.
 //!
 //! Not every name can be. [`SYNTAX`] says which are left out, and a C++ template's instance that
 //! takes a class has a public symbol no lookup of the whole name finds. The measurements are in
@@ -36,6 +36,15 @@ pub(crate) struct Named {
     pub(crate) addresses: Vec<u64>,
     /// Whether that is all of them, and not the first [`MAX_SYMBOLS`].
     pub(crate) complete: bool,
+}
+
+impl Named {
+    /// Whether the name can stand for more than one address. It can where the list was cut, though
+    /// all that was read is at one: a linker folds functions with identical code together, so many
+    /// symbols can share an address and the next be somewhere else.
+    pub(crate) fn may_be_several(&self) -> bool {
+        self.addresses.len() > 1 || !self.complete
+    }
 }
 
 /// Why it is not known which symbols a name has.
@@ -256,6 +265,15 @@ mod tests {
 
     fn pattern(text: &str) -> Option<String> {
         parts(text).and_then(|(_, symbol)| as_pattern(symbol))
+    }
+
+    /// 82 symbols of one name, the first 81 folded to one address and the last one called, had
+    /// `ttd_calls` answer that the name was never called.
+    #[test]
+    fn a_list_that_was_cut_does_not_show_that_a_name_has_one_address() {
+        assert!(!named(&[0x1000], true).may_be_several());
+        assert!(named(&[0x1000, 0x2000], true).may_be_several());
+        assert!(named(&[0x1000], false).may_be_several());
     }
 
     /// The first letter, wherever it is, and never a later one: what stands before the bracket is
