@@ -12668,7 +12668,9 @@ programs: the tier's fixture at two optimisation levels, `hostname`, `cmd /c dir
 have rules of their own, so `tests/fixtures/ttd/arm64_accesses.rs` runs each kind of load and store.
 
 - **An exclusive store that failed was taken for what wrote the bytes.** TTD lists a write for one, of
-  the bytes that were there already. Its status register says whether it stored, and is read now.
+  the bytes that were there already. Its status register says whether it stored, and is read now. One
+  that discards its status, as `stxr wzr` does, is still taken to have stored. None of 355 in the code
+  of 17 Windows and debugger files does that.
 - **TTD lists no write for `dc zva`, `stnp`, `sttr`, and an `st1` whose registers run on from `v31` to
   `v0`.** What the first three stored was rightly said to be an `unrecorded_write`, but the note named
   x64's `maskmovdqu` as what might have done it. On ARM64 it names those three now. The rule for
