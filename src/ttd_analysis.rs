@@ -2244,8 +2244,8 @@ enum Via {
 /// - the search does not see the instruction one step before the position it is asked from, where a
 ///   load leaves its register for the store after it to read. So it is asked from the step after
 ///   the last instruction looked at;
-/// - the instruction it answers need not write the register, nor come before that position. So it
-///   is judged like any other;
+/// - the instruction it answers need not write the register, nor come before that position, nor be
+///   this thread's. So it is judged like any other;
 /// - it moves the replay, so a second name is asked about from a fresh seek.
 ///
 /// TTD also records every instruction it replays, with its position, thread and address, and the
@@ -2259,6 +2259,8 @@ enum Via {
 struct Hunt<'a> {
     timeline: &'a dyn Timeline,
     set: InstructionSet,
+    /// The thread whose register it is, by system id.
+    thread: u32,
     full: &'a str,
     offset: u32,
     size: u32,
@@ -2322,12 +2324,15 @@ impl Hunt<'_> {
                         ),
                     });
                 }
-                Searched::Changed(ran) if ran.start >= edge => {
+                Searched::Changed(ran) if ran.start >= edge || ran.thread_id != self.thread => {
+                    let fault = match ran.start >= edge {
+                        true => "is not before it",
+                        false => "another thread ran",
+                    };
                     return Ok(Sought::Lost {
                         at: None,
                         why: format!(
-                            "asked what wrote `{}` before {edge}, TTD answered {}, which is not \
-                             before it",
+                            "asked what wrote `{}` before {edge}, TTD answered {}, which {fault}",
                             self.label(),
                             ran.start
                         ),
@@ -2787,6 +2792,7 @@ fn trace_register(replay: &Replay<'_>, before: TtdPosition) -> Result<Traced, St
     let Replay {
         e,
         set,
+        thread,
         full,
         offset,
         size,
@@ -2795,6 +2801,7 @@ fn trace_register(replay: &Replay<'_>, before: TtdPosition) -> Result<Traced, St
     let hunt = Hunt {
         timeline: replay,
         set,
+        thread,
         full,
         offset,
         size,
@@ -4199,6 +4206,8 @@ mod tests {
         refuses: bool,
         /// The replay cannot be stepped back over the start of a sequence.
         stuck: bool,
+        /// Those of `ran` that another thread ran. Only TTD's search names them.
+        others: Vec<TtdPosition>,
     }
 
     impl Made {
@@ -4212,6 +4221,7 @@ mod tests {
                 answers: Vec::new(),
                 refuses: false,
                 stuck: false,
+                others: Vec::new(),
             }
         }
 
@@ -4235,14 +4245,15 @@ mod tests {
 
         fn row(&self, index: usize) -> TtdMemoryAccess {
             let start = self.ran[index].0;
+            let thread = 1 + u32::from(self.others.contains(&start));
             TtdMemoryAccess {
                 kind: TtdAccessKind::Execute,
                 address: index as u64,
                 size: 1,
                 value: 0,
                 instruction: index as u64,
-                thread_id: 1,
-                unique_thread_id: 1,
+                thread_id: thread,
+                unique_thread_id: thread,
                 start,
                 end: start,
             }
@@ -4254,6 +4265,7 @@ mod tests {
             let hunt = Hunt {
                 timeline: self,
                 set: self.set,
+                thread: 1,
                 full: &self.full,
                 offset: self.view.offset,
                 size: self.view.width,
@@ -4282,7 +4294,9 @@ mod tests {
             Ok((0..self.ran.len())
                 .map(|index| self.row(index))
                 .filter(|row| {
-                    row.start.sequence == sequence && (from..to).contains(&row.start.steps)
+                    row.start.sequence == sequence
+                        && (from..to).contains(&row.start.steps)
+                        && row.thread_id == 1
                 })
                 .collect())
         }
@@ -4297,8 +4311,9 @@ mod tests {
             }
             Ok((0..self.ran.len())
                 .rev()
-                .find(|&index| self.ran[index].0 < position)
-                .map_or(Previous::Nothing, |index| Previous::Ran(self.row(index))))
+                .map(|index| self.row(index))
+                .find(|row| row.start < position && row.thread_id == 1)
+                .map_or(Previous::Nothing, Previous::Ran))
         }
 
         fn bytes(&self, position: TtdPosition) -> Result<Option<Vec<u8>>, Stop> {
@@ -4423,6 +4438,24 @@ mod tests {
             let said = made.hunt();
             assert!(said.contains("which is not before it"), "{said}");
         }
+    }
+
+    #[test]
+    fn what_another_thread_wrote_is_not_taken_for_this_ones() {
+        // Measured: from the first step of a sequence, TTD can name another thread's write.
+        let mut made = Made::of(InstructionSet::Amd64, "eax")
+            .ran(at(8, 0), x64(EAX_22), 0x11)
+            .ran(at(9, 0), x64(NOP), 0x22)
+            .answering(at(9, 0), Some(at(8, 0)));
+        made.stuck = true;
+        assert_eq!(
+            made.hunt(),
+            "eax at 8:0: found by TTD's search, which passes over a write that changed nothing"
+        );
+        made.others.push(at(8, 0));
+        let said = made.hunt();
+        assert!(said.starts_with("lost: "), "{said}");
+        assert!(said.contains("8:0, which another thread ran"), "{said}");
     }
 
     #[test]

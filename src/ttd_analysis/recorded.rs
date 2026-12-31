@@ -508,6 +508,7 @@ fn hunts(
         let hunt = Hunt {
             timeline: &replay,
             set: r.set,
+            thread: end.thread_id,
             full,
             offset: 0,
             size: *width,
