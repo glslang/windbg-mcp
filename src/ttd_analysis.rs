@@ -3040,6 +3040,9 @@ fn unrecorded_write(
     wrote: TtdPosition,
     before: TtdPosition,
 ) -> Result<Option<Traced>, Stop> {
+    // From `before`, as the replay can be at the write. A step past the last of a sequence, asked
+    // for from there, can show what was in memory at another time: see `ttd_seek`.
+    memory.arrive(before)?;
     let after = memory.arrive(TtdPosition {
         steps: wrote.steps + 1,
         ..wrote
@@ -4694,6 +4697,8 @@ mod tests {
         there: Vec<TtdPosition>,
         held: Vec<(TtdPosition, &'static [u8])>,
         stands: std::cell::Cell<TtdPosition>,
+        /// It came where it stands by asking for a step its sequence does not have, from in it.
+        astray: std::cell::Cell<bool>,
         written: Vec<TtdPosition>,
         failed: Vec<TtdPosition>,
     }
@@ -4718,11 +4723,16 @@ mod tests {
 
         fn arrive(&self, position: TtdPosition) -> Result<TtdPosition, Stop> {
             let next = self.there.iter().find(|there| **there >= position);
-            self.stands.set(*next.expect("a seek past the end"));
-            Ok(self.stands.get())
+            let next = *next.expect("a seek past the end");
+            let from = self.stands.replace(next);
+            let missed = next != position && from.sequence == position.sequence;
+            let stayed = next == from && self.astray.get();
+            self.astray.set(missed || stayed);
+            Ok(next)
         }
 
         fn read(&self, address: u64, size: usize) -> Option<Vec<u8>> {
+            assert!(!self.astray.get(), "shown as it was at another time");
             let from = address as usize - 0x1000;
             let shown = self
                 .held
@@ -4738,6 +4748,15 @@ mod tests {
     }
 
     fn supplied_on(set: InstructionSet, held: &[(TtdPosition, &'static [u8])]) -> Option<Traced> {
+        supplied_since(set, held, at(5, 3))
+    }
+
+    /// The same, with that write at `wrote`, where the replay is left by what looks at it.
+    fn supplied_since(
+        set: InstructionSet,
+        held: &[(TtdPosition, &'static [u8])],
+        wrote: TtdPosition,
+    ) -> Option<Traced> {
         let told = Told {
             // Nothing ran in sequences 7 and 8, so a seek there goes on to 9.
             there: [
@@ -4753,12 +4772,13 @@ mod tests {
             .map(|(sequence, steps)| at(sequence, steps))
             .to_vec(),
             held: held.to_vec(),
-            stands: at(0xc, 4).into(),
+            stands: wrote.into(),
+            astray: false.into(),
             written: Vec::new(),
             failed: Vec::new(),
         };
         let now = held.last().unwrap().1;
-        unrecorded_write(&told, set, 0x1000, now, at(5, 3), at(0xc, 4)).unwrap()
+        unrecorded_write(&told, set, 0x1000, now, wrote, at(0xc, 4)).unwrap()
     }
 
     #[test]
@@ -4770,6 +4790,7 @@ mod tests {
                 there: written.to_vec(),
                 held: Vec::new(),
                 stands: at(0x40, 0).into(),
+                astray: false.into(),
                 written: written.to_vec(),
                 failed: failed.to_vec(),
             };
@@ -4835,6 +4856,17 @@ mod tests {
         assert!(note.contains("these at B:0 and not at A:0"), "{note}");
         let note = twice(at(9, 0), at(0xa, 0));
         assert!(note.contains("these at 9:0 and not at 6:0"), "{note}");
+    }
+
+    #[test]
+    fn what_a_write_left_is_read_from_where_the_replay_shows_it() {
+        // The write at 5:4 ended its sequence, so the step after it comes to 6:0. Asked for from
+        // the write, the replay can show what was there at another time.
+        let held = [(at(6, 0), &b""[..]), (at(0xa, 0), b"M")];
+        let filled = supplied_since(InstructionSet::Arm64, &held, at(5, 4)).unwrap();
+        let note = filled.hop.note.unwrap();
+        assert!(note.contains("at 5:4, left other bytes"), "{note}");
+        assert!(note.contains("shows these at A:0 and not at 9:0"), "{note}");
     }
 
     #[test]

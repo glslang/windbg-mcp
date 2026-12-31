@@ -615,8 +615,13 @@ fn loads(r: &Recording, found: &mut Findings, most: Duration) -> u64 {
             ..wrote
         };
         // Where the write ended its sequence this comes to the start of the next, to which the
-        // kernel may have written since.
+        // kernel may have written since. The replay is at the write now, and from there it can show
+        // what was in that memory at another time (see `ttd_seek`). From the end it does not.
         let ended = r.e.ttd_seek(next).is_err();
+        if ended {
+            let _ = r.e.ttd_seek(r.last);
+            let _ = r.e.ttd_seek(next);
+        }
         let left: Vec<Option<u8>> = (address..address + size)
             .map(|at| r.e.read_memory(at, 1).ok().map(|byte| byte[0]))
             .collect();
