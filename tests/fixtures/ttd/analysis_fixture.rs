@@ -1,8 +1,8 @@
 //! The program the TTD analysis tier records. Each section is the ground truth for one question
 //! the tier asks of the recording, so its answer is known before the recording is opened:
 //!
-//! * **what it printed**: six `WriteFile` calls — standard output, standard error, standard output
-//!   twice, a file, standard output;
+//! * **what it printed**: seven `WriteFile` calls — standard output, standard error, standard
+//!   output twice, a pipe, a file, standard output — of which the pipe's never returns;
 //! * **where the printed flag came from**: a table in this image, XORed with [`KEY`] in
 //!   [`decode`], then copied to the heap twice and written from each copy — once a byte at a time
 //!   ([`copy_to_heap`]), once with the runtime's `memcpy` ([`copy_with_memcpy`]), which is how
@@ -28,7 +28,11 @@
 //! * **which functions have one name** (`FOLLOWUPS.md` item 149): [`named_twice`], called once,
 //!   and [`also_named_twice`], called twice, which the linker knows by the first one's name, so
 //!   the debugger answers for the first and says nothing of the second; and two functions local
-//!   to [`call_two_locals`], both called `local`, between which it cannot choose.
+//!   to [`call_two_locals`], both called `local`, between which it cannot choose;
+//! * **what its own functions were passed and returned** (`FOLLOWUPS.md` item 154), whose types
+//!   the debug information gives: numbers that are not unsigned integers ([`typed_values`]), two
+//!   structures that TTD does not give reliably ([`around_a_slice`] and [`wide_number`]), and
+//!   calls whose return it does not find ([`calls_itself`] and [`calls_that_never_return`]).
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -59,6 +63,7 @@ unsafe extern "system" {
         template: Handle,
     ) -> Handle;
     fn CloseHandle(handle: Handle) -> i32;
+    fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
     fn ReadFile(
         file: Handle,
         buffer: *mut u8,
@@ -86,6 +91,8 @@ unsafe extern "system" {
         size: usize,
     ) -> *mut c_void;
     fn UnmapViewOfFile(address: *const c_void) -> i32;
+    fn CreatePipe(read: *mut Handle, write: *mut Handle, attributes: *mut c_void, size: u32)
+    -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -496,6 +503,61 @@ fn commit_without_reserving() {
     }
 }
 
+/// Writes more to a pipe than it holds, on a thread of its own, and reads one byte of it, which
+/// is there once the write has begun. Nobody reads the rest, so the write is still waiting when
+/// the process exits. So is another thread's call to close the handle, which waits for the write.
+/// The recording has no return for either.
+#[inline(never)]
+fn calls_that_never_return() {
+    let (mut read, mut pipe): (Handle, Handle) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: the call writes both handles, which are deliberately kept.
+    if unsafe { CreatePipe(&mut read, &mut pipe, std::ptr::null_mut(), 0) } == 0 {
+        return;
+    }
+    let pipe = pipe as usize;
+    std::thread::spawn(move || write(pipe as Handle, &[b'.'; 0x1_0000]));
+    let (mut first, mut count) = (0u8, 0u32);
+    // SAFETY: `first` is the one byte asked for, and outlives the call.
+    unsafe { ReadFile(read, &mut first, 1, &mut count, std::ptr::null_mut()) };
+    // SAFETY: closes a handle of this function's own, which nothing uses after the write.
+    std::thread::spawn(move || unsafe { CloseHandle(pipe as Handle) });
+    // The process no longer has the handle once the close has begun.
+    // SAFETY: asks about a handle, and `count` outlives the call.
+    while unsafe { GetHandleInformation(pipe as Handle, &mut count) } != 0 {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Values that are not unsigned integers: a `double`, a negative number and a `bool` passed, and
+/// a negative number returned.
+#[inline(never)]
+fn typed_values(real: f64, negative: i32, yes: bool) -> i32 {
+    std::hint::black_box((real, negative, yes));
+    -9
+}
+
+/// A string slice, which is a structure, between two numbers.
+#[inline(never)]
+fn around_a_slice(before: u32, text: &str, after: u32) -> f64 {
+    std::hint::black_box((before, text, after));
+    1.5
+}
+
+/// A 16-byte integer passed and returned. TTD's analysis crashes when it is asked for one.
+#[inline(never)]
+fn wide_number(wide: u128) -> u128 {
+    std::hint::black_box(wide)
+}
+
+/// Calls itself `depth` times, each time from the same place.
+#[inline(never)]
+fn calls_itself(depth: u32) -> u32 {
+    match depth {
+        0 => 7,
+        _ => depth + calls_itself(depth - 1),
+    }
+}
+
 fn main() {
     // SAFETY: standard handles are queried, never closed.
     let (stdout, stderr) = unsafe {
@@ -514,6 +576,7 @@ fn main() {
     let copied = copy_with_memcpy(&flag);
     write(stdout, &copied);
 
+    calls_that_never_return();
     create_output_file();
     std::hint::black_box(read_output_file());
     std::hint::black_box(leave_a_file_open());
@@ -526,4 +589,8 @@ fn main() {
     std::hint::black_box(patch_own_image());
     std::hint::black_box((named_twice(), also_named_twice(), also_named_twice()));
     std::hint::black_box(call_two_locals());
+    std::hint::black_box(typed_values(-2.5, -7, true));
+    std::hint::black_box(around_a_slice(5, "text", 6));
+    std::hint::black_box(wide_number(1 << 100));
+    std::hint::black_box(calls_itself(3));
 }

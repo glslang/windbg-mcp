@@ -426,6 +426,10 @@ fn read_call(
     system_calls: Option<&SystemCalls>,
 ) -> Result<Read, DbgEngError> {
     use ttd_args::Machine as _;
+    // A call with no return is applied nowhere (`applied`), so there is nothing to read of it.
+    let Some(end) = call.end else {
+        return Ok(Read::Unread);
+    };
     if let Some(read) = by_status(call.return_value, tracked.does) {
         return Ok(read);
     }
@@ -445,7 +449,7 @@ fn read_call(
         .into_iter()
         .map(|address| (address, read_word(machine, address, pointer)))
         .collect();
-    e.ttd_seek(call.end)?;
+    e.ttd_seek(end)?;
     if !select_thread(e, call.thread_id)? {
         return Ok(Read::Unread);
     }
@@ -1360,7 +1364,7 @@ fn image_at(
 ) -> Option<(u64, u64)> {
     events
         .iter()
-        .take_while(|(at, _)| *at <= call.end)
+        .take_while(|(at, _)| call.end.is_none_or(|end| *at <= end))
         .filter_map(|(_, event)| match event {
             ModuleEvent::Loaded(module) if module.base <= address && address < module.end => {
                 Some((module.base, module.end))
@@ -1506,7 +1510,7 @@ fn listed(e: &DebugEngine, budget: &dyn Fn() -> Option<u32>) -> Result<Timeline,
 /// and of two calls on two threads the one that returned first is applied first.
 fn applied(calls: &[TtdCall], position: TtdPosition) -> Vec<usize> {
     let mut applied: Vec<usize> = (0..calls.len())
-        .filter(|index| calls[*index].end <= position)
+        .filter(|index| calls[*index].end.is_some_and(|end| end <= position))
         .collect();
     applied.sort_by_key(|index| (calls[*index].end, *index));
     applied
@@ -1630,7 +1634,7 @@ fn at_position<T>(
     let later = timeline
         .calls
         .iter()
-        .filter(|call| call.end > position)
+        .filter(|call| call.end.is_none_or(|end| end > position))
         .count();
     let recorded = structured::RecordedState {
         position: position.to_string(),
@@ -1684,7 +1688,8 @@ fn recorded_call(calls: &[TtdCall], index: usize) -> structured::RecordedCall {
     structured::RecordedCall {
         function: call.function.clone(),
         start: call.start.to_string(),
-        end: call.end.to_string(),
+        // An answer names only calls that had returned by its position (`applied`).
+        end: call.end.map(|end| end.to_string()).unwrap_or_default(),
         thread_id: call.thread_id,
     }
 }
@@ -2506,11 +2511,12 @@ mod tests {
             function_address: 0,
             return_address: 0,
             return_value: Some(0),
+            return_unread: false,
             parameters: Vec::new(),
             thread_id: 1,
             unique_thread_id: 1,
             start: at(start),
-            end: at(end),
+            end: Some(at(end)),
         };
         // The first call starts first and returns last, as a call on one thread can around a
         // shorter one on another.
@@ -2522,6 +2528,13 @@ mod tests {
             "returned at the position itself"
         );
         assert!(applied(&calls, at(2)).is_empty());
+        // One that never returned is not applied anywhere, the end of the recording included.
+        let running = TtdCall {
+            end: None,
+            ..call(1, 1)
+        };
+        let calls = [running, call(2, 3)];
+        assert_eq!(applied(&calls, at(u64::MAX)), [1]);
     }
 
     /// Pointer-sized values at addresses, as a call's out-pointers find them where it returned.
@@ -2884,11 +2897,12 @@ mod tests {
             function_address: 0,
             return_address: 0,
             return_value: Some(0),
+            return_unread: false,
             parameters: Vec::new(),
             thread_id: 1,
             unique_thread_id: 1,
             start: at(start),
-            end: at(end),
+            end: Some(at(end)),
         };
         let dll = Module {
             base: 0x7ff0_0000,

@@ -322,9 +322,9 @@ impl SystemCalls {
     /// How far past `call`'s return its thread's next read of an output counts: up to the
     /// thread's next system call, which could write the output too, or to the end of the trace
     /// when it makes none (`Some(None)`). `None` — look for no read — when there is no listing,
-    /// or it does not reach that far.
+    /// it does not reach that far, or `call` has no return.
     pub(crate) fn read_until(listed: Option<&Self>, call: &TtdCall) -> Option<Option<TtdPosition>> {
-        listed?.next(call.unique_thread_id, call.end)
+        listed?.next(call.unique_thread_id, call.end?)
     }
 
     fn from_listing(listing: &TtdListing<TtdCall>) -> Self {
@@ -426,7 +426,10 @@ pub(crate) fn next_access(
         write: true,
         ..TtdAccessMask::default()
     };
-    for (from, to) in next_read_windows(call.end, until) {
+    let Some(end) = call.end else {
+        return Ok(None);
+    };
+    for (from, to) in next_read_windows(end, until) {
         let accesses = e.ttd_accesses_in(address..address.saturating_add(width), from, to, mask)?;
         if let Some(access) = settling(accesses, call.unique_thread_id) {
             return Ok(Some(access));
@@ -508,9 +511,9 @@ fn decode_call(
     let complete = words.iter().all(Option::is_some);
     let mut arguments = signature.at_call(&words, pointer, machine);
     let mut returned = None;
-    if let Some(raw) = call.return_value {
+    if let Some(end) = call.end {
         if signature.reads_at_return(pointer) {
-            e.ttd_seek(call.end)?;
+            e.ttd_seek(end)?;
             if select_thread(e, call.thread_id)? {
                 let mut failed = None;
                 let mut next = |address: u64, width: u64| {
@@ -537,7 +540,9 @@ fn decode_call(
                 }
             }
         }
-        returned = signature.returned(raw, pointer, machine);
+        returned = call
+            .return_value
+            .and_then(|raw| signature.returned(raw, pointer, machine));
     }
     let arguments = arguments
         .into_iter()
@@ -580,13 +585,14 @@ fn call_record(
         return_address: addr(call.return_address),
         caller: symbol_text(e, budget, call.return_address),
         return_value: call.return_value.map(addr),
-        parameters: call.parameters.iter().copied().map(addr).collect(),
+        return_unread: call.return_unread,
+        parameters: call.parameters.iter().map(|word| word.map(addr)).collect(),
         arguments: None,
         returned: None,
         thread_id: call.thread_id,
         unique_thread_id: call.unique_thread_id,
         start: call.start.to_string(),
-        end: call.end.to_string(),
+        end: call.end.map(|end| end.to_string()),
     }
 }
 
@@ -607,6 +613,7 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
                 format!(" -> {meaning} ({value})")
             }
             (Some(value), _) => format!(" -> {value}"),
+            (None, _) if call.return_unread => " -> ?".into(),
             (None, _) => String::new(),
         };
         let caller = call
@@ -627,11 +634,19 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
-            None => call.parameters.join(", "),
+            None => call
+                .parameters
+                .iter()
+                .map(|word| word.as_deref().unwrap_or("?"))
+                .collect::<Vec<_>>()
+                .join(", "),
         };
         out.push_str(&format!(
             "{:>12} .. {:<12} tid {:#x}  {}({arguments}){returned}{caller}\n",
-            call.start, call.end, call.thread_id, call.function,
+            call.start,
+            call.end.as_deref().unwrap_or("not found"),
+            call.thread_id,
+            call.function,
         ));
         for argument in call.arguments.iter().flatten() {
             if let Some(at_return) = &argument.at_return {
@@ -651,6 +666,23 @@ pub(crate) fn render_calls(report: &structured::TtdCallList) -> String {
                 ));
             }
         }
+    }
+    let unreturned = report.calls.iter().filter(|c| c.end.is_none()).count();
+    if unreturned > 0 {
+        out.push_str(&format!(
+            "No return was found for {unreturned} of them: still running when the recording \
+             ended, left by an exception, or called again from the same place first, as in a \
+             recursion.\n"
+        ));
+    }
+    if report.calls.iter().any(|call| {
+        call.return_unread
+            || call.arguments.is_none() && call.parameters.iter().any(Option::is_none)
+    }) {
+        out.push_str(
+            "`?` is a value TTD does not give reliably: a structure or another one over 8 \
+             bytes, an argument beside one, or a `float` or `double` that x86 code returned.\n",
+        );
     }
     if let Some(decode) = &report.decode {
         out.push_str(&format!(
@@ -942,15 +974,29 @@ fn classify_handle(handle: u64, standard: [u64; 3], pointer: u64) -> structured:
     }
 }
 
-/// Calls nested inside another listed call on the same thread, dropped: a write API that
-/// delegates to another would otherwise print every byte twice.
-fn outermost(calls: Vec<TtdCall>) -> Vec<TtdCall> {
+/// Calls made inside another listed call on the same thread, dropped: a write API that delegates
+/// to another would otherwise print every byte twice.
+///
+/// A call with no return holds none. An exception may have left it, and then what its thread wrote
+/// since is its own. When the same place calls the function again, TTD gives the call that the
+/// exception left the later one's return, so that is taken back first. Two calls to one function
+/// also end together when the first ends in a jump to the second, which none of
+/// [`CONSOLE_FUNCTIONS`] does.
+fn outermost(mut calls: Vec<TtdCall>) -> Vec<TtdCall> {
+    let mut returns = BTreeSet::new();
+    for call in calls.iter_mut().rev() {
+        if let Some(end) = call.end
+            && !returns.insert((call.unique_thread_id, call.function_address, end))
+        {
+            (call.end, call.return_value) = (None, None);
+        }
+    }
     let mut kept: Vec<TtdCall> = Vec::with_capacity(calls.len());
     for call in calls {
         let inside = kept.iter().any(|outer| {
             outer.unique_thread_id == call.unique_thread_id
                 && outer.start < call.start
-                && call.end <= outer.end
+                && outer.end.is_some_and(|end| call.start < end)
         });
         if !inside {
             kept.push(call);
@@ -1014,11 +1060,8 @@ pub(crate) fn console(
                     stopped = Some(why);
                     break;
                 }
-                let (Some(&handle), Some(&buffer), Some(&length)) = (
-                    call.parameters.first(),
-                    call.parameters.get(1),
-                    call.parameters.get(2),
-                ) else {
+                let word = |index: usize| call.parameters.get(index).copied().flatten();
+                let (Some(handle), Some(buffer), Some(length)) = (word(0), word(1), word(2)) else {
                     continue;
                 };
                 e.ttd_seek(call.start)?;
@@ -5599,11 +5642,12 @@ mod tests {
             function_address: 0,
             return_address: 0,
             return_value: Some(0),
+            return_unread: false,
             parameters: vec![],
             thread_id: thread,
             unique_thread_id: thread,
             start,
-            end: start,
+            end: Some(start),
         };
         let listing = |records: Vec<TtdCall>, total: u64, complete: bool| TtdListing {
             total,
@@ -5656,7 +5700,7 @@ mod tests {
         let returned = |start: TtdPosition, end: TtdPosition, thread: u32, unique: u32| TtdCall {
             thread_id: thread,
             unique_thread_id: unique,
-            end,
+            end: Some(end),
             ..call(start, unique)
         };
         let until = |call: &TtdCall| SystemCalls::read_until(Some(&all), call);
@@ -5674,6 +5718,11 @@ mod tests {
             SystemCalls::read_until(None, &returned(at(1, 0), at(2, 1), 1, 1)),
             None
         );
+        let running = TtdCall {
+            end: None,
+            ..call(at(1, 0), 1)
+        };
+        assert_eq!(until(&running), None, "it has not returned");
     }
 
     #[test]
@@ -5701,26 +5750,135 @@ mod tests {
 
     #[test]
     fn a_write_nested_in_another_on_its_thread_is_read_once() {
-        let call = |start: u64, end: u64, thread: u32| TtdCall {
+        let call = |start: u64, end: Option<u64>, thread: u32| TtdCall {
             function: "kernelbase!WriteFile".into(),
             function_address: 0,
             return_address: 0,
-            return_value: Some(1),
-            parameters: vec![0x88, 0x1000, 4],
+            return_value: end.map(|_| 1),
+            return_unread: false,
+            parameters: vec![Some(0x88), Some(0x1000), Some(4)],
             thread_id: thread,
             unique_thread_id: thread,
             start: TtdPosition {
                 sequence: 1,
                 steps: start,
             },
-            end: TtdPosition {
-                sequence: 1,
-                steps: end,
-            },
+            end: end.map(|steps| TtdPosition { sequence: 1, steps }),
         };
-        let kept = outermost(vec![call(0, 100, 1), call(10, 20, 1), call(10, 20, 2)]);
-        assert_eq!(kept.len(), 2);
-        assert_eq!(kept[1].unique_thread_id, 2);
+        // Each kept call's thread and start, and its end when it returned.
+        let kept = |calls: Vec<TtdCall>| -> Vec<(u32, u64, Option<u64>)> {
+            outermost(calls)
+                .iter()
+                .map(|call| {
+                    assert_eq!(call.end.is_some(), call.return_value.is_some());
+                    let end = call.end.map(|end| end.steps);
+                    (call.unique_thread_id, call.start.steps, end)
+                })
+                .collect()
+        };
+        let jumped_to = TtdCall {
+            function_address: 0x1000,
+            ..call(90, Some(100), 1)
+        };
+        let nested = vec![
+            call(0, Some(100), 1),
+            call(10, Some(20), 1),
+            call(10, Some(20), 2),
+            call(30, None, 1),
+            jumped_to,
+        ];
+        assert_eq!(kept(nested), [(1, 0, Some(100)), (2, 10, Some(20))]);
+
+        // An exception left the calls at 0, 30 and 50, and the thread went on. The place of the
+        // last two called again at 70, and TTD gives all three the return of that call.
+        let left = vec![
+            call(0, None, 1),
+            call(10, Some(20), 1),
+            call(30, Some(80), 1),
+            call(40, Some(45), 1),
+            call(50, Some(80), 1),
+            call(60, Some(80), 2),
+            call(70, Some(80), 1),
+        ];
+        assert_eq!(
+            kept(left),
+            [
+                (1, 0, None),
+                (1, 10, Some(20)),
+                (1, 30, None),
+                (1, 40, Some(45)),
+                (1, 50, None),
+                (2, 60, Some(80)),
+                (1, 70, Some(80)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_listed_call_says_which_of_its_values_are_missing() {
+        let call = |parameters: &[Option<u64>], end: Option<&str>| structured::TtdCallRecord {
+            function: "app!f".into(),
+            function_address: addr(0x1000),
+            return_address: addr(0x2000),
+            caller: None,
+            return_value: None,
+            return_unread: false,
+            parameters: parameters.iter().map(|word| word.map(addr)).collect(),
+            arguments: None,
+            returned: None,
+            thread_id: 1,
+            unique_thread_id: 1,
+            start: "10:0".into(),
+            end: end.map(Into::into),
+        };
+        let said = |calls: Vec<structured::TtdCallRecord>| {
+            render_calls(&structured::TtdCallList {
+                patterns: vec!["app!f".into()],
+                total: calls.len() as u64,
+                calls,
+                complete: true,
+                halted: None,
+                decode: None,
+            })
+        };
+
+        // Nothing missing: a function that returns nothing is not one whose value is.
+        let whole = said(vec![call(&[Some(5)], Some("11:0"))]);
+        assert!(whole.contains("app!f(0x0000000000000005)\n"), "{whole}");
+        assert!(
+            !whole.contains('?') && !whole.contains("No return"),
+            "{whole}"
+        );
+
+        let beside = said(vec![call(&[Some(5), None], Some("11:0"))]);
+        assert!(
+            beside.contains("app!f(0x0000000000000005, ?)\n"),
+            "{beside}"
+        );
+        assert!(beside.contains("`?` is a value TTD"), "{beside}");
+        let unread = said(vec![structured::TtdCallRecord {
+            return_unread: true,
+            ..call(&[], Some("11:0"))
+        }]);
+        assert!(unread.contains("app!f() -> ?\n"), "{unread}");
+        assert!(unread.contains("`?` is a value TTD"), "{unread}");
+
+        let running = said(vec![call(&[], None), call(&[], Some("11:0"))]);
+        assert!(running.contains("10:0 .. not found"), "{running}");
+        assert!(
+            running.contains("No return was found for 1 of them"),
+            "{running}"
+        );
+
+        // A client reads the same three in the fields: a missing argument keeps its place.
+        let row = serde_json::to_value(call(&[Some(5), None], None)).expect("a record is JSON");
+        assert_eq!(
+            row["parameters"],
+            serde_json::json!(["0x0000000000000005", null])
+        );
+        for absent in ["end", "return_value", "return_unread"] {
+            assert!(row.get(absent).is_none(), "{absent}: {row}");
+        }
     }
 
     #[test]

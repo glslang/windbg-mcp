@@ -13061,7 +13061,7 @@ fn recorded_call_text(call: &structured::RecordedCall) -> String {
 /// What a trace's rebuilt `what` rests on, as lines of text.
 fn recorded_text(recorded: &structured::RecordedState, what: &str) -> String {
     let mut out = format!(
-        "Rebuilt from the recording's calls to ntdll's stubs, as of position `{}`: {} applied, {} returning later. A {what} entry made before the recording began, by a direct system call, by a stub not followed or by another process is not seen",
+        "Rebuilt from the recording's calls to ntdll's stubs, as of position `{}`: {} applied, {} not returned by then. A {what} entry made before the recording began, by a direct system call, by a stub not followed or by another process is not seen",
         recorded.position, recorded.applied, recorded.later
     );
     if recorded.unmatched > 0 {
