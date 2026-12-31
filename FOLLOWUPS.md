@@ -92,10 +92,11 @@ reopen it). An unmarked line is simply open.
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
-- [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
 - [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols) — [windbg-mcp] Other tools still take a name for one of its symbols
+- [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
+- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return) — [dbgscope] A call that an exception left is given the next call's return
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2508,23 +2509,6 @@ before the build. Nothing is known to have gone wrong through it.
 **Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
 `prepare_pending` in `src/skdispatch.rs`.
 
-## 154. [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
-
-**Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31, on a recording of a C++ program with
-its own PDB.
-
-Where a function's symbols give its types, TTD hands its arguments and return value over as values of
-those types. `ttd_calls` reads them with `model_u64`, which takes unsigned integers, and signed ones that
-are not negative. So one listed call with a `double` argument, a negative `int` return or a `bool`
-fails the query and loses every other call: *"a data-model value of variant type 5 is not a position"*,
-or type 3, or 11. No call into Windows failed this way in any recording here.
-
-**What would close it:** a `double`'s bits, a negative number as it is in a register, and a `bool` as 0
-or 1; and for any other kind, a missing value in that call and not a failed query.
-
-**Where it picks up:** `read_call`, `model_u64s` and `raw_return_value` in dbgscope's
-`src/dbgeng/ttd.rs`. The TTD tier's fixture has no such function, and needs one.
-
 ## 155. [dbgscope] A pattern given to `ttd_calls` can run a debugger command
 
 **Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31.
@@ -2578,6 +2562,59 @@ given to `dx` is the caller's own, and the shipped TTD skill says to write a pat
 **Where it picks up:** `run_to_address` in `src/worker.rs`, which the `run_to` step of `debug_batch` calls
 too.
 
+## 158. [dbgscope] Asking for a 32-bit function's calls can end the session
+
+**Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs built to pass
+arguments of every kind.
+
+In a recording of an x86 program, TTD writes past the end of a heap block while it finds the calls to a
+function whose symbols give its types and which takes long arguments by value. `ttd_calls` and `dx` both
+have it do that, and it has happened before either reads anything of a call. Usually nothing follows. In
+11 of 74 runs that listed the functions of a test program, the engine's process ended with `0xC0000374`,
+heap corruption, during that query or a later one.
+
+The block has 8 bytes for each argument, and 32 at least. An argument of up to 8 bytes takes 8, and a
+longer one 4 more than its size, rounded up to 8. So one structure of 32 bytes runs past the end, and so
+do two of 16, or one of 16 and two numbers. The rule was fitted to 16 lists of arguments, and then said
+right which of 18 more would do it. None did on x64.
+
+**What would close it:** not asking TTD for the calls to such a function. Its symbols give the sizes, so
+which functions those are can be told beforehand. What to do then is a choice: refuse the query, or leave
+the function out and say so, since a wildcard can match one among hundreds.
+
+**Why deferred:** it needs to know which functions a pattern matches before it asks, and nothing does yet.
+For an exact name this server has their addresses (`symname::symbols_of`). For a wildcard, TTD runs the
+debugger's `x`, and so could this.
+
+**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`, whose documentation has the rule. It
+looks a function's types up already, at the first call it reads, which is too late for this.
+
+## 159. [dbgscope] A call that an exception left is given the next call's return
+
+**Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs whose functions
+throw.
+
+A call that an exception leaves has no return. Where the same place then calls the function again, TTD gives
+the first call the return of the second, and `ttd_calls` passes it on: a function that threw is said to have
+returned what the next call did. It was so for every such pair on x64 and x86, and with `longjmp` as with
+`throw`. Where no later call comes from that place, the call has no `end`, which is right.
+
+That two calls have one `end` does not settle it. Functions that end in a jump to one another do too, and
+there each call did return.
+
+**What would close it:** no `end` and no `return_value` for a call that an exception left. The call
+instruction before the return address runs again when the same place calls again, and does not when the
+first call jumped to the second. Asked for the executions of the byte before the return address,
+`ttd_memory` showed one between the two starts for each of 8 pairs of the first kind, and none for 10 of
+the second.
+
+**Why deferred:** it takes a query of its own for each pair with one `end`, and where `limit` has cut the
+listing, the second call may not be in it.
+
+**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`. `ttd_console` does not wait for it:
+`outermost` in `src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of
+which ends in a jump to itself.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2613,7 +2650,10 @@ they were held to. Item 153 — now in [`DONE.md`](./DONE.md) — came from clos
 recording check leaves `unresolved` was counted.
 
 Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_calls` hands to TTD and
-reads back, and two things that stay as they were for a name with several symbols or with none.
+reads back, and two things that stay as they were for a name with several symbols or with none. Item 154
+— now in [`DONE.md`](./DONE.md) — closed the same day, and items 158 and 159 came from closing it: the
+programs built to measure what TTD gives of a call ended the session, and a function that threw was said to
+have returned.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

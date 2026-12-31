@@ -568,6 +568,20 @@
   inside a `dx` expression go to the one the debugger picks. `symbols` with a pattern lists them all:
   put the first letter in brackets, `kernelbase![R]egOpenKeyExW`. A C++ template instance that takes a
   class needs a `*` before the class as well (`vector_nothrow<*change_sequence>`).
+- **TTD gives some of a call's values wrongly, and `ttd_calls` leaves those out.** Where a function's
+  symbols give its types, TTD loses count of the arguments at a structure passed or returned by value.
+  It gives 0 for a `float` or `double` that x86 code returned, and for what a call returned whose
+  return it did not find. `ttd_calls` gives none of these and says so in the call, and some of the
+  arguments it leaves out are ones that TTD had right (`FOLLOWUPS.md` item 154). A `dx` expression
+  gets them as TTD has them, and one that reads a 128-bit integer can end the session.
+- **`ttd_calls` can say that a call which an exception left did return.** Where the same place calls the
+  function again, TTD gives the first call the return of the second, so the two have one `end` and one
+  `return_value`. Calls that end in a jump to one another share those as well, and they did return.
+  `FOLLOWUPS.md` item 159.
+- **In a recording of a 32-bit x86 program, asking for the calls to a function that takes long
+  structures by value can end the session**, then or later, through `ttd_calls` and `dx` alike: TTD
+  writes past the memory it keeps such a call in. One structure of 32 bytes is enough, and so are two
+  of 16. `FOLLOWUPS.md` item 158.
 - **One command at a time per session.** Sessions run concurrently, but each one is a single engine
   processing operations serially, so a call against a busy session waits its turn. Issue tool calls
   for a given session **sequentially — await each result before sending the next**: the server does
