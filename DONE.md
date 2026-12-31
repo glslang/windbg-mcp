@@ -12600,9 +12600,10 @@ A third check is not in the repository. Review found that `mul al` was said to c
 it writes, which the check on recordings had not caught. So instructions were run on the processor
 from random states, up to twelve encodings of each form it has, and what is said of every byte was
 held to what came out: about 20,900 on x64 and 18,300 on x86. It left out branches, gathers, bit tests
-that reach memory by a register, and what saves or changes the processor's own state. It found what
-`bsf` and the others leave above 32 bits, `push sp` taken for a write that clears the rest of `rsp`,
-and data that `mulx` and `cmpxchg16b` read from a register that is their address too.
+that reach memory by a register, what saves or changes the processor's own state, and AVX-512, which
+that processor does not have. It found what `bsf` and the others leave above 32 bits, `push sp` taken
+for a write that clears the rest of `rsp`, and data that `mulx` and `cmpxchg16b` read from a register
+that is their address too.
 
 Review then found one it had passed: the frame pointer `enter` makes was put down to the one it
 replaces, and it comes from the stack pointer. The check had held the stack pointer still, and it had
@@ -12612,6 +12613,11 @@ for some left out the right one. `popad` is exact now. What `pushad` or a nested
 `unresolved`: TTD lists a write for each value, and the rule asked about one is not told which it is.
 What the check still finds is `arpl` on the stack pointer, for which the decoder names a register that
 32-bit code does not have.
+
+Review found one in AVX-512 as well: a broadcast reads one element for every part of the register, so
+a byte of `vpandd zmm1,zmm2,[rcx]{1to16}` was put down to memory past the element. Every AVX-512 form
+was then decoded and asked about, and no other names memory it does not read or passes over its mask.
+None of them has been run.
 
 **Limits that are design, and say so in a result rather than being lost.**
 
