@@ -118,13 +118,14 @@ widening one only moves the refusal to a place with no caller to explain it to.
 (`FOLLOWUPS.md` item 125, closed 2026-11-06). TTD moves an interrupted replay to a position of its
 own choosing — usually the trace's end, past every breakpoint the run had not reached; now and then
 that breakpoint itself with no hit reported — whatever its banner claims, on ARM64 and x64 alike.
-So dbgscope's three bounded paths (`execute_and_wait`, `settle`, `run_to_address`) read the
-position before the run (`ttd_position`, through the data model) and, when the run is cut short,
-`SeekTo` it back and read the position and thread again to confirm; `CommandRun::replay` and
+So dbgscope's four bounded paths (`execute_and_wait`, `settle`, `run_to_address`, `ttd_step_back`)
+read the position before the run (`ttd_position`, through the data model) and, when the run is cut
+short, `SeekTo` it back and read the position and thread again to confirm; `CommandRun::replay` and
 `RunToResult::replay` carry the landing, and this server forwards it as `StopReport::replay` and
-`RunToReport::replay`. Four things follow for this seam. **The travel back is the pump's, not this
-server's**: a new path that resumes a replay gets it by going through one of those three, and loses
-it by calling `Execute` and `WaitForEvent` some other way. **A trace is not a dump** to
+`RunToReport::replay`. (`ttd_step_back` has nothing to carry it in: cut short, it answers no
+position, and it fails where the replay did not get back.) Four things follow for this seam. **The
+travel back is the pump's, not this server's**: a new path that resumes a replay gets it by going
+through one of those four, and loses it by calling `Execute` and `WaitForEvent` some other way. **A trace is not a dump** to
 the target type: it answers class 2, qualifier 2 (`DEBUG_USER_WINDOWS_IDNA`,
 `DebuggeeType::is_ttd_replay`), which is the gate — a live target pays one `GetDebuggeeType` per
 resume and never touches the data model. A replay's bound is reached only through a **caller's**

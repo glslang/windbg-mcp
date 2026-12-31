@@ -2238,34 +2238,24 @@ enum Via {
 /// The hunt for the last instruction before `before` that wrote any of a register's bytes.
 ///
 /// **What ran is read first and TTD's own search is asked last**, because that search does not
-/// answer the last write. Measured 2026-12-30 on x64 and x86, recorded by TTD 1.11.584.0 and
-/// replayed by 1.11.617.0, against the registers read before and after each of 4,000 instructions
-/// in four recordings, `PrevRegisterWrite`:
+/// always answer the last write. Where it does not, and what a name it is asked about stands for,
+/// is on dbgscope's `ttd_previous_register_write`. It shapes this in three ways:
 ///
-/// - answers the last write that *changed* the value, passing over one that stored what was
-///   already there;
-/// - does not see the instruction one step before the position it is asked from, as was measured on
-///   ARM64 on 2026-12-14 — where a load leaves its register for the store after it to read;
-/// - may answer a position *later* than the one it is asked from, at the first step of a sequence
-///   after a system call during which another thread ran, and from the steps after that the
-///   instruction the call returned to instead of the call;
-/// - takes a name for the bytes it covers, whatever name they were written through (`rax` sees a
-///   write to `al`), and `xmm0` for its low eight; on ARM64, a name for itself alone (`x8` does
-///   not see a write to `w8`) and no vector register;
-/// - leaves the replay a step earlier, so a second name has to be asked about from a fresh seek.
-///
-/// On ARM64, recorded and replayed by 1.11.610.0 (2026-12-31), it passed over 88 of 89 writes that
-/// changed nothing, all but the first instruction of a recording, and answered 127 of 127 that
-/// changed the value. Asked from where a recording begins it named a later position each time, 15
-/// of 15, and from the first step of any other sequence never, of 96.
+/// - the search does not see the instruction one step before the position it is asked from, where a
+///   load leaves its register for the store after it to read. So it is asked from the step after
+///   the last instruction looked at;
+/// - the instruction it answers need not write the register, nor come before that position. So it
+///   is judged like any other;
+/// - it moves the replay, so a second name is asked about from a fresh seek.
 ///
 /// TTD also records every instruction it replays, with its position, thread and address, and the
-/// decoder says which registers each writes. Over those same instructions no register changed
-/// inside a sequence that it does not list; between sequences one can, the kernel having run. For
-/// A64 its lists were held against the architecture's encodings: over 4.8 million words of code in
-/// the SDK's four ARM64 debugger DLLs they leave out no general register an instruction writes.
-/// Nor did one change unlisted over 24,644 instructions in three recordings. Vector registers did,
-/// each over an instruction that was not decoded and that names it: see [`may_have_written`].
+/// decoder says which registers each writes. Over 4,000 instructions in four recordings, x64 and
+/// x86, no register changed inside a sequence that it does not list (2026-12-30); between
+/// sequences one can, the kernel having run. For A64 its lists were held against the
+/// architecture's encodings: over 4.8 million words of code in the SDK's four ARM64 debugger DLLs
+/// they leave out no general register an instruction writes. Nor did one change unlisted over
+/// 24,644 instructions in three recordings. Vector registers did, each over an instruction that
+/// was not decoded and that names it: see [`may_have_written`].
 struct Hunt<'a> {
     timeline: &'a dyn Timeline,
     set: InstructionSet,
@@ -2574,33 +2564,15 @@ impl Timeline for Replay<'_> {
     }
 
     /// By stepping the replay back, which follows the thread over the sequences other threads ran
-    /// in between — right for 141 of 141 sequences on x64 and x86 (2026-12-30), and for 1,394 of
-    /// 1,394 on ARM64 (2026-12-31).
-    ///
-    /// At a thread's first instruction that step does not fail: it lands at the start of the
-    /// recording, on the thread that began it. So where it landed has to be this thread's before
-    /// it is believed.
+    /// in between. It can come to a position with no instruction listed at it.
     fn previous(&self, position: TtdPosition) -> Result<Previous, Stop> {
         self.stand(position)?;
-        let step = self.e.execute_and_wait("t-", self.budget_ms()?)?;
-        if let Some(why) = step.cut_short {
-            return Err(Stop::Halted(halt_of(why)));
-        }
-        let landed = self.e.ttd_position()?.ok_or(DbgEngError::NotAReplay)?;
-        if landed < position
-            && let Some(ran) = self.ran_at(landed)?
-            && ran.thread_id == self.thread
-        {
-            return Ok(Previous::Ran(ran));
-        }
-        let began = self
-            .e
-            .ttd_threads()?
-            .iter()
-            .any(|span| span.thread.id == self.thread && span.active.0 == position);
-        Ok(match began {
-            true => Previous::Nothing,
-            false => Previous::Unknown,
+        let Some(landed) = bounded(self.e.ttd_step_back(self.budget_ms()?))? else {
+            return Ok(Previous::Nothing);
+        };
+        Ok(match self.ran_at(landed)? {
+            Some(ran) if ran.thread_id == self.thread => Previous::Ran(ran),
+            _ => Previous::Unknown,
         })
     }
 
@@ -2664,8 +2636,8 @@ fn is_what_ran(set: InstructionSet, ins: &Instruction, ran: &TtdMemoryAccess) ->
     }
 }
 
-/// The names TTD is asked about for the bytes `[offset, offset + size)` of `full`; what a name
-/// stands for is in [`Hunt`].
+/// The names TTD is asked about for the bytes `[offset, offset + size)` of `full`. On ARM64 it
+/// takes a name for itself alone, and on x64 and x86 for the bytes it covers.
 fn searched_names(set: InstructionSet, full: &str, offset: u32, size: u32) -> Vec<String> {
     let end = offset + size;
     let views = register_views(set, full).unwrap_or_default();
@@ -2884,7 +2856,7 @@ fn trace_memory(
         budget,
         halt,
     };
-    let Some(Wrote { position, covering }) = last_write(&memory, address, size, before)? else {
+    let Some(Wrote { position, covering }) = last_write(&memory, address, size)? else {
         return Ok(Traced {
             writer: None,
             value: None,
@@ -2911,9 +2883,8 @@ fn trace_memory(
     let hop = memory_hop(set, &instruction, address, size, covering, &reads);
     let start = address.max(covering.address);
     let end = (address + size).min(covering.address + covering.size);
-    // Not the value given with the write above. TTD's position-range query, which found it, gave
-    // what was there *before* the write for 86 of 37,952 writes (four recordings, x64 and x86,
-    // 2026-12-30); its `TTD.Memory` gave the right value for the ten of them asked about.
+    // Not the value given with the write above, which can be the one it replaced: see
+    // `ttd_accesses_in`.
     let value =
         now.and_then(|now| number(now.get((start - address) as usize..(end - address) as usize)?));
     Ok(Traced {
@@ -2952,16 +2923,8 @@ struct Wrote {
 /// The replay's memory, and what TTD holds of the writes to it. A trait for the reason
 /// [`Timeline`] is one.
 trait Memory {
-    /// TTD's search for the last write to any of the bytes, back from where the replay stands.
+    /// The last write TTD lists to any of the bytes, back from where the replay stands.
     fn search(&self, address: u64, size: u64) -> Result<Option<Wrote>, Stop>;
-    /// The last write to any of them in `[from, to)`, from TTD's list of the writes there.
-    fn listed(
-        &self,
-        address: u64,
-        size: u64,
-        from: TtdPosition,
-        to: TtdPosition,
-    ) -> Result<Option<Wrote>, Stop>;
     /// Whether the write listed at `position` was made. TTD lists one for an exclusive store that
     /// failed, too.
     fn made(&self, position: TtdPosition) -> Result<bool, Stop>;
@@ -2985,29 +2948,6 @@ impl Memory for Shown<'_> {
         let found = bounded(self.e.ttd_previous_access(writes, address, size, budget_ms))?;
         Ok(found.map(|write| Wrote {
             position: write.position,
-            covering: Read {
-                address: write.address,
-                size: write.size,
-            },
-        }))
-    }
-
-    fn listed(
-        &self,
-        address: u64,
-        size: u64,
-        from: TtdPosition,
-        to: TtdPosition,
-    ) -> Result<Option<Wrote>, Stop> {
-        if let Some(why) = (self.halt)() {
-            return Err(Stop::Halted(why));
-        }
-        let bytes = address..address.saturating_add(size);
-        let found = self
-            .e
-            .ttd_accesses_in(bytes, from, to, TtdAccessMask::WRITES)?;
-        Ok(found.last().map(|write| Wrote {
-            position: write.start,
             covering: Read {
                 address: write.address,
                 size: write.size,
@@ -3057,53 +2997,16 @@ impl Memory for Shown<'_> {
     }
 }
 
-/// The last write that was recorded, and made, to any of the bytes before `before`, where the
-/// replay stands.
-fn last_write(
-    memory: &dyn Memory,
-    address: u64,
-    size: u64,
-    mut before: TtdPosition,
-) -> Result<Option<Wrote>, Stop> {
+/// The last write that was recorded, and made, to any of the bytes before where the replay stands.
+fn last_write(memory: &dyn Memory, address: u64, size: u64) -> Result<Option<Wrote>, Stop> {
     loop {
-        match last_listed(memory, address, size, before)? {
+        match memory.search(address, size)? {
             Some(wrote) if !memory.made(wrote.position)? => {
-                before = memory.arrive(wrote.position)?;
+                memory.arrive(wrote.position)?;
             }
             found => return Ok(found),
         }
     }
-}
-
-/// The last write TTD lists to any of the bytes before `before`, where the replay stands.
-///
-/// TTD's search is not always to be believed. Asked from the first step of a sequence it answered
-/// a *later* write for 15 of 510 loads, and from any other step for none of 2,313 (four
-/// recordings, x64 and x86, 2026-12-30). Its list of the writes in a range had the right one each
-/// time, so that is read instead, over twice as many sequences at a time: a list from the start
-/// of the recording could be of every write there was to a stack slot.
-fn last_listed(
-    memory: &dyn Memory,
-    address: u64,
-    size: u64,
-    before: TtdPosition,
-) -> Result<Option<Wrote>, Stop> {
-    let found = memory.search(address, size)?;
-    if found.is_none_or(|wrote| wrote.position < before) {
-        return Ok(found);
-    }
-    let (mut to, mut sequences) = (before, 1);
-    while (to.sequence, to.steps) > (0, 0) {
-        let from = TtdPosition {
-            sequence: to.sequence.saturating_sub(sequences),
-            steps: 0,
-        };
-        if let Some(last) = memory.listed(address, size, from, to)? {
-            return Ok(Some(last));
-        }
-        (to, sequences) = (from, sequences * 2);
-    }
-    Ok(None)
 }
 
 /// The answer for bytes that the last recorded write to them, at `wrote`, did not leave: something
@@ -4752,14 +4655,13 @@ mod tests {
     }
 
     /// Memory as a replay shows it: the positions there are, and the bytes at 1000h from each of
-    /// some of them on. And what TTD says of the writes to it: where each was, by its list, and
-    /// the one its search answers first, being right from then on. Those of `failed` were not made.
+    /// some of them on. And what TTD says of the writes to it: where each was. Those of `failed`
+    /// were not made.
     struct Told {
         there: Vec<TtdPosition>,
         held: Vec<(TtdPosition, &'static [u8])>,
         stands: std::cell::Cell<TtdPosition>,
         written: Vec<TtdPosition>,
-        searched: std::cell::Cell<Option<TtdPosition>>,
         failed: Vec<TtdPosition>,
     }
 
@@ -4773,24 +4675,12 @@ mod tests {
 
     impl Memory for Told {
         fn search(&self, _: u64, _: u64) -> Result<Option<Wrote>, Stop> {
-            let last = || self.written.iter().rfind(|at| **at < self.stands.get());
-            Ok(self.searched.take().or_else(|| last().copied()).map(wrote))
+            let last = self.written.iter().rfind(|at| **at < self.stands.get());
+            Ok(last.copied().map(wrote))
         }
 
         fn made(&self, position: TtdPosition) -> Result<bool, Stop> {
             Ok(!self.failed.contains(&position))
-        }
-
-        fn listed(
-            &self,
-            _: u64,
-            _: u64,
-            from: TtdPosition,
-            to: TtdPosition,
-        ) -> Result<Option<Wrote>, Stop> {
-            assert!(from < to, "TTD refuses the empty range [{from}, {to})");
-            let last = self.written.iter().rfind(|at| (from..to).contains(at));
-            Ok(last.copied().map(wrote))
         }
 
         fn arrive(&self, position: TtdPosition) -> Result<TtdPosition, Stop> {
@@ -4830,44 +4720,35 @@ mod tests {
             .map(|(sequence, steps)| at(sequence, steps))
             .to_vec(),
             held: held.to_vec(),
-            stands: std::cell::Cell::new(at(0xc, 4)),
+            stands: at(0xc, 4).into(),
             written: Vec::new(),
-            searched: None.into(),
             failed: Vec::new(),
         };
         let now = held.last().unwrap().1;
         unrecorded_write(&told, set, 0x1000, now, at(5, 3), at(0xc, 4)).unwrap()
     }
 
-    /// Where a read at 40:0 got its bytes, of writes TTD lists, from what its search answers.
-    fn last_made(
-        written: &[TtdPosition],
-        searched: TtdPosition,
-        failed: &[TtdPosition],
-    ) -> Option<TtdPosition> {
-        let told = Told {
-            there: written.to_vec(),
-            held: Vec::new(),
-            stands: std::cell::Cell::new(at(0x40, 0)),
-            written: written.to_vec(),
-            searched: Some(searched).into(),
-            failed: failed.to_vec(),
-        };
-        let found = last_write(&told, 0x1000, 1, at(0x40, 0)).unwrap();
-        found.map(|wrote| wrote.position)
-    }
-
     #[test]
     fn a_store_that_failed_is_not_what_wrote_the_bytes() {
-        let written = [at(2, 9), at(0x31, 7), at(0x31, 8), at(0x40, 3)];
-        let last = |searched, failed: &[TtdPosition]| last_made(&written, searched, failed);
-        assert_eq!(last(at(0x31, 8), &[at(0x31, 8)]), Some(at(0x31, 7)));
-        assert_eq!(last(at(0x31, 8), &written[1..3]), Some(at(2, 9)));
-        assert_eq!(last(at(0x31, 8), &written[..3]), None);
+        let written = [at(2, 9), at(0x31, 7), at(0x31, 8)];
+        // What wrote the bytes a read at 40:0 got.
+        let last = |failed: &[TtdPosition]| {
+            let told = Told {
+                there: written.to_vec(),
+                held: Vec::new(),
+                stands: at(0x40, 0).into(),
+                written: written.to_vec(),
+                failed: failed.to_vec(),
+            };
+            let found = last_write(&told, 0x1000, 1).unwrap();
+            found.map(|wrote| wrote.position)
+        };
+        assert_eq!(last(&[]), Some(at(0x31, 8)));
+        assert_eq!(last(&[at(0x31, 8)]), Some(at(0x31, 7)));
+        assert_eq!(last(&written[1..]), Some(at(2, 9)));
+        assert_eq!(last(&written), None);
         // An older one that failed is no matter.
-        assert_eq!(last(at(0x31, 8), &[at(0x31, 7)]), Some(at(0x31, 8)));
-        // From the list, where the search answered one made after the read.
-        assert_eq!(last(at(0x40, 3), &[at(0x31, 8)]), Some(at(0x31, 7)));
+        assert_eq!(last(&[at(0x31, 7)]), Some(at(0x31, 8)));
     }
 
     #[test]
@@ -4890,19 +4771,6 @@ mod tests {
         ] {
             assert_eq!(exclusive_status(&a64(word)), None, "{word:08x}");
         }
-    }
-
-    #[test]
-    fn a_write_that_came_after_a_read_is_not_where_it_got_its_bytes() {
-        let last = |written: &[TtdPosition], searched| last_made(written, searched, &[]);
-        let written = [at(2, 9), at(0x31, 7), at(0x31, 8), at(0x40, 0), at(0x40, 3)];
-        assert_eq!(last(&written, at(0x31, 8)), Some(at(0x31, 8)));
-        // The write three steps on, and the one the reading instruction makes itself.
-        assert_eq!(last(&written, at(0x40, 3)), Some(at(0x31, 8)));
-        assert_eq!(last(&written, at(0x40, 0)), Some(at(0x31, 8)));
-        // The first there ever was, and none.
-        assert_eq!(last(&[at(0, 0), at(0x40, 3)], at(0x40, 3)), Some(at(0, 0)));
-        assert_eq!(last(&[at(0x40, 3)], at(0x40, 3)), None);
     }
 
     #[test]
