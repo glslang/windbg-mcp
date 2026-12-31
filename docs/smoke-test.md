@@ -2456,8 +2456,8 @@ cargo test --bins what_is_said_of_a_recording -- --nocapture
 Six recordings of other programs passed (`FOLLOWUPS.md` item 150). This one failed: loads were put
 down to exclusive stores that had failed, for which TTD lists a write all the same.
 
-Run on 2026-12-31 over eight recordings of seven programs on ARM64, it looked at 27,100 instructions, 738
-searches and 157 loads, and found nothing wrong. Run on the same day over twelve recordings of eight
+Run on 2026-12-31 over nine recordings of eight programs on ARM64, it looked at 33,025 instructions, 806
+searches and 182 loads, and found nothing wrong. Run on the same day over twelve recordings of eight
 programs on an x64 host, seven x64 and five 32-bit x86, it looked at 210,969 instructions, 1,130
 searches and 1,256 loads, and found nothing wrong. How much it looks at depends on the machine, and it
 fails where that is too little to say anything.

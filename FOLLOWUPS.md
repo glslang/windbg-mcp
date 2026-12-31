@@ -92,7 +92,6 @@ reopen it). An unmarked line is simply open.
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
-- [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — **half landed** (the byte an `ld1` loaded, 2026-12-31; what the others move is what is left)
 - [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
 - [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
@@ -2509,41 +2508,6 @@ before the build. Nothing is known to have gone wrong through it.
 **Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
 `prepare_pending` in `src/skdispatch.rs`.
 
-## 152. [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored
-
-**Repo:** both. **Origin:** fixing the ARM64 stores that item 150 listed, 2026-12-31.
-
-On ARM64 the C runtime's `memcpy` and `memmove` are one function, which copies with `ld1` and `st1` when
-there is little to copy, and copies what is left over with them when there is much. Run in an emulator
-at 17 sizes, `vcruntime140.dll`'s used them at each but 1, 128, 256 and 4,096 bytes. WinDbg 1.2610's
-ARM64 `dbgeng.dll` and `TTDReplay.dll` have the same code linked in, and `rustfmt.exe` has one much
-like it.
-
-A byte that `ld1` loaded is traced to the one it was in memory since item 153. A byte that `st1` stored
-is said to be computed from all of each register it lists, and is one byte of one of them. So a walk goes
-through this `memcpy` and comes out with up to 64 bytes to follow where it was asked about one. In a
-recording of `rustfmt` each of its two stores of 64 bytes ran 1,269 times. A walk from one took 21 steps,
-and a walk from the other had not finished in 32.
-
-The rest move one element, or deal elements out in turn, and are said to be computed from all of what they
-read: `st2` to `st4`, `ld2` to `ld4`, a load or a store of one lane, `dup`, `ins`, `umov` and `smov`. And
-`mov v1.16b,v0.16b`, which `rustfmt` runs to fill memory 32 bytes at a time, is not decoded, so a walk
-ends there.
-
-**What would close it:** the exact byte that each of these moves, which an emulator can judge on any
-host.
-
-- `st1` of 16 bytes for each register it lists, which is how this `memcpy` stores 64, 32 and 16 at a
-  time, stores all of each register in order. dbgscope gives the number of bytes already.
-- For most of the rest it has to say more: which element is moved, or how big the elements are that `ld2`
-  and the like deal out in turn. It gives the element `dup` and its like move as text alone, `v17.d[1]`.
-  And it has to decode that `mov`.
-
-**Why deferred:** what is said meanwhile is not wrong, and most of it is a dbgscope change first.
-
-**Where it picks up:** `vector_structures` in dbgscope's `src/arm64/operand.rs`; here, `a64_store` for
-`st1` and `element_hop` for the loads, in `src/ttd_analysis.rs`.
-
 ## 154. [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
 
 **Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31, on a recording of a C++ program with
@@ -2643,10 +2607,10 @@ Items 149-151 — now in [`DONE.md`](./DONE.md) — came from closing item 142 o
 host, 2026-12-30: a name the TTD tier's decode test asked for, what the new register search leaves to
 check on ARM64, and what belongs in dbgscope.
 Item 150 also listed ARM64 stores `ttd_origin` got wrong, found while answering the review of
-[#586](https://github.com/glslang/windbg-mcp/pull/586) and fixed on 2026-12-31. Item 152 came from
-fixing them, when the C runtime's `memcpy` was run in the emulator they were held to. Item 153 — now in
-[`DONE.md`](./DONE.md) — came from closing item 150, when what the recording check leaves `unresolved`
-was counted.
+[#586](https://github.com/glslang/windbg-mcp/pull/586) and fixed on 2026-12-31. Item 152 — now in
+[`DONE.md`](./DONE.md) — came from fixing them, when the C runtime's `memcpy` was run in the emulator
+they were held to. Item 153 — now in [`DONE.md`](./DONE.md) — came from closing item 150, when what the
+recording check leaves `unresolved` was counted.
 
 Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_calls` hands to TTD and
 reads back, and two things that stay as they were for a name with several symbols or with none.
