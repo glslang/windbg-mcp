@@ -92,8 +92,11 @@ reopen it). An unmarked line is simply open.
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
-- [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
 - [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — **half landed** (the byte an `ld1` loaded, 2026-12-31; what the others move is what is left)
+- [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
+- [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command
+- [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
+- [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols) — [windbg-mcp] Other tools still take a name for one of its symbols
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2506,34 +2509,6 @@ before the build. Nothing is known to have gone wrong through it.
 **Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
 `prepare_pending` in `src/skdispatch.rs`.
 
-## 149. [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls
-
-**Repo:** `windbg-mcp`. **Origin:** the TTD tier's decode test, run on an x64 host for item 142,
-2026-12-30.
-
-`kernelbase.dll` on Windows 11 build 26300 has two symbols named `RegOpenKeyExW`: the function, and a
-stub that only returns `ERROR_PROC_NOT_FOUND`. DbgEng resolves the plain name to the stub, and so does
-TTD. On a recording of a program that opened two keys, `ttd_calls` for `kernelbase!RegOpenKeyExW`
-answered no calls with `complete: true`, which reads as "it never called that". Asked for
-`kernelbase!RegOpenKeyExW*` or `kernelbase!RegOpenKeyEx[W]`, it found the two and decoded them. A
-breakpoint set by the plain name lands on the stub too. Of the 5,241 names ending in `W` among that
-module's symbols, 230 have more than one symbol, `SetEntriesInAclW` for one. No other module or
-Windows build was looked at.
-
-**What would close it:** for `ttd_calls`, putting the last letter of a name without wildcards in
-brackets before it goes to TTD, as in the third form above, which covers every symbol of that name
-and no other name. It gave the same counts as the plain name for `WriteFile` and `NtCreateFile`, and a
-name that matches nothing is refused as before. A name that does not end in a letter, such as a C++
-operator's, has not been tried. The tier's decode test then asks for the plain name on x64. For
-`set_breakpoint`, whose answer already gives the address it resolved to, saying that the name has
-another symbol.
-
-**Why deferred:** it was found while closing item 142, and it changes what every caller of `ttd_calls`
-is answered. Until then a `*` after the name is enough, which is what the tier's test does.
-
-**Where it picks up:** `calls` in `src/ttd_analysis.rs`, which hands the patterns on, and the registry
-query in `calls_decodes_what_a_known_api_was_passed_and_returned`.
-
 ## 152. [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored
 
 **Repo:** both. **Origin:** fixing the ARM64 stores that item 150 listed, 2026-12-31.
@@ -2569,6 +2544,76 @@ host.
 **Where it picks up:** `vector_structures` in dbgscope's `src/arm64/operand.rs`; here, `a64_store` for
 `st1` and `element_hop` for the loads, in `src/ttd_analysis.rs`.
 
+## 154. [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query
+
+**Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31, on a recording of a C++ program with
+its own PDB.
+
+Where a function's symbols give its types, TTD hands its arguments and return value over as values of
+those types. `ttd_calls` reads them with `model_u64`, which takes unsigned integers, and signed ones that
+are not negative. So one listed call with a `double` argument, a negative `int` return or a `bool`
+fails the query and loses every other call: *"a data-model value of variant type 5 is not a position"*,
+or type 3, or 11. No call into Windows failed this way in any recording here.
+
+**What would close it:** a `double`'s bits, a negative number as it is in a register, and a `bool` as 0
+or 1; and for any other kind, a missing value in that call and not a failed query.
+
+**Where it picks up:** `read_call`, `model_u64s` and `raw_return_value` in dbgscope's
+`src/dbgeng/ttd.rs`. The TTD tier's fixture has no such function, and needs one.
+
+## 155. [dbgscope] A pattern given to `ttd_calls` can run a debugger command
+
+**Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31.
+
+TTD runs the debugger's `x` command for a pattern it cannot evaluate, with the pattern as its text. A
+`;` in the pattern ends that command and starts another: `kernelbase!WriteFil[e]; r $t0 = 0x5678` set
+`$t0`. The comment at the top of dbgscope's `src/dbgeng/ttd.rs` says the opposite, that there is nothing
+in a pattern for a semicolon to break out of. This server refuses one in `function`, so it is open only
+to another caller of the crate.
+
+**What would close it:** dbgscope refusing a pattern with a `;` or a line break in it, and that comment
+corrected.
+
+## 156. [windbg-mcp] A breakpoint on a name its module does not have stops every resume
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 149, 2026-12-31.
+
+`set_breakpoint` on `ntdll!NoSuchFunction` succeeds, and says that it is deferred until its module
+loads. The module is loaded. `go` and `step_over` then both fail, with *"Breakpoint 0's offset
+expression evaluation failed"*, until the breakpoint is cleared. A misspelt name does this, and so does
+a C++ name the debugger cannot evaluate, such as `probe!probe::S::operator int`. A name without a
+module, or in a module that is not loaded, does not.
+
+Where the name does have symbols, as `operator int` and an ambiguous name do, `other_symbols` lists
+them and the text says to clear the breakpoint. For a name with none, nothing is said.
+
+**What would close it:** where the breakpoint is deferred and its module is loaded, saying so in the
+answer, or refusing the call and removing it. A module whose symbols are not loaded yet must not be
+taken for one that lacks the name.
+
+**Where it picks up:** `set_breakpoint` in `src/worker.rs`, where `symname::others_at` is asked.
+
+## 157. [windbg-mcp] Other tools still take a name for one of its symbols
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 149, 2026-12-31, which covered `ttd_calls` and the two
+tools that set a breakpoint.
+
+Asked about `kernelbase!RegOpenKeyExW` on a recording that calls it twice, on Windows 11 build 26300:
+
+- `run_to_address` ran past both calls to the end of the recording, and answered `stopped_elsewhere`.
+  Given the function's address it stopped at the first.
+- `symbols` with an exact name gave the stub's address with `ambiguous: false`. `evaluate` gave that
+  address too, and `disassemble` showed the stub.
+- `dx` with `@$cursession.TTD.Calls("kernelbase!RegOpenKeyExW").Count()` counted none.
+
+**What would close it:** `run_to_address` saying in its answer where the name's other symbols are, as
+`set_breakpoint` does in `other_symbols`, and `symbols` listing every symbol of an exact name, since
+it is what a caller asks when an answer looks wrong. `symname::symbols_of` finds them. The expression
+given to `dx` is the caller's own, and the shipped TTD skill says to write a pattern there.
+
+**Where it picks up:** `run_to_address` in `src/worker.rs`, which the `run_to` step of `debug_batch` calls
+too.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2594,7 +2639,7 @@ rule was right as it stood, and the gap it pointed at was in `build.rs`.
 Item 148 came from the first real run of `/redeploy` the same day. The build replaced the exe under the
 running service, which raised the question of what else an old process starts from that path.
 
-Items 149-151 — items 150 and 151 now in [`DONE.md`](./DONE.md) — came from closing item 142 on an x64
+Items 149-151 — now in [`DONE.md`](./DONE.md) — came from closing item 142 on an x64
 host, 2026-12-30: a name the TTD tier's decode test asked for, what the new register search leaves to
 check on ARM64, and what belongs in dbgscope.
 Item 150 also listed ARM64 stores `ttd_origin` got wrong, found while answering the review of
@@ -2602,6 +2647,9 @@ Item 150 also listed ARM64 stores `ttd_origin` got wrong, found while answering 
 fixing them, when the C runtime's `memcpy` was run in the emulator they were held to. Item 153 — now in
 [`DONE.md`](./DONE.md) — came from closing item 150, when what the recording check leaves `unresolved`
 was counted.
+
+Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_calls` hands to TTD and
+reads back, and two things that stay as they were for a name with several symbols or with none.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
