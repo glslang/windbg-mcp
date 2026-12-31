@@ -8338,7 +8338,8 @@ impl WindbgServer {
     /// Set a breakpoint at a symbol, address, or expression (`bp`), and report every
     /// breakpoint the session then holds. A successful `bp` prints nothing at all, so the
     /// structured result is where "it was set, and here is its id" actually lives — along with
-    /// whether it resolved to an address or is deferred until its module loads.
+    /// whether it resolved to an address or is deferred until its module loads. When the location's
+    /// name has other symbols, `other_symbols` says where: this breakpoint is on none of them.
     /// Pass `watch` to make it a **data** breakpoint (`ba`) instead: the target stops on a read,
     /// write or execute of a region, which is what answers "this value changes and nothing says
     /// where". Needs a live target — a dump has no debug registers to arm.

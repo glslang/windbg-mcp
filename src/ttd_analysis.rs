@@ -23,6 +23,7 @@ use dbgscope::dbgeng::{
 
 use crate::proto::{Failed, OriginQuery, Output, TtdAt};
 use crate::structured::{self, ErrorCategory, WalkHalt, addr};
+use crate::symname::{self, Unknown};
 use crate::{ttd_args, ttd_x86};
 
 /// The calls a recorded program's console output is read from.
@@ -116,6 +117,31 @@ fn listing_line(kept: usize, total: u64, complete: bool, halted: Option<WalkHalt
     }
 }
 
+/// `patterns` as TTD is asked for them: each as the caller wrote it, and after a name that several
+/// symbols have, the pattern that matches all of them.
+///
+/// TTD takes a name for one symbol, the one the debugger resolves it to, and answers for that
+/// alone: asked for `kernelbase!RegOpenKeyExW` on Windows 11 build 26300 it found no calls in a
+/// program that made two, because that name is also a stub's. [`symname`] has the rest. The name
+/// itself is kept, so nothing it found is lost, and a function both find has its calls counted
+/// once.
+fn every_symbol(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    patterns: &[String],
+) -> Result<Vec<String>, Unknown> {
+    let mut asked = Vec::with_capacity(patterns.len());
+    for pattern in patterns {
+        asked.push(pattern.clone());
+        if let Some(named) = symname::symbols_of(e, budget, pattern, None)?
+            && named.addresses.len() > 1
+        {
+            asked.push(named.pattern);
+        }
+    }
+    Ok(asked)
+}
+
 /// `ttd_calls`: every call to the functions `patterns` name, typed, and with `decode` each call
 /// to a function with a declared signature decoded by it.
 pub(crate) fn calls(
@@ -126,10 +152,15 @@ pub(crate) fn calls(
     limit: usize,
     decode: bool,
 ) -> Result<Output, Failed> {
-    let Some(budget_ms) = budget() else {
-        return Ok(no_time_for_calls(patterns));
+    let asked = match every_symbol(e, budget, &patterns) {
+        Ok(asked) => asked,
+        Err(Unknown::Stopped(why)) => return Ok(no_calls(patterns, why)),
+        Err(Unknown::Failed(error)) => return Err(ttd_failed(error)),
     };
-    let refs: Vec<&str> = patterns.iter().map(String::as_str).collect();
+    let Some(budget_ms) = budget() else {
+        return Ok(no_calls(patterns, WalkHalt::Deadline));
+    };
+    let refs: Vec<&str> = asked.iter().map(String::as_str).collect();
     let listing = e.ttd_calls(&refs, limit, budget_ms).map_err(ttd_failed)?;
     let mut calls: Vec<structured::TtdCallRecord> = listing
         .records
@@ -524,13 +555,14 @@ fn decode_call(
 /// A decoded call: its arguments, its return value named, and whether every word was read.
 type DecodedCall = (Vec<structured::TtdArgument>, Option<String>, bool);
 
-fn no_time_for_calls(patterns: Vec<String>) -> Output {
+/// The answer when the query was stopped before TTD was asked.
+fn no_calls(patterns: Vec<String>, halted: WalkHalt) -> Output {
     let report = structured::TtdCallList {
         patterns,
         calls: Vec::new(),
         total: 0,
         complete: false,
-        halted: Some(WalkHalt::Deadline),
+        halted: Some(halted),
         decode: None,
     };
     Output::typed(render_calls(&report), report)

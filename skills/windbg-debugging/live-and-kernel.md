@@ -116,7 +116,9 @@ the normal result reports whether the target remained in the same state.
 1. **Survey.** `modules {}` (`lm`, 64 rows of it — `filter` for one driver, `limit` for more),
    `threads {}` (`~`), `registers {}`.
 2. **Set a breakpoint.** `set_breakpoint { "expression": "kernelbase!CreateFileW" }`
-   (symbol, address, or expression). For kernel, e.g. `nt!NtCreateFile`.
+   (symbol, address, or expression). For kernel, e.g. `nt!NtCreateFile`. If the answer has
+   `other_symbols`, other functions have that name and the breakpoint is on none of them: to stop in
+   one, give its address.
 3. **Run to it.** `go {}` — continues and pumps to the next stop. On hit, inspect with
    `backtrace {}`, `registers {}`, `disassemble {}`, `read_memory {...}`.
 4. **Step.** `step_over {}` (`p`) / `step_into {}` (`t`) — only valid once stopped with a

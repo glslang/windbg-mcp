@@ -375,8 +375,8 @@
       "inputSchema": 507,
       "modelVisible": 1171,
       "name": "ioctl_trace",
-      "outputSchema": 2654,
-      "wire": 3980
+      "outputSchema": 2899,
+      "wire": 4225
     },
     {
       "annotations": 76,
@@ -641,12 +641,12 @@
     },
     {
       "annotations": 114,
-      "description": 755,
+      "description": 864,
       "inputSchema": 3474,
-      "modelVisible": 4284,
+      "modelVisible": 4393,
       "name": "set_breakpoint",
-      "outputSchema": 2654,
-      "wire": 7083
+      "outputSchema": 2899,
+      "wire": 7437
     },
     {
       "annotations": 128,
@@ -1011,14 +1011,14 @@
   ],
   "totals": {
     "annotations": 12765,
-    "description": 63107,
+    "description": 63216,
     "inputSchema": 119384,
     "instructions": 2044,
-    "modelVisible": 188527,
-    "outputSchema": 379862,
-    "payload": 584573,
+    "modelVisible": 188636,
+    "outputSchema": 380352,
+    "payload": 585172,
     "tools": 112,
-    "wire": 584450,
+    "wire": 585049,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

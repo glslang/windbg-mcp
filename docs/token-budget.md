@@ -358,7 +358,7 @@ None of these is a bug. They are recorded because they were invisible, and
    | `ioctl` | 11 | 16,088 | 8.5% |
    | `managed` | 3 | 4,160 | 2.2% |
    | `securekernel` | 23 | 35,972 | 19.1% |
-   | `exec` | 14 | 22,844 | 12.1% |
+   | `exec` | 14 | 22,953 | 12.2% |
    | `session` | 11 | 18,290 | 9.7% |
    | `inspect` | 22 | 40,421 | 21.4% |
    | `batch` | 1 | 10,296 | 5.5% |
@@ -367,9 +367,9 @@ None of these is a bug. They are recorded because they were invisible, and
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,395 |
-   | `all` | 112 | 188,527 |
-   | `session,inspect,exec,crash` | 50 | 88,107 |
+   | *(absent)* | 86 | 148,504 |
+   | `all` | 112 | 188,636 |
+   | `session,inspect,exec,crash` | 50 | 88,216 |
    | `session,inspect,crash` | 36 | 65,110 |
    | `crash` | 14 | 24,597 |
 
