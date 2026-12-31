@@ -2416,7 +2416,9 @@ the same whenever its inputs do, the flags among them where the step's note says
 one a conditional move left has to be one of the two it chose between. A byte with another input
 that a note says is not traced is passed over, as is one said to be `unresolved`. Every search for a
 register's writer is held to the last instruction the register was seen to change over, and every
-load's writer to TTD's own list of the writes.
+load's writer to TTD's own list of the writes. A register that changes has to be one the instruction
+is listed as writing, or one that an instruction that is not decoded may have written. An ARM64
+exclusive store that says it failed has to have left the memory as it was.
 
 It found two things the tier did not: a load put down to a write made three steps after it, and a
 conditional move that had not moved put down to the value it did not take. It had passed over the
@@ -2424,10 +2426,26 @@ second for as long as it let off every instruction that reads the flags. Two run
 `sbb` that differ only in the carry are rare enough that one recording of the seven had a pair, so
 for those it is the unit tests that hold the rule.
 
+**On ARM64 make one of the recordings of `arm64_accesses.rs`.** It runs each kind of load and store,
+where ordinary programs run few of those that have rules of their own. Recording it takes elevation,
+a second or two and 40 MB:
+
+```pwsh
+rustc --edition 2024 -O -o C:\traces\arm64_accesses.exe tests\fixtures\ttd\arm64_accesses.rs
+TTD.exe -accepteula -out C:\traces C:\traces\arm64_accesses.exe
+$env:WINDBG_MCP_SMOKE_TTD_ORIGIN = "C:\traces\arm64_accesses01.run"
+cargo test --bins what_is_said_of_a_recording -- --nocapture
+```
+
+Six recordings of other programs passed (`FOLLOWUPS.md` item 150). This one failed: loads were put
+down to exclusive stores that had failed, for which TTD lists a write all the same.
+
 Run on 2026-12-30 over seven recordings of four programs, x64 and 32-bit x86, it looked at 63,791
-instructions, 443 searches and 374 loads, and found nothing wrong. How much it looks at depends on the
-machine, and it fails where that is too little to say anything. It has not been run on an ARM64
-recording (`FOLLOWUPS.md` item 150).
+instructions, 443 searches and 374 loads, and found nothing wrong. Run on 2026-12-31 over seven
+recordings of six programs on ARM64, it looked at 25,387 instructions, 712 searches and 158 loads, and
+found nothing wrong. What it asks of registers that change came with the ARM64 run, and has not been
+put to an x64 or x86 recording. How much it looks at depends on the machine, and it fails where that is
+too little to say anything.
 
 ## The user-mode fault fixtures
 

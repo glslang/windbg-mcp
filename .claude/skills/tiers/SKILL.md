@@ -237,7 +237,9 @@ by itself, as shown: both build an engine in the test process, which holds one d
 It is for a change to how a hop is read (`src/ttd_x86.rs`, `register_hop`, `memory_hop`), to `Hunt` or
 `Replay`, or to dbgscope's decoder, and takes a recording of each architecture the host can make. The
 TTD tier follows a few bytes of one program, and this has found wrong answers in ordinary code that
-the tier passed.
+the tier passed. On ARM64 make one of the recordings of `tests/fixtures/ttd/arm64_accesses.rs`, as
+`docs/smoke-test.md` shows. Ordinary programs run few of the stores that have rules of their own, and
+six recordings of other programs passed where this one failed.
 
 ## The Secure Kernel capture tier
 

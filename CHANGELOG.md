@@ -49,10 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name a later position; and the register one passes over a write that changed nothing, and refuses
   the vector registers or takes them by half. So a register's writer is looked for among the
   instructions its thread ran, about a thousand back and across other threads' turns, before TTD is
-  asked; and a write TTD names is not taken where it comes after the read, or where the replay's
-  memory shows other bytes since. Measured on recordings of x64 and 32-bit x86 programs, and on
-  ARM64 before the register search and the rules for ARM64's stores took this form (`FOLLOWUPS.md`
-  item 150). Replay is put back where it was.
+  asked; and a write TTD names is not taken where it comes after the read, where the replay's
+  memory shows other bytes since, or where an ARM64 exclusive store failed to make it, which TTD
+  lists all the same. Measured on recordings of ARM64, x64 and 32-bit x86 programs. Replay is put
+  back where it was.
 - **`ttd_console` reads back what a recorded program printed** (`FOLLOWUPS.md` item 145): every
   `WriteFile`, `WriteConsoleA` and `WriteConsoleW` call, read at the position it was made and
   attributed to standard output or standard error by the handles the process held then, in trace
