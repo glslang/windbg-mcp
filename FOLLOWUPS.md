@@ -2553,8 +2553,8 @@ for at least these:
 - **`dc zva`** is said to store the address of the block it clears. It stores zero.
 
 Decoding each and asking about every byte showed it (2026-12-31), with no recording needed. The rule
-came with the tool, and no test covers any of these. The recording check compares the bytes, so it
-should report the ones it samples.
+came with the tool, and no test covers any of these. The recording check compares the byte named with
+the byte stored, so it should report the ones it samples, except where the two happen to be equal.
 
 **The register search.** Item 142 closed on an x64 host, and what that host showed replaced the way a
 register's writer is found on every architecture. ARM64 passed the TTD tier with the code before. With

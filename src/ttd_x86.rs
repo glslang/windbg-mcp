@@ -443,7 +443,10 @@ pub(crate) fn register_write(
         true => &[],
         false => reads,
     };
-    match (bytes, lowest(reads)) {
+    // A broadcast reads one element for every part of the register, as in
+    // `vpandd zmm1,zmm2,[rcx]{1to16}`, so all of what it read is an input to each byte.
+    let broadcast = reads.iter().map(|read| read.size).sum::<u64>() < u64::from(view.width);
+    match (bytes.filter(|_| !broadcast), lowest(reads)) {
         (Some((at, size)), Some(first)) => inputs.push(Loc::Memory {
             address: first + u64::from(at),
             size: u64::from(size),
@@ -1491,6 +1494,21 @@ mod tests {
             [("zmm0".into(), 0, 64), ("m".into(), 0, 64)]
         );
         assert!(hop.note.unwrap().contains("`k1`"));
+    }
+
+    #[test]
+    fn a_broadcast_is_traced_to_the_whole_of_the_element_it_read() {
+        // The fifth byte is made from the element's first, and no fifth was read.
+        let code = [0x62, 0xf1, 0x6d, 0x58, 0xdb, 0x09];
+        for set in [X64, X86] {
+            let ins = decoded(set, "vpandd zmm1,zmm2,[ecx]{1to16}", &code);
+            let view = written_view(set, &ins, "zmm1", 4, 1).unwrap();
+            let hop = register_hop(set, &ins, "zmm1", 4, 1, &view, &read(SOURCE, 4));
+            assert_eq!(
+                hop.inputs.iter().map(place).collect::<Vec<_>>(),
+                [("zmm2".into(), 4, 1), ("m".into(), 0, 4)]
+            );
+        }
     }
 
     #[test]
