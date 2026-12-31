@@ -226,7 +226,8 @@ fn claims(
         };
         of(kind).map(read).collect()
     };
-    let reads = listed(TtdAccessKind::Read);
+    let held = |full: &str| number(then.get(full)?);
+    let reads = reads_of(r.set, ins, listed(TtdAccessKind::Read), held);
     let writes = listed(TtdAccessKind::Write);
     let memory = |address: u64| {
         of(TtdAccessKind::Read)
