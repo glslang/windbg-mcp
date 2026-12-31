@@ -2557,9 +2557,9 @@ would look:
   step earlier.
 - **`ttd_previous_access`, `ttd_accesses_in` and `ttd_accesses_at` answer a write that was not made**,
   for an ARM64 exclusive store that failed. The value listed with it is what was there already. Its
-  status register says whether it stored, and `Shown::made` reads that. And they answer nothing for
-  `dc zva`, `stnp`, `sttr`, `ldnp`, `ldpsw`, `ldtr`, `ld1r` and `ld2r`, or for four of x64's stores
-  (items 142 and 150).
+  status register says whether it stored, unless that is `wzr`, and `Shown::made` reads it. And they
+  answer nothing for `dc zva`, `stnp`, `sttr`, `ldnp`, `ldpsw`, `ldtr`, `ld1r` and `ld2r`, or for four
+  of x64's stores (items 142 and 150).
 
 Besides those, `ttd_origin` steps the replay back with the command text `t-`, because dbgscope has no
 typed method for it.
