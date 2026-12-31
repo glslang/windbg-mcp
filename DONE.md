@@ -213,6 +213,7 @@ reads — so the entry records the split as it was measured.
 - [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten--done-2026-12-31) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten — done (2026-12-31)
 - [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct--done-2026-12-31-dbgscope220) — [dbgscope] Its TTD methods pass on answers this server has to correct — done (2026-12-31, dbgscope#220)
 - [Item 153](#153-windbg-mcp-ttd_origin-stops-at-arm64-registers-it-could-follow--done-2026-12-31) — [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow — done (2026-12-31)
+- [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls--done-2026-12-31) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls — done (2026-12-31)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12796,3 +12797,76 @@ them, apart from `cpy` and `set` and the status of an exclusive store.
 **What was not.** That a signature depends on `sp` is held by a unit test alone: on that bench
 `pacibsp` leaves the return address as it was, so no recording made there can show it. None of this
 was run on x64 or x86, of which the server says what it said before.
+
+## 149. [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls — **done** (2026-12-31)
+
+**What it was filed for.** `kernelbase.dll` on Windows 11 build 26300 has two functions named
+`RegOpenKeyExW`: the one programs call, and a stub that only returns `ERROR_PROC_NOT_FOUND`. DbgEng and
+TTD take the name for the stub. On a recording of a program that opened two keys, `ttd_calls` answered no
+calls with `complete: true`, and a breakpoint set by the name went on the stub.
+
+**What landed:**
+
+- **`ttd_calls` asks for every symbol of a name** (`src/symname.rs`). Where a name has more than one, TTD
+  is also given the pattern that matches them all, `kernelbase![R]egOpenKeyExW`. A name without a module
+  is looked up in the one the debugger finds it in.
+- **`set_breakpoint` and `ioctl_trace` say where the others are.** `other_symbols` lists the addresses of
+  that name which the breakpoint is not on. That is all of them where the debugger finds the name
+  ambiguous and leaves the breakpoint deferred.
+- **`function` can no longer run a second command.** For a pattern it cannot evaluate, TTD runs the
+  debugger's `x` with the pattern as its text, so `kernelbase!WriteFil[e]; r $t0 = 0x5678` set `$t0`, from
+  a tool annotated as read-only. Item 141 had dropped the check for that on 2026-12-14, when it made the
+  query typed, and no release has been without it. One test now puts a `;` to fourteen tools that check
+  an operand for it.
+
+**Why it happens.** DbgEng looks a name up among a module's private records first. In a public PDB those
+are the functions local to one source file. When one matches, that is its answer, and it neither mentions
+the public symbol of that name nor calls the name ambiguous. When several match it does call it
+ambiguous, and TTD already answered for all of those.
+
+**What measuring found**, 2026-12-31, with engine 10.0.29661.1004, TTD 1.11.617.0 and `kernelbase.dll`
+10.0.26100.10248:
+
+- Of the 1,933 functions the x64 `kernelbase.dll` exports by name, the plain name of 247 lands on
+  another function, nearly always a stub that returns an error or zero. `OpenProcessToken`,
+  `AdjustTokenPrivileges` and `RegSetValueExW` are among them. In the 32-bit one it is 223 of 1,937. The
+  pattern finds the export for every one. This item said 230, which counted rows: `SetEntriesInAclW`,
+  its example, has two at one address.
+- The letter to put in brackets is the first, not the last as this item proposed. TTD tries the text
+  before the bracket as a symbol of its own, and answered `probe!pre[w]` with the calls to `probe!pre`.
+- A pattern matches a name in any case, and a plain name does not where the module has both. A function
+  whose name differs only in case is therefore not taken for another symbol of the one asked for.
+- The lookup takes about 90 ms in `kernelbase`, 4 ms in `ntdll` and half a second in a private PDB of
+  261 MB.
+
+**How it was checked**, with the build that reports `0.25.0+ge3317293`. The debugger's own listing
+of the two `kernelbase.dll`s has 503 names with one private function and a public one elsewhere. For
+each, the address `set_breakpoint` answered and its `other_symbols` were together the addresses listed,
+and for one name also an address that the listing leaves out and the debugger finds by name. Asked
+about 342 names of the x64 one, `ttd_calls` gave what the build before this gives: for the pattern where
+a name has several symbols, as 302 of them do, and for the name itself where it has one. The recording
+calls twelve of them, and `RegOpenKeyExW` is the one whose calls the build before had missed. Each new
+rule was taken out once, and a test failed for it.
+
+On a live kernel of build 26100, over KDNET, four names that several symbols of `nt` have were each
+answered with all their addresses. The debugger finds those four ambiguous. Of the 41,957 names it lists
+for `nt` there, none has one private function and a public one elsewhere, which is the kind it takes for
+one of two without saying so.
+
+**Limits:**
+
+- A name with `*`, `?`, `[`, `]`, `#`, `+` or `\` in it is asked for as written, so `operator+` is
+  answered as before.
+- The public symbol of a C++ template instance that takes a class is found by no lookup of its whole
+  name. The debugger matches the name it lists and also one with `struct` or `class` in it. A `*` there
+  finds it, as in `vector_nothrow<*change_sequence>`. By its name alone, `ttd_calls` refuses it and a
+  breakpoint stays deferred, as before.
+- Where a name has several symbols, the pattern also counts the calls to one that differs from it only in
+  case. No name measured has both.
+- `ttd_console`, `handles` and `virtual_memory` ask for fixed names, and still ask for them as they are.
+  Each has one symbol here, on x64 and x86.
+
+**Not measured:** ARM64, and the `kernelbase.dll` of any other build of Windows.
+
+**Left for items of their own:** two faults in dbgscope's `ttd_calls` (154, 155), a breakpoint on a name
+its module does not have (156), and the other tools that take a name (157).

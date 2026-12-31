@@ -347,8 +347,8 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-29** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g286ee724-dirty.d134d6bd` — the move to dbgscope#219; they move with
+   on **2026-12-31** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+ge3317293` — `other_symbols` in `set_breakpoint`; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -610,6 +610,13 @@ None of these is a bug. They are recorded because they were invisible, and
    **584,526 -> 584,573 B**, leaving 1,427 B (0.2%). These are `tests/golden/tool_budget.json` as
    re-recorded on **2026-12-30** by the executable reporting `initialize.serverInfo.version` as
    `0.25.0+g24b06a56-dirty.3318e7d6`.
+
+   Saying where the other symbols of a breakpoint's name are (item 149) costs **109 B**, all of it in
+   the description of `set_breakpoint`. The surface moves **188,527 -> 188,636 B**, leaving 364 B (0.2%)
+   under the model ceiling. The output schemas of `set_breakpoint` and `ioctl_trace` grow by 245 B each,
+   so the payload moves **584,573 -> 585,172 B**, leaving 828 B (0.1%). These are
+   `tests/golden/tool_budget.json` as re-recorded on **2026-12-31** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+ge3317293`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

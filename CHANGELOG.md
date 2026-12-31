@@ -92,6 +92,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`ttd_calls` missed the calls to a function that shares its name** (`FOLLOWUPS.md` item 149).
+  In `kernelbase.dll` on Windows 11 build 26300, 247 of the exported functions share theirs with
+  another function, nearly always a stub, and the debugger takes the name for that one.
+  `OpenProcessToken`, `RegSetValueExW` and `RegOpenKeyExW` are among them: asked about a program that
+  had called `RegOpenKeyExW` twice, `ttd_calls` answered that it never had. It now asks for every
+  function of the name. `set_breakpoint` and `ioctl_trace` still set the breakpoint where the debugger
+  puts it, and `other_symbols` says where else the name is.
 - **The pool and heap tools missed blocks at the end of an LFH subsegment**
   ([dbgscope#214](https://github.com/glslang/dbgscope/issues/214)). `nt` withholds the slots that
   would lie across a page boundary and leaves them out of the count the walk took for the number of
