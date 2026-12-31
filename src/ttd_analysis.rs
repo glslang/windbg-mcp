@@ -1546,24 +1546,6 @@ fn register_write(
     let relative = offset.saturating_sub(written.offset);
     let size = size.min(written.offset + written.width - offset);
 
-    let registers: Vec<(usize, &RegisterOperand)> = ins
-        .operands
-        .iter()
-        .enumerate()
-        .filter_map(|(at, operand)| operand_register(operand).map(|r| (at, r)))
-        .collect();
-    let is_full = |register: &RegisterOperand| {
-        decoded_register(set, register).is_some_and(|(register, _)| register == full)
-    };
-    let Some(destination) = registers.iter().position(|(_, r)| is_full(r)) else {
-        return Hop::leaf(
-            How::Unresolved,
-            Some(format!(
-                "`{}` is written without being named as an operand",
-                written.name
-            )),
-        );
-    };
     // What an exclusive store writes is whether it stored, which none of its operands says.
     if is_exclusive_store(ins) {
         return computed(ins, Vec::new(), Vec::new());
@@ -1571,18 +1553,39 @@ fn register_write(
     if let Some(slot) = load_slot(set, ins, full) {
         return load_hop(ins, slot, relative, size, reads);
     }
+    if has_memory_operand(ins) && ins.effect != Effect::LoadAddress {
+        return match full.starts_with('v') {
+            true => element_hop(ins, full, offset, size, reads),
+            false => moved_hop(ins, full),
+        };
+    }
+    let is_full = |register: &RegisterOperand| {
+        decoded_register(set, register).is_some_and(|(register, _)| register == full)
+    };
+    let registers: Vec<&RegisterOperand> =
+        ins.operands.iter().filter_map(operand_register).collect();
+    let destination = registers.iter().position(|register| is_full(register));
     // Three-operand forms do not read their destination, except where the decoder says one does:
     // `movk` keeps the halves it does not replace.
     let reads_destination = ins.reads.iter().any(is_full);
     let sources: Vec<&RegisterOperand> = registers
         .iter()
         .enumerate()
-        .filter(|(index, _)| *index != destination || (!is_move(ins.effect) && reads_destination))
-        .map(|(_, (_, r))| *r)
+        .filter(|(index, _)| {
+            Some(*index) != destination || (!is_move(ins.effect) && reads_destination)
+        })
+        .map(|(_, register)| *register)
+        .collect();
+    // `pacibsp` signs `x30` with `sp` and names neither. Nor is a vector register an operand where
+    // one element of it is named: `umov w8,v7.b[1]`, `ins v7.b[1],w8`.
+    let unnamed: Vec<&RegisterOperand> = ins
+        .reads
+        .iter()
+        .filter(|read| !registers.iter().any(|named| named.full == read.full))
         .collect();
 
     match ins.effect {
-        Effect::Move | Effect::MoveSigned => {
+        Effect::Move | Effect::MoveSigned if unnamed.is_empty() => {
             if let Some(source) = sources.first() {
                 if is_zero_register(set, &source.name) {
                     return Hop::leaf(How::Constant, Some("the zero register".into()));
@@ -1666,7 +1669,7 @@ fn register_write(
             let mut inputs = Vec::new();
             let mut unfollowed = Vec::new();
             let mut zero = false;
-            for source in sources {
+            for source in sources.into_iter().chain(unnamed) {
                 if is_zero_register(set, &source.name) {
                     zero = true;
                     continue;
@@ -1692,12 +1695,6 @@ fn register_write(
                     inputs.push(input);
                 }
             }
-            if has_memory_operand(ins) {
-                inputs.extend(reads.iter().map(|read| Loc::Memory {
-                    address: read.address,
-                    size: read.size,
-                }));
-            }
             if zero && inputs.is_empty() && unfollowed.is_empty() && !reads_flags(ins) {
                 return Hop::leaf(How::Constant, None);
             }
@@ -1706,12 +1703,17 @@ fn register_write(
     }
 }
 
+fn is_vector(register: &&RegisterOperand) -> bool {
+    decoded_register(InstructionSet::Arm64, register).is_some_and(|(full, _)| full.starts_with('v'))
+}
+
 fn is_link_register(set: InstructionSet, full: &str) -> bool {
     set == InstructionSet::Arm64 && full == "x30"
 }
 
 /// Which of the registers an A64 load fills `full` is, as `(slot, filled)`; `None` when the
-/// instruction did not load it. A move from memory fills one register, a pair load two.
+/// instruction did not load it. A move from memory fills one register, a pair load two, and an `ld1`
+/// up to four.
 ///
 /// The decoder gives the pair loads and the atomics [`Effect::Other`], its effects being about one
 /// register, so a load is told by its shape instead: the registers the instruction writes that are
@@ -1733,6 +1735,14 @@ fn load_slot(set: InstructionSet, ins: &Instruction, full: &str) -> Option<(usiz
             .map(|register| decoded_register(set, register))
             .position(|register| register.is_some_and(|(name, _)| name == full))?;
         return Some((slot, 2));
+    }
+    // `ld1 {v0.16b,v1.16b},[x1]` lists what it fills. One that fills a lane reads the register too.
+    if ins.mnemonic == "ld1" && !ins.reads.iter().any(|read| is_vector(&read)) {
+        let filled: Vec<&RegisterOperand> = ins.writes.iter().filter(is_vector).collect();
+        let slot = filled
+            .iter()
+            .position(|w| decoded_register(set, w).is_some_and(|(w, _)| w == full))?;
+        return Some((slot, filled.len()));
     }
     let writes = |name: &str| {
         name == full
@@ -1764,22 +1774,14 @@ fn load_hop(
     reads: &[Read],
 ) -> Hop {
     use structured::OriginHow as How;
-    let Some(first) = reads.iter().map(|read| read.address).min() else {
-        return Hop::leaf(
-            How::Unresolved,
-            Some("no memory read was recorded at the load".into()),
-        );
+    let Some(read) = whole(reads) else {
+        return no_read();
     };
-    let end = reads
-        .iter()
-        .map(|read| read.address + read.size)
-        .max()
-        .unwrap_or(first);
     // Each register filled takes an equal share of what was read, in order: eight bytes each
     // for `ldp x1,x2`, four for `ldpsw`, which sign-extends them. The decoder gives the pair
     // forms `Other`, so `ldpsw`'s sign is read from its name.
-    let element = ((end - first) / filled as u64).max(1);
-    let base = first + slot as u64 * element;
+    let element = (read.size / filled as u64).max(1);
+    let base = read.address + slot as u64 * element;
     let relative = u64::from(relative);
     if relative >= element {
         return match ins.effect == Effect::MoveSigned || ins.mnemonic == "ldpsw" {
@@ -1807,6 +1809,80 @@ fn load_hop(
         rest: Vec::new(),
         note: None,
     }
+}
+
+/// All of what TTD lists an A64 access in, which can be a part for each register, in either order.
+fn whole(parts: &[Read]) -> Option<Read> {
+    let first = parts.iter().map(|part| part.address).min()?;
+    let end = parts.iter().map(|part| part.address + part.size).max()?;
+    Some(Read {
+        address: first,
+        size: end - first,
+    })
+}
+
+fn no_read() -> Hop {
+    Hop::leaf(
+        structured::OriginHow::Unresolved,
+        Some("no memory read was recorded at the load".into()),
+    )
+}
+
+/// How an A64 structure load left bytes of the vector register `full`, which it put elements in.
+/// One that fills a lane, as `ld1 {v0.s}[1],[x1]` does, leaves the others as they were.
+fn element_hop(ins: &Instruction, full: &str, offset: u32, size: u32, reads: &[Read]) -> Hop {
+    let Some(read) = whole(reads) else {
+        return no_read();
+    };
+    let is_full = |register: &RegisterOperand| {
+        decoded_register(InstructionSet::Arm64, register).is_some_and(|(name, _)| name == full)
+    };
+    let kept = ins.reads.iter().any(is_full).then(|| Loc::Register {
+        full: full.into(),
+        offset,
+        size,
+    });
+    let loaded = Loc::Memory {
+        address: read.address,
+        size: read.size,
+    };
+    Hop {
+        note: Some("elements of what it read; which ones is not worked out".into()),
+        ..computed(ins, kept.into_iter().chain([loaded]).collect(), Vec::new())
+    }
+}
+
+/// How an A64 access left `full`, a register it moved on, as `ldr x1,[x0],#8` does `x0`.
+fn moved_hop(ins: &Instruction, full: &str) -> Hop {
+    // How far a step of a copy or a fill goes is for the processor to choose.
+    if full == "sp" || begins_with(ins, &["cpy", "set"]) {
+        return stopped_at_a_move(ins, full);
+    }
+    let base = Loc::Register {
+        full: full.into(),
+        offset: 0,
+        size: 8,
+    };
+    // By an amount the instruction holds, or by a register: `ld1 {v0.16b},[x0],x1`.
+    let by = ins.operands.last().and_then(operand_register);
+    let by = by.and_then(|register| decoded_register(InstructionSet::Arm64, register));
+    let by = by.map(|(full, view)| Loc::Register {
+        full,
+        offset: 0,
+        size: view.width,
+    });
+    let by = by.filter(|by| *by != base);
+    computed(ins, [base].into_iter().chain(by).collect(), Vec::new())
+}
+
+/// The hop for a register that is not followed past the instruction that moved it on. A stack
+/// pointer is one: each push, pop, call and return would be a hop of its own, so a walk that
+/// followed them would spend itself counting the stack.
+pub(crate) fn stopped_at_a_move(ins: &Instruction, full: &str) -> Hop {
+    Hop::leaf(
+        structured::OriginHow::Unresolved,
+        Some(format!("`{full}` was moved by `{}`", ins.mnemonic)),
+    )
 }
 
 /// The hop for bytes `ins` made out of `inputs`, noting what else went into them: registers this
@@ -2144,6 +2220,31 @@ fn reads_at(e: &DebugEngine, position: TtdPosition) -> Result<Vec<Read>, Stop> {
         size: access.size,
     })
     .collect())
+}
+
+/// What `ins` read: what TTD `listed`, or what is at its base for the A64 loads it lists nothing for
+/// (2026-12-31), none of which adds an index to that. `held` gives what a register held before it.
+fn reads_of(
+    set: InstructionSet,
+    ins: &Instruction,
+    listed: Vec<Read>,
+    held: impl Fn(&str) -> Option<u64>,
+) -> Vec<Read> {
+    let unlisted = ["ldpsw", "ldnp", "ldtr", "ld1r", "ld2r", "ld3r", "ld4r"];
+    if !listed.is_empty() || set != InstructionSet::Arm64 || !begins_with(ins, &unlisted) {
+        return listed;
+    }
+    let read = |operand: &Operand| {
+        let Operand::Memory(memory) = operand else {
+            return None;
+        };
+        let (base, _) = decoded_register(set, memory.base.as_ref()?)?;
+        Some(Read {
+            address: held(&base)?.wrapping_add_signed(memory.displacement),
+            size: memory.size?.into(),
+        })
+    };
+    ins.operands.iter().filter_map(read).collect()
 }
 
 fn instruction_at(e: &DebugEngine, pc: u64) -> Result<Instruction, Stop> {
@@ -2819,7 +2920,8 @@ fn trace_register(replay: &Replay<'_>, before: TtdPosition) -> Result<Traced, St
             note,
         } => {
             let instruction = placed(e, position)?;
-            let reads = reads_at(e, position)?;
+            let held = |full: &str| number(&register_bytes(e, set, full, 0, 8)?);
+            let reads = reads_of(set, &instruction, reads_at(e, position)?, held);
             let mut hop = register_hop(set, &instruction, full, offset, size, &view, &reads);
             hop.note = joined(hop.note, note);
             // As a memory step gives the bytes its store covered: the rest of the location is
@@ -2912,12 +3014,7 @@ fn store_among(set: InstructionSet, listed: &[Read], address: u64, size: u64) ->
     if set != InstructionSet::Arm64 {
         return Some(*one);
     }
-    let first = listed.iter().map(|w| w.address).min()?;
-    let end = listed.iter().map(|w| w.address + w.size).max()?;
-    Some(Read {
-        address: first,
-        size: end - first,
-    })
+    whole(listed)
 }
 
 /// A recorded write.
@@ -3889,6 +3986,184 @@ mod tests {
         let hop = register_hop(arm, &ldpsw, "x1", 4, 4, &arm_view("x1"), &read(8));
         assert_eq!(hop.how, How::Computed);
         assert_eq!(hop.inputs, [stored_there(3, 1)]);
+    }
+
+    /// What is said of all of `full` after the A64 instruction `word`, for which TTD lists a read of
+    /// `read` bytes at 0x3000 unless that is none.
+    fn a64_left(word: u32, full: &str, read: u64) -> Hop {
+        let arm = InstructionSet::Arm64;
+        let ins = a64(word);
+        let size = if full.starts_with('v') { 16 } else { 8 };
+        let view = written_view(arm, &ins, full, 0, size).unwrap();
+        let read = Read {
+            address: 0x3000,
+            size: read,
+        };
+        let reads = if read.size == 0 { &[][..] } else { &[read] };
+        register_hop(arm, &ins, full, 0, size, &view, reads)
+    }
+
+    #[test]
+    fn a_base_that_an_access_moved_on_is_computed_from_what_it_was() {
+        // `ldrb w9,[x0],#1`, `ldr x1,[x0,#8]!`, `ldp x1,x2,[x0],#0x10`, `ldraa x1,[x0,#8]!`,
+        // `str x1,[x0],#8`, `stp x1,x2,[x0,#-0x10]!` and `ld1 {v0.16b},[x0],#0x10`. None of it is
+        // from what was read there, nor from what was stored.
+        for word in [
+            0x3840_1409,
+            0xf840_8c01,
+            0xa8c1_0801,
+            0xf820_1c01,
+            0xf800_8401,
+            0xa9bf_0801,
+            0x4cdf_7000,
+        ] {
+            let hop = a64_left(word, "x0", 16);
+            assert_eq!(hop.how, How::Computed, "{word:08x}");
+            assert_eq!(hop.inputs, [register("x0", 0, 8)], "{word:08x}");
+            assert_eq!(hop.note, None, "{word:08x}");
+        }
+        // `ld1 {v0.16b},[x0],x1` and `st1 {v0.16b},[x0],x1` move it by `x1`, and `[x0],x0` by itself.
+        for (word, by) in [(0x4cc1_7000, 1), (0x4c81_7000, 1), (0x4cc0_7000, 0)] {
+            let hop = a64_left(word, "x0", 16);
+            assert_eq!(hop.how, How::Computed, "{word:08x}");
+            let inputs = [register("x0", 0, 8), register("x1", 0, 8)];
+            assert_eq!(hop.inputs, inputs[..=by], "{word:08x}");
+        }
+        // What `ldrb w9,[x0],#1` loaded is still from memory.
+        assert_eq!(a64_left(0x3840_1409, "x9", 1).how, How::Loaded);
+    }
+
+    #[test]
+    fn a_register_that_is_not_followed_past_a_move_says_what_moved_it() {
+        // `stp fp,lr,[sp,#-0x20]!`, `ldr x19,[sp],#0x10`, and `cpyfm [x0]!,[x1]!,x2!`, which moves two
+        // and counts down a third.
+        for (word, full, name) in [
+            (0xa9be_7bfd, "sp", "stp"),
+            (0xf841_07f3, "sp", "ldr"),
+            (0x1941_0440, "x0", "cpyfm"),
+            (0x1941_0440, "x1", "cpyfm"),
+            (0x1941_0440, "x2", "cpyfm"),
+        ] {
+            let hop = a64_left(word, full, 16);
+            assert_eq!((hop.how, hop.inputs.len()), (How::Unresolved, 0), "{name}");
+            let note = format!("`{full}` was moved by `{name}`");
+            assert_eq!(hop.note, Some(note));
+        }
+        // `sub sp,sp,#0x20` names it, and is followed as any subtraction is.
+        let hop = a64_left(0xd100_83ff, "sp", 0);
+        assert_eq!(
+            (hop.how, hop.inputs),
+            (How::Computed, vec![register("sp", 0, 8)])
+        );
+    }
+
+    #[test]
+    fn a_signed_return_address_is_traced_to_the_one_that_was_signed() {
+        // `pacibsp` and `autibsp`, with `sp`; `paciaz`, `xpaclri`; and `pacia1716`, of `x17` with `x16`.
+        for (word, inputs) in [
+            (0xd503_237f, &["x30", "sp"][..]),
+            (0xd503_23ff, &["x30", "sp"]),
+            (0xd503_231f, &["x30"]),
+            (0xd503_20ff, &["x30"]),
+            (0xd503_211f, &["x17", "x16"]),
+        ] {
+            let hop = a64_left(word, inputs[0], 0);
+            let inputs: Vec<Loc> = inputs.iter().map(|full| register(full, 0, 8)).collect();
+            assert_eq!((hop.how, hop.inputs), (How::Computed, inputs), "{word:08x}");
+        }
+    }
+
+    #[test]
+    fn a_structure_load_is_traced_to_what_it_read() {
+        let arm = InstructionSet::Arm64;
+        let read = |size| {
+            [Read {
+                address: 0x3000,
+                size,
+            }]
+        };
+        let of = |word: u32, full: &str, at, size, reads: &[Read]| {
+            let ins = a64(word);
+            let view = written_view(arm, &ins, full, at, size).unwrap();
+            register_hop(arm, &ins, full, at, size, &view, reads)
+        };
+        // `ld1 {v0.16b,v1.16b},[x0]`, and with a base it moves on.
+        for word in [0x4c40_a000, 0x4cdf_a000] {
+            let hop = of(word, "v1", 3, 2, &read(32));
+            assert_eq!(hop.how, How::Loaded, "{word:08x}");
+            assert_eq!(hop.inputs, [stored_there(19, 2)], "{word:08x}");
+        }
+        // `ld1 {v31.16b,v0.16b},[x0]` goes on from the last register to the first.
+        let hop = of(0x4c40_a01f, "v0", 0, 1, &read(32));
+        assert_eq!(hop.inputs, [stored_there(16, 1)]);
+        // `ld1 {v0.8b},[x0]` clears the upper half.
+        assert_eq!(of(0x0c40_7000, "v0", 9, 1, &read(8)).how, How::Constant);
+        // `ld2 {v0.16b,v1.16b},[x0]` shares out what it read an element at a time, and `ld1r
+        // {v0.16b},[x0]` puts one in every place.
+        for (word, size) in [(0x4c40_8000, 32), (0x4d40_c000, 1)] {
+            let hop = of(word, "v0", 3, 1, &read(size));
+            assert_eq!(hop.how, How::Computed, "{word:08x}");
+            assert_eq!(hop.inputs, [stored_there(0, size)], "{word:08x}");
+            assert!(hop.note.unwrap().contains("which ones"));
+        }
+        // `ld1 {v0.s}[1],[x0]` keeps the elements it does not load.
+        let hop = of(0x0d40_9000, "v0", 3, 1, &read(4));
+        assert_eq!(hop.how, How::Computed);
+        assert_eq!(hop.inputs, [register("v0", 3, 1), stored_there(0, 4)]);
+        let hop = of(0x4d40_c000, "v0", 3, 1, &[]);
+        assert_eq!((hop.how, hop.inputs.len()), (How::Unresolved, 0));
+        assert!(hop.note.unwrap().contains("no memory read"));
+    }
+
+    #[test]
+    fn a_load_ttd_lists_no_read_for_reads_what_is_at_its_base() {
+        let of = |word, listed: &[Read]| {
+            let held = |full: &str| (full == "x1").then_some(0x3000);
+            reads_of(InstructionSet::Arm64, &a64(word), listed.to_vec(), held)
+        };
+        // `ldpsw x2,x3,[x1,#-8]` and `[x1],#8`, which reads where the base was; `ldnp q0,q1,[x1,#0x20]`;
+        // `ldtrsh x2,[x1,#-1]`; `ld1r {v0.4s},[x1]`; `ld2r {v0.2d,v1.2d},[x1],x2`; `ld3r
+        // {v0.2s,v1.2s,v2.2s},[x1]`; and `ld4r {v0.8h,v1.8h,v2.8h,v3.8h},[x1],#8`.
+        for (word, address, size) in [
+            (0x697f_0c22, 0x2ff8, 8),
+            (0x68c1_0c22, 0x3000, 8),
+            (0xac41_0420, 0x3020, 32),
+            (0x789f_f822, 0x2fff, 2),
+            (0x4d40_c820, 0x3000, 4),
+            (0x4de2_cc20, 0x3000, 16),
+            (0x0d40_e820, 0x3000, 12),
+            (0x4dff_e420, 0x3000, 8),
+        ] {
+            assert_eq!(of(word, &[]), [Read { address, size }], "{word:08x}");
+        }
+        // TTD lists what `ldr x2,[x1]` reads. `ldg x2,[x1]` reads a tag and not what is there, and the
+        // pointer `ldraa x2,[x1]` is given is signed. What `x0` held is not known.
+        for word in [0xf940_0022, 0xd960_0022, 0xf820_0422, 0x4d40_c800] {
+            assert_eq!(of(word, &[]), [], "{word:08x}");
+        }
+        let listed = [Read {
+            address: 0x4000,
+            size: 8,
+        }];
+        assert_eq!(of(0x68c1_0c22, &listed), listed);
+    }
+
+    #[test]
+    fn a_vector_register_named_by_an_element_is_one_that_was_read() {
+        let (vector, general) = (register("v0", 0, 16), register("x1", 0, 8));
+        // `dup v1.16b,v0.b[3]`; `umov w1,v0.b[3]`, `smov x1,v0.h[2]` and `fmov x1,v0.d[1]`; and `ins
+        // v0.d[1],x1` and `fmov v0.d[1],x1`, which keep the other half.
+        for (word, full, inputs) in [
+            (0x4e07_0401, "v1", vec![vector.clone()]),
+            (0x0e07_3c01, "x1", vec![vector.clone()]),
+            (0x4e0a_2c01, "x1", vec![vector.clone()]),
+            (0x9eae_0001, "x1", vec![vector.clone()]),
+            (0x4e18_1c20, "v0", vec![general.clone(), vector.clone()]),
+            (0x9eaf_0020, "v0", vec![general, vector]),
+        ] {
+            let hop = a64_left(word, full, 0);
+            assert_eq!((hop.how, hop.inputs), (How::Computed, inputs), "{word:08x}");
+        }
     }
 
     #[test]

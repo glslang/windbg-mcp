@@ -15,6 +15,7 @@ use dbgscope::dbgeng::{Effect, Instruction, InstructionSet, Operand, RegisterOpe
 use crate::structured::OriginHow as How;
 use crate::ttd_analysis::{
     Hop, Loc, Read, View, computed, decoded_register, operand_register, resolve_register,
+    stopped_at_a_move,
 };
 
 /// Where a move took its bytes.
@@ -405,12 +406,8 @@ pub(crate) fn register_write(
         return address(set, made_of);
     }
     if named.is_none() && is_stack_pointer(full) && ins.reads.iter().any(|r| r.full == full) {
-        // A push, a pop, a call or a return moved it. Each would be a hop of its own, so a walk
-        // that followed them would spend itself counting the stack.
-        return Hop::leaf(
-            How::Unresolved,
-            Some(format!("`{full}` was moved by `{}`", ins.mnemonic)),
-        );
+        // A push, a pop, a call or a return moved it.
+        return stopped_at_a_move(ins, full);
     }
     if let Some(hop) = processor_state(ins) {
         return hop;

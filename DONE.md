@@ -212,6 +212,7 @@ reads — so the entry records the split as it was measured.
 - [Item 142](#142-windbg-mcp--dbgscope-where-a-value-in-a-trace-came-from--done-2026-12-30) — [windbg-mcp + dbgscope] Where a value in a trace came from — done (2026-12-30)
 - [Item 150](#150-windbg-mcp-ttd_origins-register-search-has-not-run-on-arm64-since-it-was-rewritten--done-2026-12-31) — [windbg-mcp] `ttd_origin`'s register search has not run on ARM64 since it was rewritten — done (2026-12-31)
 - [Item 151](#151-dbgscope-its-ttd-methods-pass-on-answers-this-server-has-to-correct--done-2026-12-31-dbgscope220) — [dbgscope] Its TTD methods pass on answers this server has to correct — done (2026-12-31, dbgscope#220)
+- [Item 153](#153-windbg-mcp-ttd_origin-stops-at-arm64-registers-it-could-follow--done-2026-12-31) — [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow — done (2026-12-31)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12751,3 +12752,47 @@ it.
 
 **Not measured:** any of dbgscope's new code on ARM64, or whether a seek goes wrong there too. Nor a step
 back over an exception, which none of the recordings holds.
+
+## 153. [windbg-mcp] `ttd_origin` stops at ARM64 registers it could follow — **done** (2026-12-31)
+
+**What it was filed for.** What was still `unresolved` when item 150 closed: 423 registers in 4,806
+instructions, all but two of them a base that the access moves on (289, the stack pointer in 242) or
+the link register over `pacibsp` and `autibsp` (132). And what `ldpsw`, `ldnp`, `ldtr`, `ld1r` and
+`ld2r` load, for which TTD lists no read.
+
+**What is said of them now:**
+
+- **A signed return address is `computed` from the one that was signed, and from the stack pointer**,
+  which `pacibsp` signs it with. The other instructions that sign or check a register without naming it
+  are read the same way. Of 22 walks from a return address saved on the stack, in recordings of four
+  Windows programs, all 22 reached the call. With the code before, none of 19 got past the `pacibsp`.
+- **A base that an access moves on is `computed` from what it was**, and from the register it is moved
+  by, where it is not moved by a number. `cpy` and `set` go as far in one step as the processor
+  chooses, so the walk ends at one of those and says what moved the register.
+- **What was read by a load that TTD lists no read for is worked out from its base**, the only
+  register in its address. TTD listed none for any of 30 forms, `ld3r` and `ld4r` among them, which
+  neither this item nor dbgscope's comment on `ttd_accesses_in` had named. It had put these off until a
+  program was met that runs one, and `cargo metadata` runs `ld1r {v0.2s},[x8]` 39 times. Of 4,026 places
+  that hold such a load in the modules those four programs had loaded, none ran.
+- **What a structure load put in a vector register is traced to what it read.** For an `ld1` of whole
+  registers that is the byte itself. For the others it is all that was read, and for a load of one
+  lane what the register held too, with a note that which element it was is not worked out (item 152).
+- **A vector register named by one of its elements counts as read**, as in `umov w8,v7.b[1]`.
+
+**The stack pointer is not followed past an access that moves it, which this item had asked for.** The
+walk ends there and says that `sp` was moved by `stp`, as on x64 it ends at a `call` or a `push` (item
+142). Following it was tried on those 22 walks: 4 finished in the default 32 steps, and of the 28 steps
+one took on average 25 were about the stack pointer, because what each function pushes and pops is a
+step of its own. Arithmetic on it, as `sub sp,sp,#0x20`, is followed.
+
+**How it was checked.** The recording check found nothing wrong in eight ARM64 recordings of seven
+programs: 27,100 instructions, 738 searches and 157 loads. What it left `unresolved` was the stack
+pointer alone. It ran with dbgscope#220 in, as the TTD tier did, and item 151 had run that on x64
+alone. The new rules were taken out one at a time, and a unit test failed for each; the recording check
+failed for those that then named the wrong register or the wrong bytes. Every A64 instruction word was
+put through the decoder too: a register that an access writes and does not load is its base in all of
+them, apart from `cpy` and `set` and the status of an exclusive store.
+
+**What was not.** That a signature depends on `sp` is held by a unit test alone: on that bench
+`pacibsp` leaves the return address as it was, so no recording made there can show it. None of this
+was run on x64 or x86, of which the server says what it said before.
