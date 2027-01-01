@@ -99,7 +99,7 @@ reopen it). An unmarked line is simply open.
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
-- [Item 163](#163-dbgscope-the-breakpoint-tools-fail-on-a-recording-after-a-seek) — [dbgscope] The breakpoint tools fail on a recording after a seek
+- [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2682,15 +2682,15 @@ catching its own exception, which is for Microsoft to fix.
 **Where it picks up:** `execute_command_bounded_inner` in dbgscope's `src/dbgeng.rs`, which sends the break
 at the limit, and `hold_breaks` beside it.
 
-## 163. [dbgscope] The breakpoint tools fail on a recording after a seek
+## 163. [dbgscope] Breakpoints cannot be listed on a recording after a seek
 
 **Repo:** `dbgscope`. **Origin:** trying a breakpoint on a name that is not ASCII, 2027-01-01.
 
 After `goto_position` in a recording, `breakpoints` answers *"reading breakpoint at index 0 failed: No such
 interface supported (0x80004002)"*. With one breakpoint set it says so of index 1, and does not list it.
-`clear_breakpoints` fails in the same way, and clears nothing. `set_breakpoint` sets its breakpoint and says
-that the list could not be read. `bl` works all along, and the tools do after the next `go`. It was so on
-x64 and x86, and with an older build as well.
+`clear_breakpoints` with `all: true` fails in the same way, and clears nothing. Setting a breakpoint,
+disabling it and clearing it by its id all work, and say that the list could not be read. `bl` lists them
+all along, and the tools do after the next `go`. It was so on x64 and x86, and with an older build as well.
 
 After a seek the engine counts one breakpoint more than `bl` lists, and does not hand it out.
 
