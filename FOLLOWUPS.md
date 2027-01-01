@@ -92,11 +92,11 @@ reopen it). An unmarked line is simply open.
 - [Item 139](#139-windbg-mcp--dbgscope-kernel-stack-lineage-needs-a-supervisor-cet-profile) — [windbg-mcp + dbgscope] Kernel stack lineage needs a supervisor-CET profile
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
-- [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols) — [windbg-mcp] Other tools still take a name for one of its symbols
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
 - [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return) — [dbgscope] A call that an exception left is given the next call's return
+- [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2509,19 +2509,6 @@ before the build. Nothing is known to have gone wrong through it.
 **Where it picks up:** `builtin_command`, `run_control` and `run_memory` in `src/h3provider.rs`, and
 `prepare_pending` in `src/skdispatch.rs`.
 
-## 155. [dbgscope] A pattern given to `ttd_calls` can run a debugger command
-
-**Repo:** `dbgscope`. **Origin:** closing item 149, 2026-12-31.
-
-TTD runs the debugger's `x` command for a pattern it cannot evaluate, with the pattern as its text. A
-`;` in the pattern ends that command and starts another: `kernelbase!WriteFil[e]; r $t0 = 0x5678` set
-`$t0`. The comment at the top of dbgscope's `src/dbgeng/ttd.rs` says the opposite, that there is nothing
-in a pattern for a semicolon to break out of. This server refuses one in `function`, so it is open only
-to another caller of the crate.
-
-**What would close it:** dbgscope refusing a pattern with a `;` or a line break in it, and that comment
-corrected.
-
 ## 156. [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 
 **Repo:** `windbg-mcp`. **Origin:** closing item 149, 2026-12-31.
@@ -2615,6 +2602,34 @@ listing, the second call may not be in it.
 `outermost` in `src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of
 which ends in a jump to itself.
 
+## 160. [windbg-mcp] The tests leave a copy of every symbol file they build
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 154, 2026-12-31, when the bench's disk ran full.
+
+Some of the smoke tests build a small program to debug, and delete its folder at the end. By then the
+debugger has copied the program's PDB into its symbol store, `target\debug\sym`, and nothing deletes the
+copy. Each build gives its PDB a new identifier, so a later run never uses an old copy, and adds its own.
+
+One run with the dump and TTD tiers on left 20 of them, 49.6 MB: 17 named `fixture.pdb`, and one each of
+`w2fixture.pdb`, `w3fixture.pdb` and `x86stdcall.pdb`. The bench had collected 441, 0.99 GB, and 384 of
+those were from its last two days. They were deleted by hand.
+
+**Why it happens.** With no symbol path set, the debugger uses `srv*`, which it expands to
+`cache*;SRV*https://msdl.microsoft.com/download/symbols`. With a `cache*` in the path, it copies the
+program's own PDB into the cache as well. With a path that only names a store it does not, and it still
+keeps there what it downloads.
+
+**What would close it:** a run of all the tests that adds none of their own PDBs to the store. Starting
+their servers with `_NT_SYMBOL_PATH` set to
+`srv*<repo>\target\debug\sym*https://msdl.microsoft.com/download/symbols` should do that. Measured
+2027-01-01 on five of these tests, with engine 10.0.29661.1004: they left five copies without it and none
+with it, and passed both times.
+
+**Why deferred:** it costs disk space and nothing else, and it came up during other work.
+
+**Where it picks up:** `Server::spawn_with_args` in `tests/mcp_smoke.rs`, which starts the servers of these
+tests.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2650,10 +2665,10 @@ they were held to. Item 153 — now in [`DONE.md`](./DONE.md) — came from clos
 recording check leaves `unresolved` was counted.
 
 Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_calls` hands to TTD and
-reads back, and two things that stay as they were for a name with several symbols or with none. Item 154
-— now in [`DONE.md`](./DONE.md) — closed the same day, and items 158 and 159 came from closing it: the
-programs built to measure what TTD gives of a call ended the session, and a function that threw was said to
-have returned.
+reads back, and two things that stay as they were for a name with several symbols or with none. Items 154
+and 155 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
+the programs built to measure what TTD gives of a call ended the session, a function that threw was said to
+have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
