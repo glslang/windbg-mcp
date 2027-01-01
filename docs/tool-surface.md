@@ -26,11 +26,11 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 86 | 148,960 B |
-| `all` | 112 | 189,092 B |
-| `session,inspect,exec,crash` | 50 | 88,474 B |
-| `session,inspect,crash` | 36 | 65,296 B |
-| `crash` | 14 | 24,597 B |
+| *(absent)* — ordinary groups | 86 | 149,430 B |
+| `all` | 112 | 189,562 B |
+| `session,inspect,exec,crash` | 50 | 88,656 B |
+| `session,inspect,crash` | 36 | 65,478 B |
+| `crash` | 14 | 24,779 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of
 individual tool names, or `all`. `managed` and `securekernel` are marked as extras: they must be
@@ -159,7 +159,9 @@ are not enough for that, since each was measured passing over writers and naming
 (`FOLLOWUPS.md` item 142). So a register's writer is looked for among the instructions its thread
 ran, decoded, and `PrevRegisterWrite` is asked only past those; and for memory, what
 `PrevMemoryAccess` names has to come before the position and to have left the bytes the replay
-shows there. Both tools move the replay to read, and put it back. For anything else,
+shows there. Both tools move the replay to read, and put it back. `exception_triage` takes the
+exception of a trace from the same events, and works out from its instruction what an access violation
+had tried (`src/ttd_fault.rs`), since TTD's recorder mostly has that wrong. For anything else,
 `dx` evaluates arbitrary data-model/LINQ expressions, e.g.
 `@$cursession.TTD.Calls("ntdll!NtCreateFile").Where(c => c.ReturnValue != 0)`.
 

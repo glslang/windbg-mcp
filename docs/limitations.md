@@ -520,13 +520,33 @@
 - **Two fields, because "not from the stored context" has two causes and they are not the same
   news.** `stored_crash_context` is what the target *had*; `frames_from_stored_context` is what the
   walk got. Both true is the crash. Both false is a **live** target, where the stack is whatever
-  thread is selected and is not promised to be a crash. The pair that matters is
+  thread is selected and is not promised to be a crash, or a TTD trace, which the next point is
+  about. The pair that matters is
   `stored_crash_context` true with `frames_from_stored_context` false: a dump written *for* a fault
   whose own crash context would not walk, which on a dump usually means the faulting module's image
   — and so its unwind data — is not where the debugger can read it. The walk is best-effort by
   design, since the record and the thrown object are the answer and a triage that could not walk
   still carries both; what it must not do is describe that failure as a target that had nothing to
   walk from.
+- **In a TTD trace, `exception_triage` describes the exception that the replay is at**, whether a run,
+  a step or `goto_position` came there. It takes it from TTD's own list, says in `position` where it
+  is, and walks the stack of the thread it is on, whichever is selected. Where there is none it fails,
+  and names the nearest ones before and after. The debugger's `.lastevent` and `.exr -1` have the
+  exception only where a run, or a step forward, has just stopped at it. After `goto_position` they say
+  `0x80000003`, a breakpoint that the program never had. So they do after `handles`, `virtual_memory`,
+  `ttd_console`, `ttd_origin`, and a `ttd_calls` that read what an argument points to, since those move
+  the replay and put it back.
+- **What a TTD trace has as the parameters of an access violation is mostly wrong**, and `attempted`
+  is what to go by. TTD's recorder makes that record itself, and the program's own handler was given
+  the same one. It has most writes and jumps as reads, and most addresses rounded down: a write to
+  `0x1234` was recorded as a read of `0x1220`. The instruction and the registers are right, so
+  `attempted` is worked out from those, and the summary goes by it. It has several entries where the
+  trace does not say which of them failed, as for a `movs` between two places in the same 32 bytes. A
+  guard page and a stack overflow are the same. An ARM64 trace was not measured: there is no
+  `attempted` there, and the summary says so.
+- **TTD's list has no parameters for any exception.** They are read where the program has them, and
+  where that fails `parameters_missing` is set. A `__fastfail` is in the list as `0xc0000025` at address
+  0. `exception_triage` has it as `0xc0000409` with its subcode, and `ttd_events` as TTD has it.
 - **`decode_error_reporting` reads the host's message tables, not the target's.** The structural
   fields — severity, facility, code, the customer bit — are arithmetic and cannot differ between
   hosts. They can differ between *readings*, and the facility is where: an HRESULT's is eleven bits
@@ -629,6 +649,9 @@
   one to run again with a longer bound, and no breakpoint is skipped. If the travel back fails, the
   field says `rewound: false` with both positions, and a breakpoint between them may have been passed
   without a hit: `reverse_go` finds it. `FOLLOWUPS.md` item 125.
+- **`go` can end one step past a trace's last position, and `reverse_go` finds no stop from there.** It
+  did so in traces of a program that ended in a `__fastfail`. `reverse_go` then took its whole 60s and
+  left the replay where it was. After one `step_back` it ran back as usual.
 - **Nothing stops TTD while it searches a recording.** `ttd_calls`, `ttd_memory`, `ttd_events` and the
   tools built on them look for an `interrupt` and at their time limit between two records. The search
   before the first record runs to its end, so a call can outlast both by that long.

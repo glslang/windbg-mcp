@@ -5016,16 +5016,20 @@ impl WindbgServer {
     /// Where the target recorded a crash context — a dump written for a fault — the stack is
     /// walked from it, so it is the crash whatever thread is selected, and `stored_crash_context`
     /// says so. A live target records none: there the stack and the scan are the selected
-    /// thread's. The selection is left where it was either way, which keeps this a read.
-    /// A thrown HRESULT is located by a sentinel no header states, and the result says so rather
-    /// than presenting it beside the facts read from the record.
+    /// thread's. In a TTD trace this describes the exception at the replay's position, on that
+    /// exception's own thread, and is refused where there is none; `attempted` is then what an
+    /// access violation's instruction tried to do, which the trace's parameters can have wrong.
+    /// The selection is left where it was, which keeps this a read.
+    /// A thrown HRESULT is located by a sentinel no header states, and the result says so.
     #[rmcp::tool(
         annotations(
             title = "Triage a user-mode fault",
             // Reads two events, a stack and some memory, and writes nothing. Unlike
             // `crash_triage` this needs no scope guard to earn the annotation: it walks the
             // crash from the stored context rather than selecting it, so the session's thread
-            // and frame are where the caller left them.
+            // and frame are where the caller left them. In a recording it does select the
+            // exception's thread, and may go one step on for the parameters. There a guard and
+            // dbgscope's excursion put the thread, the frame and the position back.
             read_only_hint = true,
             destructive_hint = false,
             idempotent_hint = true,
@@ -5046,6 +5050,7 @@ impl WindbgServer {
                         .unwrap_or(DEFAULT_TRIAGE_FRAMES)
                         .clamp(1, MAX_TRIAGE_FRAMES),
                     scan_stack: args.scan_stack.unwrap_or(true),
+                    patience_ms: 0,
                 },
             )
             .await;
@@ -8141,6 +8146,8 @@ impl WindbgServer {
 
     /// TTD: list trace events — module loads/unloads, thread create/exit, and
     /// exceptions (`dx @$curprocess.TTD.Events`) — in trace order, as values, with a count.
+    /// An exception has its code, address and flags here, and not its parameters. TTD lists a
+    /// `__fastfail` as `0xc0000025` at address 0.
     #[rmcp::tool(
         annotations(
             title = "TTD: list trace events",
@@ -10089,6 +10096,16 @@ const TOOL_NOTES: &[ToolNote] = &[
         tool: "crash_triage",
         names: &["backtrace"],
         note: "The stack it falls back to is the one `backtrace` would show.",
+    },
+    ToolNote {
+        tool: "exception_triage",
+        names: &["ttd_events", "goto_position"],
+        note: "`ttd_events` lists a trace's exceptions, and `goto_position` goes to one.",
+    },
+    ToolNote {
+        tool: "ttd_events",
+        names: &["exception_triage", "goto_position"],
+        note: "To have an exception described, `goto_position` there, then `exception_triage`.",
     },
     ToolNote {
         tool: "interrupt",

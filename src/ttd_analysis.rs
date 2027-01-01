@@ -862,6 +862,7 @@ fn event_record(event: &dbgscope::dbgeng::TtdEvent) -> structured::TtdEventRecor
         type_name: None,
         module: None,
         thread: None,
+        exception: None,
     };
     match &event.kind {
         TtdEventKind::ModuleLoaded(m) => {
@@ -880,7 +881,15 @@ fn event_record(event: &dbgscope::dbgeng::TtdEvent) -> structured::TtdEventRecor
             record.event_type = Type::ThreadTerminated;
             record.thread = Some(thread(t));
         }
-        TtdEventKind::Exception => record.event_type = Type::Exception,
+        TtdEventKind::Exception(e) => {
+            record.event_type = Type::Exception;
+            record.exception = Some(structured::TtdEventException {
+                code: format!("{:#010x}", e.code),
+                address: addr(e.address),
+                flags: format!("{:#x}", e.flags),
+                nested_record: e.nested.map(addr),
+            });
+        }
         TtdEventKind::Other(name) => record.type_name = Some(name.clone()),
         // dbgscope's enum may grow; a kind this build cannot name is still an event.
         #[allow(unreachable_patterns)]
@@ -904,10 +913,27 @@ pub(crate) fn render_events(report: &structured::TtdEventList) -> String {
             .type_name
             .clone()
             .unwrap_or_else(|| format!("{:?}", event.event_type));
-        let detail = match (&event.module, &event.thread) {
-            (Some(m), _) => format!("{} at {} size {:#x}", m.path, m.base, m.size),
-            (None, Some(t)) => format!("thread {:#x} (unique {})", t.id, t.unique_id),
-            (None, None) => String::new(),
+        let detail = match event {
+            structured::TtdEventRecord {
+                module: Some(m), ..
+            } => format!("{} at {} size {:#x}", m.path, m.base, m.size),
+            structured::TtdEventRecord {
+                thread: Some(t), ..
+            } => format!("thread {:#x} (unique {})", t.id, t.unique_id),
+            structured::TtdEventRecord {
+                exception: Some(e), ..
+            } => {
+                let nested = e.nested_record.as_deref();
+                let nested = nested.map(|at| format!(" nested in {at}"));
+                format!(
+                    "{} at {} flags {}{}",
+                    e.code,
+                    e.address,
+                    e.flags,
+                    nested.unwrap_or_default()
+                )
+            }
+            _ => String::new(),
         };
         out.push_str(&format!("{:>22}  {kind:<16} {detail}\n", event.position));
     }
@@ -3594,6 +3620,47 @@ mod tests {
     use super::*;
     use dbgscope::dbgeng::MemoryOperand;
     use structured::OriginHow as How;
+
+    #[test]
+    fn test_an_exception_event_says_which_it_is() {
+        let event = |nested| dbgscope::dbgeng::TtdEvent {
+            position: TtdPosition {
+                sequence: 0x3a,
+                steps: 0,
+            },
+            kind: TtdEventKind::Exception(dbgscope::dbgeng::TtdException {
+                code: 0xc000_0005,
+                flags: 0x10,
+                address: 0x7ff6_bcac_5046,
+                nested,
+            }),
+        };
+        let record = event_record(&event(None));
+        let exception = record
+            .exception
+            .as_ref()
+            .expect("an exception's own fields");
+        assert_eq!(exception.code, "0xc0000005");
+        assert_eq!(exception.address, "0x00007ff6bcac5046");
+        assert_eq!(exception.flags, "0x10");
+        assert_eq!(exception.nested_record, None);
+
+        let report = structured::TtdEventList {
+            total: 2,
+            complete: true,
+            events: vec![record, event_record(&event(Some(0x9_f2c0)))],
+            halted: None,
+        };
+        let text = render_events(&report);
+        assert!(
+            text.contains("0xc0000005 at 0x00007ff6bcac5046 flags 0x10\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("flags 0x10 nested in 0x000000000009f2c0\n"),
+            "{text}"
+        );
+    }
 
     fn reg(name: &str, full: &str, width: u32) -> RegisterOperand {
         RegisterOperand {

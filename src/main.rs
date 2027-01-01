@@ -93,6 +93,7 @@ mod triage;
 mod ttd;
 mod ttd_analysis;
 mod ttd_args;
+mod ttd_fault;
 mod ttd_fold;
 mod ttd_written;
 mod ttd_x86;

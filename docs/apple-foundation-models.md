@@ -88,8 +88,8 @@ question is asked, which is not a surface anything can be driven on.
 > **One capture per spec, and this is not a formality.** A narrowed surface is not the full one
 > filtered by name: the server drops a tool's cross-references to tools the client cannot see, so
 > `crash` captured from a `--tools crash` listener is **1,155 bytes smaller** than the same
-> thirteen names lifted out of a full capture — against the 1,166 B `src/toolset.rs` documents for
-> that spec, which is the same fact measured three days earlier. An earlier revision of this page
+> thirteen names lifted out of a full capture — against the 1,166 B `src/toolset.rs` gave for
+> that spec then, which is the same fact measured three days earlier. An earlier revision of this page
 > subsetted one full capture and published numbers inflated by that much, and `fm_probe` no longer
 > offers the option: it measures each capture exactly as given.
 

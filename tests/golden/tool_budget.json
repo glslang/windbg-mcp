@@ -218,12 +218,12 @@
     },
     {
       "annotations": 123,
-      "description": 1808,
+      "description": 2065,
       "inputSchema": 1373,
-      "modelVisible": 3238,
+      "modelVisible": 3495,
       "name": "exception_triage",
-      "outputSchema": 4769,
-      "wire": 8161
+      "outputSchema": 5128,
+      "wire": 8777
     },
     {
       "annotations": 124,
@@ -920,12 +920,12 @@
     },
     {
       "annotations": 121,
-      "description": 162,
+      "description": 375,
       "inputSchema": 544,
-      "modelVisible": 757,
+      "modelVisible": 970,
       "name": "ttd_events",
-      "outputSchema": 2518,
-      "wire": 3427
+      "outputSchema": 2808,
+      "wire": 3930
     },
     {
       "annotations": 135,
@@ -1011,14 +1011,14 @@
   ],
   "totals": {
     "annotations": 12765,
-    "description": 63645,
+    "description": 64115,
     "inputSchema": 119411,
     "instructions": 2044,
-    "modelVisible": 189092,
-    "outputSchema": 381134,
-    "payload": 586410,
+    "modelVisible": 189562,
+    "outputSchema": 381783,
+    "payload": 587529,
     "tools": 112,
-    "wire": 586287,
+    "wire": 587406,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }

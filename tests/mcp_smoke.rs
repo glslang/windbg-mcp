@@ -2944,6 +2944,10 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// No new tool: `run_to_address`, `disassemble`, `evaluate` and `symbols` gain 258 B of description,
 /// which moves the surface 188,834 -> 189,092 B. The raise is smaller than an average tool, 1,688 B, so
 /// that a new one still needs its own. The new ceiling leaves 908 B (0.5%).
+///
+/// **An exception in a recording stays under 190,000** (2027-01-01, `FOLLOWUPS.md` item 166). No new
+/// tool: `exception_triage` gains 257 B of description and `ttd_events` 213 B, which moves the surface
+/// 189,092 -> 189,562 B. The ceiling retains 438 B (0.2%), so the next tool needs a raise.
 const MODEL_VISIBLE_CEILING: usize = 190_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
@@ -3229,6 +3233,10 @@ const MODEL_VISIBLE_CEILING: usize = 190_000;
 /// of description, the output schemas of `run_to_address`, `disassemble` and `evaluate` gain 245 B each,
 /// which moves the payload 585,417 -> 586,410 B. This raise too is smaller than an average tool, 5,235 B
 /// on the wire. The new ceiling leaves 2,590 B (0.4%).
+///
+/// **An exception in a recording stays under 589,000** (2027-01-01, item 166). Beside the 470 B of
+/// description, the output schemas of `exception_triage` and `ttd_events` gain 359 and 290 B, which
+/// moves the payload 586,410 -> 587,529 B. The ceiling retains 1,471 B (0.2%).
 const WIRE_CEILING: usize = 589_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
@@ -10130,13 +10138,16 @@ fn verified_writes_breakpoint_state_and_event_filters_restore_the_target() {
             read_register(&mut server, &session, register),
             changed_register
         );
+        // With the selected thread named. The session was then left with the value from before.
+        let selected = &written["context"]["thread"]["engine_id"];
         let restored = server.tool_data(
             "write_register",
             json!({
                 "session_id": &session,
                 "name": register,
                 "value": format!("{original_register:#x}"),
-                "expected": format!("{changed_register:#x}")
+                "expected": format!("{changed_register:#x}"),
+                "context": { "thread": { "engine_id": selected } }
             }),
             TARGET_STEP,
         );
@@ -26579,6 +26590,229 @@ fn written_code_lists_image_code_another_process_changed(built: Built) {
     );
 
     server.tool_text("end_session", json!({ "session_id": session }), TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `FOLLOWUPS.md` item 166: `exception_triage` describes the exception that the replay is at,
+/// however it came there, and says what the instruction of an access violation had really tried.
+///
+/// For each exception the fixture prints what its handler was given and what it had been doing. In
+/// a recording those differ, since TTD's recorder makes the record of an access violation itself,
+/// and the tool has to give both. What was tried is worked out for x64 and x86 programs alone.
+#[test]
+fn ttd_exception_triage_describes_the_exception_a_recording_is_at() {
+    exception_triage_describes_the_exception_a_recording_is_at(Built::ForThisHost);
+}
+
+#[test]
+fn ttd_x86_exception_triage_describes_the_exception_a_recording_is_at() {
+    exception_triage_describes_the_exception_a_recording_is_at(Built::ForX86);
+}
+
+fn exception_triage_describes_the_exception_a_recording_is_at(built: Built) {
+    if !ttd_fixture_tier(built) {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) =
+        recorded_fixture_from(&mut server, "exceptions", "exceptions_fixture.rs", built)
+    else {
+        return;
+    };
+    let here = json!({ "session_id": session });
+    let triage = |server: &mut Server| {
+        let triage = server.tool_data("exception_triage", here.clone(), TARGET_STEP);
+        println!("{triage}");
+        triage
+    };
+    let go_to = |server: &mut Server, position: &Value| {
+        let arguments = json!({ "session_id": session, "position": position });
+        server.tool_text("goto_position", arguments, TARGET_STEP);
+    };
+
+    // What the program says: the code, the address and the parameters that its handler was given,
+    // and what it had been doing.
+    let console = server.tool_data("ttd_console", here.clone(), TARGET_STEP);
+    let printed: String = console["writes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|write| write["stream"] == "stdout")
+        .filter_map(|write| write["text"].as_str())
+        .collect();
+    let told: Vec<Vec<&str>> = printed
+        .lines()
+        .filter_map(|line| line.strip_prefix("exception "))
+        .map(|line| line.split(' ').collect())
+        .collect();
+    assert_eq!(told.len(), 5, "{console}");
+
+    // What the tool says at each place where TTD lists one. One that a 32-bit program raised is
+    // listed twice, by the function that raises it and by the kernel, and described the same.
+    let events = server.tool_data(
+        "ttd_events",
+        json!({ "session_id": session, "limit": 1000 }),
+        TARGET_STEP,
+    );
+    assert_eq!(events["complete"], true, "{events}");
+    let mut found: Vec<(Value, Value)> = Vec::new();
+    for event in events["events"].as_array().into_iter().flatten() {
+        if event["type"] != "exception" {
+            continue;
+        }
+        println!("{event}");
+        go_to(&mut server, &event["position"]);
+        let described = triage(&mut server);
+        assert_eq!(described["position"], event["position"], "{described}");
+        let before = found.last().map(|(_, before)| &before["exception"]);
+        if before != Some(&described["exception"]) {
+            found.push((event.clone(), described));
+        }
+    }
+    assert_eq!(
+        found.len(),
+        told.len() + 2,
+        "the panic and the end of the process come after what the program told of: {found:?}"
+    );
+
+    let worked_out = built == Built::ForX86 || cfg!(target_arch = "x86_64");
+    for (told, (event, described)) in told.iter().zip(&found) {
+        let [code, address, parameters, did @ ..] = &told[..] else {
+            panic!("a line of the fixture's: {told:?}");
+        };
+        let exception = &described["exception"];
+        let number = |value: &Value| value.as_str().and_then(hex);
+        assert_eq!(number(&exception["code"]), hex(code), "{described}");
+        assert_eq!(event["exception"]["code"], exception["code"], "{event}");
+        assert_eq!(number(&exception["address"]), hex(address), "{described}");
+        let given: Vec<Option<u64>> = parameters.split(',').map(hex).collect();
+        let found = exception["parameters"].as_array().into_iter().flatten();
+        assert_eq!(found.map(number).collect::<Vec<_>>(), given, "{described}");
+        assert!(exception["parameters_missing"].is_null(), "{described}");
+        assert_eq!(exception["first_chance"], true, "{described}");
+
+        let &[operation, at, size] = did else {
+            assert_eq!(did, ["raise"]);
+            assert!(described["attempted"].is_null(), "{described}");
+            continue;
+        };
+        assert_eq!(described["kind"], "access_violation", "{described}");
+        let summary = described["summary"].as_str().unwrap_or_default();
+        if !worked_out {
+            assert!(described["attempted"].is_null(), "{described}");
+            assert!(summary.contains("was not worked out"), "{summary}");
+            continue;
+        }
+        let at = hex(at).expect("an address");
+        let mut tried = json!({ "operation": operation, "address": format!("{at:#018x}") });
+        if operation != "execute" {
+            tried["size"] = json!(size.parse::<u64>().expect("a size"));
+        }
+        assert_eq!(described["attempted"], json!([tried]), "{described}");
+        assert!(
+            summary.contains(&format!("the target tried to {operation} ")),
+            "{summary}"
+        );
+    }
+
+    // The stack is that of the thread the exception is on, which is the second one's for the last
+    // that the program told of.
+    let walked = |described: &Value| -> Vec<String> {
+        let frames = described["frames"].as_array().into_iter().flatten();
+        frames
+            .map(|frame| frame["symbol"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let (first, second) = (&found[0].1, &found[4].1);
+    for (described, caller) in [(first, "::main"), (second, "::main::closure$0")] {
+        let frames = walked(described);
+        assert!(
+            frames[0].ends_with("exceptions_fixture::write"),
+            "{frames:?}"
+        );
+        assert!(
+            frames.iter().any(|frame| frame.ends_with(caller)),
+            "{caller}: {frames:?}"
+        );
+    }
+
+    // The process ends with a `__fastfail`, which TTD lists as another exception at no address.
+    let (event, ended) = &found[6];
+    assert_eq!(found[5].1["kind"], "cpp_throw", "{}", found[5].1);
+    assert_eq!(event["exception"]["code"], "0xc0000025", "{event}");
+    assert_eq!(
+        event["exception"]["address"].as_str().and_then(hex),
+        Some(0)
+    );
+    assert_eq!(ended["kind"], "fail_fast", "{ended}");
+    assert_eq!(ended["exception"]["code"], "0xc0000409", "{ended}");
+    assert_ne!(
+        ended["exception"]["address"].as_str().and_then(hex),
+        Some(0)
+    );
+    let parameters = &ended["exception"]["parameters"];
+    assert_eq!(parameters, &json!([format!("{:#018x}", 7)]), "{ended}");
+    assert!(
+        ended["exception"]["parameters_missing"].is_null(),
+        "{ended}"
+    );
+    assert_eq!(ended["exception"]["first_chance"], false, "{ended}");
+
+    // By running to it, and after a question that took the replay elsewhere and back.
+    go_to(&mut server, &json!("0"));
+    server.tool_text("go", here.clone(), TARGET_STEP);
+    assert_eq!(&triage(&mut server), first);
+    server.tool_data("ttd_console", here.clone(), TARGET_STEP);
+    assert_eq!(&triage(&mut server), first);
+
+    // With another thread selected, and then its own, each with a frame that is not its first.
+    // Both are as they were afterwards. And the same where a step back came to it, after which the
+    // engine has no last event to go by.
+    let own = second["event_thread_engine_id"].as_u64().expect("a thread");
+    let another = u64::from(own == 0);
+    let execute = |server: &mut Server, command: &str| {
+        let arguments = json!({ "session_id": session, "command": command });
+        server.tool_text("execute", arguments, TARGET_STEP)
+    };
+    let mut selections = BTreeSet::new();
+    for (stepped, thread) in [(false, another), (false, own), (true, another), (true, own)] {
+        go_to(&mut server, &found[4].0["position"]);
+        for step in ["step_into", "step_back"].iter().filter(|_| stepped) {
+            server.tool_text(step, here.clone(), TARGET_STEP);
+        }
+        execute(&mut server, &format!("~{thread}s; .frame 2"));
+        let selected = execute(&mut server, "~.; .frame");
+        let described = triage(&mut server);
+        assert_eq!(execute(&mut server, "~.; .frame"), selected);
+        assert_eq!(described["exception"], second["exception"], "{described}");
+        assert_eq!(described["frames"], second["frames"], "{described}");
+        assert_eq!(
+            described["selected_thread_engine_id"], thread,
+            "{described}"
+        );
+        assert_eq!(
+            described["selected_thread_matches_event"],
+            thread == own,
+            "{described}"
+        );
+        selections.insert(selected);
+    }
+    assert_eq!(selections.len(), 2, "two selections: {selections:?}");
+
+    // Where there is none, it says so, and where the nearest is.
+    go_to(&mut server, &json!("0"));
+    let refused = server.call_tool("exception_triage", here.clone(), TARGET_STEP);
+    assert!(is_tool_error(&refused), "{refused}");
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(error["category"], "debugger", "{refused}");
+    let why = text_of(&refused["result"]);
+    let nearest = found[0].0["position"].as_str().expect("a position");
+    assert!(
+        why.contains("no exception where the replay is") && why.contains(nearest),
+        "{why}"
+    );
+
+    server.tool_text("end_session", here, TARGET_STEP);
     let _ = std::fs::remove_dir_all(&out_dir);
 }
 

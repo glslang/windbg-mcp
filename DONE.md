@@ -219,6 +219,7 @@ reads — so the entry records the split as it was measured.
 - [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command--done-2027-01-01-dbgscope224) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command — done (2027-01-01, dbgscope#224)
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols--done-2027-01-01) — [windbg-mcp] Other tools still take a name for one of its symbols — done (2027-01-01)
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build--done-2027-01-01) — [windbg-mcp] The tests leave a copy of every symbol file they build — done (2027-01-01)
+- [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint--done-2027-01-01-dbgscope229) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint — done (2027-01-01, dbgscope#229)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -13106,3 +13107,56 @@ read it.
 
 **Left over:** the tests no longer use a checkout's `target\debug\sym` and `target\debug\x86\sym`, so both
 can be deleted.
+
+## 166. [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint — **done** (2027-01-01, dbgscope#229)
+
+**What it was filed for.** Where `go` in a recording stopped at an access violation, `exception_triage` said
+`0xc0000005`. At the same place after `goto_position` it said `0x80000003`, *"a breakpoint (int3)"*, because a
+seek leaves the engine with a last event that the program never had. A session that did stop at the exception
+lost it as well, and the chosen frame with it, by `handles`, `virtual_memory`, `ttd_console` or a `ttd_calls`
+that decodes arguments. `ttd_events` listed an exception there, but not which.
+
+**What landed:**
+
+- **`exception_triage` describes the exception that the replay is at**, however it came there, and its
+  `position` says where that is. Which one it is comes from TTD's own list, by dbgscope's new
+  `ttd_exception`. The stack is that of the thread the exception is on. Where there is none it fails, and
+  names the nearest ones before and after.
+- **The parameters are read where the program has them**, since TTD's list has none: in the record it
+  passed to `RtlRaiseException`, or in the one that Windows put on its stack, one step on. Where they are
+  found in neither, `parameters_missing` is set.
+- **`attempted` says what an access violation had really tried** (`src/ttd_fault.rs`). The parameters mostly
+  do not, as measuring found, so it is worked out from the instruction and the registers. It has several
+  entries where the recording does not say which of them failed. A guard page and a stack overflow have it
+  too.
+- **`ttd_events` gives an exception's code, address and flags**, and the address of a nested record.
+- **What was selected is selected again afterwards**, the frame as well as the thread, and the replay is back
+  where it was. That is in dbgscope, for the other tools that move a replay or look at other threads as well.
+- **The search for a thrown C++ object goes on right behind memory that it cannot read.** It had passed 4 KB
+  at once, and in a recording such a gap can be a few bytes between two locals.
+
+**What measuring found**, 2027-01-01, on x64 Windows 11 build 26300, recorded by TTD 1.11.584.0 and replayed
+with 1.11.617.0. The same programs also ran without the recorder, x64 and x86 ones:
+
+- **The recorder makes the record of an access violation itself, and mostly wrong.** A write to `0x1234` is a
+  read of `0x1220` in it, and a jump to an address with nothing there is a read. The program's own handler
+  was given the same record. A write to memory that can be read was recorded as it was, and so was an
+  `xchg`. The instruction and the registers were right each time.
+- **TTD's list does not have each exception once.** One that the program raises is listed where
+  `ntdll!RtlRaiseException` begins, and in a 32-bit program again at the address it has. A `__fastfail` is
+  listed as `0xc0000025` at address 0. One raised by `NtRaiseException` was not listed at all.
+- **After a step the engine has no last event.** With another thread selected, the place of that one was then
+  taken for the replay's, and no exception found. The engine does know which thread the replay is on
+  (`GetEventThread`).
+
+**How it was checked.** Each of 56 parts of this server's half was broken on purpose, one at a time, and a
+test failed for 55. The one left is where the selected thread is read, and `docs/smoke-test.md` has why it
+stays. The tests' recordings are of an x64 and an x86 program that prints what its handler was given and what
+it had been doing. dbgscope's own check finds every record that its program's handler was given, 55 of 55 on
+both.
+
+**What was not.** No ARM64 recording was at hand. There `attempted` is left out, and the summary says that it
+was not worked out. The rest is the same code on ARM64, and was not run there.
+
+**Limits:** `.lastevent` and `.exr -1` are the debugger's own, and still name a breakpoint after a seek.
+`docs/limitations.md` says so.
