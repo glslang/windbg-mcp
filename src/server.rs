@@ -3100,6 +3100,9 @@ pub(crate) enum Quotes {
 /// separator costs nothing real: `execute` exists for anything that genuinely needs to
 /// chain, and it is annotated and handle-checked accordingly.
 ///
+/// A line break is refused as well, though it would start nothing: DbgEng reads one as white space
+/// ([`changes_debug_target`] has the measurement).
+///
 /// Quotes are refused except where [`Quotes::Allowed`] says, which has why a quote is never a
 /// legitimate part of an address, device name or breakpoint location.
 pub(crate) fn reject_command_breakers(
@@ -3595,7 +3598,7 @@ fn ttd_access_letters(mode: Option<&str>) -> Result<String, String> {
 /// alias, which reach execution without naming what they run. Those are the worker's to catch,
 /// after the fact, by reading the target rather than the command (`worker`'s `watch_the_target`).
 pub(crate) fn outside_quotes(command: &str) -> String {
-    /// What a character contributes once quoting is known. A quote is only ever *inside* a line.
+    /// What a character contributes once quoting is known. Here a quote never outlasts its line.
     fn kept(c: char, in_quote: bool) -> char {
         match in_quote {
             true => ' ',
@@ -3610,10 +3613,8 @@ pub(crate) fn outside_quotes(command: &str) -> String {
             // A backslash escape belongs to whichever side of the quote it is on, and takes the
             // next character with it — so `\"` inside a string does not end it.
             //
-            // **Except a line break, which is a command boundary before it is anything's escape.**
-            // Swallowing it here would blank it *and* skip the arm below that closes the quote, so
-            // `.echo "banner\` / `.detach"` over two lines would hide a `.detach` that DbgEng
-            // runs -- and with the quotes balanced, the unbalanced fallback never sees it either.
+            // **Except a line break, which is left to the arm below**, so that it closes the quote
+            // with a backslash before it as it does without one.
             '\\' => {
                 out.push(kept(c, in_quote));
                 if !matches!(chars.peek(), Some('\r' | '\n'))
@@ -3626,12 +3627,11 @@ pub(crate) fn outside_quotes(command: &str) -> String {
                 in_quote = !in_quote;
                 out.push(' ');
             }
-            // **A line break ends the command and any quote open inside it**, which is why it
-            // survives the blanking and resets the state. DbgEng ends a command at one whatever
-            // the quoting, and [`changes_debug_target`] splits on `\r` and `\n` for that reason.
-            // Carrying the quote across would read `.echo "banner\n.detach"` as one printed
-            // string and let the `.detach` on the next line run at hit time unseen — the exact
-            // bypass this function must not open while closing the `;` one.
+            // **A line break closes an open quote here, which is stricter than DbgEng.** DbgEng
+            // reads one as white space, in a string as anywhere else ([`changes_debug_target`] has
+            // the measurement), so `.echo "banner\n.detach"` only prints the `.detach`. It is
+            // refused all the same: of the two mistakes this function can make, that is the
+            // harmless one.
             '\r' | '\n' => {
                 in_quote = false;
                 out.push(c);
@@ -3661,10 +3661,14 @@ pub(crate) fn outside_quotes(command: &str) -> String {
 /// for `.opendump` is early on purpose: the handle is retired at the command that arms the swap
 /// rather than at the `g` that makes it.
 ///
-/// Segments are split on `;` **and line breaks**, because DbgEng treats both as command
-/// boundaries — [`reject_command_breakers`] refuses both in typed operands for exactly that
-/// reason, and a scanner that honoured only `;` would let `r\n.opendump other.dmp` through
-/// while seeing nothing but `r`.
+/// Segments are split on `;` **and on line breaks, though of the two only the `;` ends a command**.
+/// DbgEng reads a line break as white space: `r\n.opendump other.dmp` is one `r`, which fails and
+/// opens nothing. Measured 2027-01-01 on x64, with a space and then a line break between two
+/// commands: they did the same after each of 208 first commands with engine 10.0.29661.1004, and
+/// after 186 of those with 10.0.26100.1. They also did the same in strings, in blocks and in a
+/// breakpoint's command. The split stays because over-matching is the cheaper mistake, as the next
+/// paragraph says, and because some of what it catches is real: `|0\n.detach` does detach. So does
+/// `|0 .detach`, which gets past this, as the wrappers below do.
 ///
 /// This is deliberately **best-effort, biased toward retiring the handle**. Over-matching
 /// costs a caller one re-open; under-matching would let a stale handle pass, which is the
@@ -12386,11 +12390,11 @@ mod tests {
             // Case and chaining must not be an escape route.
             ".DETACH",
             "db @rip; .detach",
-            // DbgEng ends a command at a line break too, and `reject_command_breakers`
-            // already refuses them in typed operands for that reason. `execute` accepts
-            // them, so the scanner has to split on them.
+            // The scanner splits on a line break too, and DbgEng does not: the first two of
+            // these are an `r` that fails, and nothing else runs. The third one does detach.
             "r\n.opendump C:\\other.dmp",
             "r\r\n.detach",
+            "|0\n.detach",
         ] {
             assert!(
                 changes_debug_target(cmd),
@@ -12731,9 +12735,8 @@ mod tests {
                 outside_quotes(command)
             );
         }
-        // **A line break is a command boundary whatever the quoting**, so it survives the
-        // blanking: DbgEng ends a command at one, and blanking it would join the next line to the
-        // `.echo` in front and read the pair as one printed string.
+        // **A line break closes a quote here, and not in DbgEng**, which only prints the `.detach`
+        // and the `.kill` in these. `outside_quotes` says why they are refused all the same.
         assert!(changes_debug_target(&outside_quotes(
             ".echo \"banner\n.detach\nend\""
         )));
@@ -12741,9 +12744,9 @@ mod tests {
             ".echo \"banner\r\n.kill\""
         )));
 
-        // A backslash does not escape a line break: the break still ends the command, and still
-        // closes the quote. Balanced quotes either side mean the fallback never fires, so this is
-        // the one shape where swallowing it would have been silent.
+        // A backslash before the line break changes nothing. Balanced quotes either side mean the
+        // fallback never fires, so this is the one shape where swallowing it would have been
+        // silent.
         assert!(changes_debug_target(&outside_quotes(
             ".echo \"banner\\\n.detach\""
         )));
