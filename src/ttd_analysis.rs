@@ -110,11 +110,13 @@ fn listing_line(kept: usize, total: u64, complete: bool, halted: Option<WalkHalt
         (true, _) => format!("{kept} of {total} shown; raise `limit` to see more."),
         (false, Some(halt)) => {
             format!(
-                "At least {total} found: the query {} before it finished.",
+                "At least {total} found, {kept} shown: the query {} before it finished.",
                 halt.phrase()
             )
         }
-        (false, None) => format!("At least {total} found: the query did not finish."),
+        (false, None) => {
+            format!("At least {total} found, {kept} shown: the query did not finish.")
+        }
     }
 }
 
@@ -979,9 +981,9 @@ fn classify_handle(handle: u64, standard: [u64; 3], pointer: u64) -> structured:
 ///
 /// A call with no return holds none. An exception may have left it, and then what its thread wrote
 /// since is its own. When the same place calls the function again, TTD gives the call that the
-/// exception left the later one's return, so that is taken back first. Two calls to one function
-/// also end together when the first ends in a jump to the second, which none of
-/// [`CONSOLE_FUNCTIONS`] does.
+/// exception left the later one's return, and on ARM64 the listing passes that on, so it is taken
+/// back first. Two calls to one function also end together when the first ends in a jump to the
+/// second, which none of [`CONSOLE_FUNCTIONS`] does.
 fn outermost(mut calls: Vec<TtdCall>) -> Vec<TtdCall> {
     let mut returns = BTreeSet::new();
     for call in calls.iter_mut().rev() {
@@ -5746,6 +5748,19 @@ mod tests {
             "a system call in the return's own sequence"
         );
         assert!(next_read_windows(at(0x10, 1), Some(at(0x10, 1))).is_empty());
+    }
+
+    #[test]
+    fn a_listing_says_how_many_it_shows_of_what_it_found() {
+        assert_eq!(listing_line(7, 7, true, None), "7 found.");
+        assert_eq!(
+            listing_line(2, 7, true, None),
+            "2 of 7 shown; raise `limit` to see more."
+        );
+        assert_eq!(
+            listing_line(2, 7, false, Some(WalkHalt::Deadline)),
+            "At least 7 found, 2 shown: the query ran out of time before it finished."
+        );
     }
 
     #[test]

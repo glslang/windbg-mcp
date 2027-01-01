@@ -574,10 +574,13 @@
   return it did not find. `ttd_calls` gives none of these and says so in the call, and some of the
   arguments it leaves out are ones that TTD had right (`FOLLOWUPS.md` item 154). A `dx` expression
   gets them as TTD has them, and one that reads a 128-bit integer can end the session.
-- **`ttd_calls` can say that a call which an exception left did return.** Where the same place calls the
-  function again, TTD gives the first call the return of the second, so the two have one `end` and one
-  `return_value`. Calls that end in a jump to one another share those as well, and they did return.
-  `FOLLOWUPS.md` item 159.
+- **A call that was left without returning can still be said to have returned.** TTD gives a call that
+  an exception or a `longjmp` left the return of another call from the same place. `ttd_calls` takes that
+  back in recordings of x64 and x86 programs, and where a program throws a lot this takes time: 10 seconds
+  for 240 calls that each caught an exception, in a recording of 92 MB. It can miss a call that was left
+  without Windows' own unwinder, as by a switch of fibers, or on x86 by a `longjmp` with no handler on its
+  way. In a recording of an ARM64 program, and in a `dx` expression, each call has the return that TTD
+  gives it. `FOLLOWUPS.md` item 159.
 - **In a recording of a 32-bit x86 program, asking for the calls to a function that takes long
   structures by value can end the session**, through `ttd_calls` and `dx` alike. `FOLLOWUPS.md` item 158.
 - **One command at a time per session.** Sessions run concurrently, but each one is a single engine

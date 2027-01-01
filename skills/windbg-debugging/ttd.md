@@ -66,11 +66,11 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   be relied on for the value, the argument is `null`, or `return_unread` is set: for a structure or
   anything else over 8 bytes, for every argument after one or of a function that returns one, and for
   a `float` or `double` that 32-bit code returned. Go to the call's `start` or `end` and read those
-  yourself. A call with no `end` is one whose return TTD did not find: it was still running when the
+  yourself. A call with no `end` is one whose return was not found: it was still running when the
   recording ended, an exception left it, or it was made again from the same place before it returned,
-  as most of a recursion's calls are. Where an exception left a call and the same place called the
-  function again, both have the later one's `end` and `return_value`, so two calls to a function with
-  one `end` can mean that the first threw.
+  as most of a recursion's calls are. TTD itself gives a call that an exception left the return of
+  another from the same place, and `dx` passes that on, as `ttd_calls` does for an ARM64 program. So
+  there, two calls to a function with one `TimeEnd` can mean that the first threw.
   To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
   `dx` gives every value as TTD has it, right or wrong, and 0 for what a call with no return

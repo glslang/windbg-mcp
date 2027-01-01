@@ -2486,7 +2486,7 @@ pub struct TtdCallRecord {
     pub unique_thread_id: u32,
     /// The call, as `Sequence:Steps` in hex — the form TTD prints a position in and travels to.
     pub start: String,
-    /// The return. Absent when TTD found none: the call was still running when the recording
+    /// The return. Absent when none was found: the call was still running when the recording
     /// ended, an exception left it, or its function was called again from the same place before
     /// it returned, as in a recursion.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2560,7 +2560,8 @@ pub struct TtdCallList {
     /// [`Self::complete`] is false.
     pub total: u64,
     /// Whether the query ran to its end. `calls.len() < total` with `complete` true means the
-    /// limit left the rest out; `complete` false means the query itself was stopped.
+    /// limit left the rest out; `complete` false means the query itself was stopped, and then
+    /// [`Self::calls`] has only those whose end had been checked.
     pub complete: bool,
     /// What stopped it, when something did.
     #[serde(default, skip_serializing_if = "Option::is_none")]

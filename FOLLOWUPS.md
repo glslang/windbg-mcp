@@ -95,7 +95,7 @@ reopen it). An unmarked line is simply open.
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols) — [windbg-mcp] Other tools still take a name for one of its symbols
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
-- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return) — [dbgscope] A call that an exception left is given the next call's return
+- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--only-arm64-is-left) — [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left — **half landed**
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
@@ -2571,31 +2571,33 @@ debugger's `x`, and so could this.
 
 **Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`.
 
-## 159. [dbgscope] A call that an exception left is given the next call's return
+## 159. [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left
 
 **Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs whose functions
 throw.
 
-A call that an exception leaves has no return. Where the same place then calls the function again, TTD gives
-the first call the return of the second, and `ttd_calls` passes it on: a function that threw is said to have
-returned what the next call did. It was so for every such pair on x64 and x86, and with `longjmp` as with
-`throw`. Where no later call comes from that place, the call has no `end`, which is right.
+**Half landed, 2027-01-01: `ttd_calls` takes such a return back for x64 and x86 programs.** What is left is
+ARM64, and this entry is narrowed to it.
 
-That two calls have one `end` does not settle it. Functions that end in a jump to one another do too, and
-there each call did return.
+A call that an exception leaves has no return. TTD ends a call where its thread next comes to the return
+address, so where the same place makes another call, the first one is given the return of that.
+`EndCheck` in dbgscope's `src/dbgeng/ttd.rs` tells the two apart by where the unwinder went, or by which run
+of the call instruction put the return address that was returned to. Both go by the place on the stack where
+the call instruction put it. An ARM64 `bl` leaves it in a register, and the function saves that, or does
+not. So `unwinder` names no function for ARM64, and each call there has the end TTD gives it.
 
-**What would close it:** no `end` and no `return_value` for a call that an exception left. The call
-instruction before the return address runs again when the same place calls again, and does not when the
-first call jumped to the second. Asked for the executions of the byte before the return address,
-`ttd_memory` showed one between the two starts for each of 8 pairs of the first kind, and none for 10 of
-the second.
+**What would close it:** no `end` and no `return_value` on ARM64 for a call that an exception left. A return
+reads the address back from where the function saved it, so the store that put it there should say which
+run of the `bl` it belongs to. A function that saves nothing has to be told in another way. None of this
+has been tried, nor has such a call been recorded there, to see whether TTD treats it as it does on x64.
 
-**Why deferred:** it takes a query of its own for each pair with one `end`, and where `limit` has cut the
-listing, the second call may not be in it.
+**Why deferred:** TTD records an ARM64 program only on an ARM64 host, and this was done on an x64 one.
 
-**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`. `ttd_console` does not wait for it:
-`outermost` in `src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of
-which ends in a jump to itself.
+**Where it picks up:** `unwinder` and `EndCheck` in dbgscope, its `examples/ttd_ends_probe.rs`, which can be
+recorded there as it is, and `returns_or_panics` in `tests/fixtures/ttd/analysis_fixture.rs`, which the TTD
+tier does not ask about on ARM64. `ttd_console` does not wait for it: `outermost` in
+`src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of which ends in a
+jump to itself.
 
 ## 160. [windbg-mcp] The tests leave a copy of every symbol file they build
 

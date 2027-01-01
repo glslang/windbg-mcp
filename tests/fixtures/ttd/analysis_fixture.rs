@@ -32,7 +32,9 @@
 //! * **what its own functions were passed and returned** (`FOLLOWUPS.md` item 154), whose types
 //!   the debug information gives: numbers that are not unsigned integers ([`typed_values`]), two
 //!   structures that TTD does not give reliably ([`around_a_slice`] and [`wide_number`]), and
-//!   calls whose return it does not find ([`calls_itself`] and [`calls_that_never_return`]).
+//!   calls whose return it does not find ([`calls_itself`] and [`calls_that_never_return`]);
+//! * **which of its calls a panic left** (`FOLLOWUPS.md` item 159): [`returns_or_panics`], called
+//!   four times from one place, of which every other one returns.
 //!
 //! Built by the tier with the toolchain's own `rustc` at opt-level 0, std only, so every copy in
 //! the flag's data flow stays a load and a store that a value-origin walk has to follow. Nothing
@@ -558,6 +560,23 @@ fn calls_itself(depth: u32) -> u32 {
     }
 }
 
+/// Returns ten times an even number, and panics for an odd one.
+#[inline(never)]
+fn returns_or_panics(n: u32) -> u32 {
+    assert!(n % 2 == 0);
+    10 * n
+}
+
+/// Calls it from one place, and catches each panic there.
+#[inline(never)]
+fn call_what_panics() {
+    // The hook there is by default would write to standard error.
+    std::panic::set_hook(Box::new(|_| {}));
+    for n in 1..=4 {
+        let _ = std::panic::catch_unwind(|| std::hint::black_box(returns_or_panics(n)));
+    }
+}
+
 fn main() {
     // SAFETY: standard handles are queried, never closed.
     let (stdout, stderr) = unsafe {
@@ -593,4 +612,5 @@ fn main() {
     std::hint::black_box(around_a_slice(5, "text", 6));
     std::hint::black_box(wide_number(1 << 100));
     std::hint::black_box(calls_itself(3));
+    call_what_panics();
 }
