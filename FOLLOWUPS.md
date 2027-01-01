@@ -2730,8 +2730,8 @@ keeps its unanswered calls, which `Session::busy` reads, but not when each was s
 
 Where `go` in a recording stops at an access violation, `exception_triage` says `0xc0000005`, and that the
 target tried to read `0x0`. Come to the same place by `goto_position`, it says `0x80000003`, *"a breakpoint
-(int3)"*. `ttd_events` has the exception's position but not its code, so nothing tells the caller that this
-is wrong. It was so for a C++ exception too, and on x64 and x86.
+(int3)"*. `ttd_events` lists an exception there, but not its code. It was so for a C++ exception too, and on
+x64 and x86.
 
 A session that did stop at the exception loses it as well, by `handles`, `virtual_memory`, `ttd_console` or a
 `ttd_calls` that decodes arguments. Those move the replay and put it back, and `.lastevent` and `.exr -1` say
