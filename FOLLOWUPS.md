@@ -101,6 +101,7 @@ reopen it). An unmarked line is simply open.
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
 - [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
 - [Item 165](#165-windbg-mcp-session_status-calls-a-session-ready-while-a-call-still-holds-it) — [windbg-mcp] `session_status` calls a session ready while a call still holds it
+- [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2723,6 +2724,29 @@ keeps its unanswered calls, which `Session::busy` reads, but not when each was s
 **Where it picks up:** `Sessions::snapshot` in `src/engine.rs`, and `describe_session` and
 `sessions_report` in `src/server.rs`.
 
+## 166. [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint
+
+**Repo:** both. **Origin:** work on item 159, 2027-01-01.
+
+Where `go` in a recording stops at an access violation, `exception_triage` says `0xc0000005`, and that the
+target tried to read `0x0`. Come to the same place by `goto_position`, it says `0x80000003`, *"a breakpoint
+(int3)"*. `ttd_events` has the exception's position but not its code, so nothing tells the caller that this
+is wrong. It was so for a C++ exception too, and on x64 and x86.
+
+A session that did stop at the exception loses it as well, by `handles`, `virtual_memory`, `ttd_console` or a
+`ttd_calls` that decodes arguments. Those move the replay and put it back, and `.lastevent` and `.exr -1` say
+breakpoint from then on. The chosen frame is lost in the same way: after `.frame 2` and `handles` it is 0.
+`step_back` and then `go` brought the exception back.
+
+**What would close it:** `exception_triage` naming the exception at the replay's position, however the replay
+came there. TTD's own events have its code, its address and its flags. They do not have its parameters, which
+say what an access violation tried to reach, so those have to be found in another way or said to be missing.
+
+**Why deferred:** it came up during other work.
+
+**Where it picks up:** `choose_exception_event` in `src/worker.rs`, and `TtdEventKind::Exception` in
+dbgscope's `src/dbgeng/ttd.rs`. That has no fields, because no recording it was measured on had an exception.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2768,6 +2792,8 @@ ASCII were listed, and such listings were stopped at random moments.
 
 Items 164 and 165 came from the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593) on
 2026-12-31: a symbol download that stalled in one of them, and what the same did to a `ttd_origin` call.
+
+Item 166 came from work on item 159 on 2027-01-01, when it was measured what a session loses by a seek.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
