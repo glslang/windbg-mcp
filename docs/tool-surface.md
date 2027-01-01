@@ -26,10 +26,10 @@ windbg-mcp.exe --tools session,inspect,crash
 
 | `--tools` | Tools | Model context |
 |---|---:|---:|
-| *(absent)* — ordinary groups | 86 | 148,702 B |
-| `all` | 112 | 188,834 B |
-| `session,inspect,exec,crash` | 50 | 88,216 B |
-| `session,inspect,crash` | 36 | 65,110 B |
+| *(absent)* — ordinary groups | 86 | 148,960 B |
+| `all` | 112 | 189,092 B |
+| `session,inspect,exec,crash` | 50 | 88,474 B |
+| `session,inspect,crash` | 36 | 65,296 B |
 | `crash` | 14 | 24,597 B |
 
 The spec is a comma-separated list of the group names in the [tool table](../README.md#tools), of

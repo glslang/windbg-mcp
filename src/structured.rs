@@ -253,6 +253,13 @@ pub struct Evaluation {
     pub unsigned: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signed: Option<String>,
+    /// The other symbols of the name given, none of which the value is from. All of them where there
+    /// is no value.
+    ///
+    /// Absent when that name has no other symbol, and when the expression is not a name, or a name
+    /// and an offset. Not looked for when the evaluation was [`Self::stopped`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_symbols: Option<OtherSymbols>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -274,6 +281,7 @@ pub enum SymbolQueryKind {
 pub struct SymbolRecord {
     pub name: String,
     pub address: String,
+    /// On an exact query, whether its name has more than one address. A row for each is beside it.
     pub ambiguous: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub displacement: Option<String>,
@@ -1356,6 +1364,12 @@ pub struct RunToReport {
     pub stopped_at: Option<String>,
     /// The wait this verdict was reached under.
     pub timeout_ms: u32,
+    /// The other symbols of the name the run was given, none of which it was to.
+    ///
+    /// Absent when that name has no other symbol, and when it was given none: an address, or an
+    /// expression that is more than a name and an offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_symbols: Option<OtherSymbols>,
     /// Where a TTD replay was put when this run was cut short on one, as [`StopReport::replay`]
     /// has it: on a `timeout`, and on a `stopped_elsewhere` that a break somebody asked for ended,
     /// whose [`Self::stopped_at`] is then where the run was put back to. Absent on every other
@@ -3360,15 +3374,15 @@ pub struct BreakpointSet {
     pub cut_short: bool,
 }
 
-/// Symbols of a breakpoint's name that the breakpoint is not on.
+/// Symbols of a name, besides the one that the debugger took for it.
 ///
 /// A module can have two symbols of one name, and the debugger takes one without saying so: for
-/// `kernelbase!RegOpenKeyExW` on Windows 11 build 26300 it is a stub, and not the function
-/// programs call (`crate::symname`). Beside a [deferred](BreakpointInfo::deferred) breakpoint
-/// these are symbols of a module that *is* loaded, and the debugger resolved the name to none of
-/// them: it found the name ambiguous, or could not read it, as it cannot `operator int`. Such a
-/// breakpoint never fires, and one on a `module!name` stops the target from resuming at all until
-/// it is cleared.
+/// `kernelbase!RegOpenKeyExW` on Windows 11 build 26300 it was a stub, and not the function
+/// programs call (`crate::symname`). Beside an [`Evaluation`] with no value, or a
+/// [deferred](BreakpointInfo::deferred) breakpoint, these are symbols of a module that *is* loaded,
+/// and the debugger resolved the name to none of them: it found the name ambiguous, or could not
+/// read it, as it cannot `operator int`. Such a breakpoint never fires, and one on a `module!name`
+/// stops the target from resuming at all until it is cleared.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OtherSymbols {
     /// Where they are, lowest first.
@@ -4464,6 +4478,12 @@ pub struct Disassembly {
     /// Where the disassembly began — the call's `address` after the debugger evaluated it, so a
     /// caller who passed `nt!KeBugCheckEx` learns what that resolved to.
     pub start: String,
+    /// The other symbols of the name given, whose code this is not.
+    ///
+    /// Absent when that name has no other symbol, and when it was given none: an address, no
+    /// address at all, or an expression that is more than a name and an offset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_symbols: Option<OtherSymbols>,
     /// The instructions, in address order.
     pub instructions: Vec<InstructionInfo>,
     /// Whether the engine stopped before `count` instructions because it could not disassemble

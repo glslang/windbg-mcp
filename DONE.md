@@ -217,6 +217,7 @@ reads — so the entry records the split as it was measured.
 - [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored--done-2026-12-31-dbgscope221) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — done (2026-12-31, dbgscope#221)
 - [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query--done-2026-12-31-dbgscope222) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query — done (2026-12-31, dbgscope#222)
 - [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command--done-2027-01-01-dbgscope224) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command — done (2027-01-01, dbgscope#224)
+- [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols--done-2027-01-01) — [windbg-mcp] Other tools still take a name for one of its symbols — done (2027-01-01)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12997,3 +12998,55 @@ refused both already.
 **How it was checked.** Each part of the rule was broken on purpose in dbgscope, and a test failed each
 time. On a recording, its probe shows the second command running through `dx`, and `ttd_calls` refusing the
 same pattern. ARM64 was not measured.
+
+## 157. [windbg-mcp] Other tools still take a name for one of its symbols — **done** (2027-01-01)
+
+**What it was filed for.** Where several symbols of a module have one name, the debugger answers for one
+of them. Item 149 dealt with that in `ttd_calls` and the two tools that set a breakpoint. `run_to_address`
+still ran to the one the debugger takes, and so past both calls a recorded program made to
+`kernelbase!RegOpenKeyExW`, to the end of the recording. `symbols` with the exact name gave that one
+alone, with `ambiguous: false`. `evaluate` gave its address and `disassemble` its code, and neither
+mentioned the other.
+
+**What landed:**
+
+- **`run_to_address` says where the others are**, in `other_symbols` and in its text, whatever its verdict.
+  A `run_to` step of `debug_batch` has the text. They are looked up before the run, because a program that
+  ends takes its modules with it, and such a run is the one that misleads.
+- **So do `disassemble` and `evaluate`**, which the entry had not asked for.
+- **`symbols` lists every symbol of an exact name**, the debugger's own answer first, and each is
+  `ambiguous` where there are several.
+- **A name that the debugger takes no symbol of is explained.** `run_to_address` and `disassemble` say how
+  many symbols it has and where, in place of only that it could not be resolved. `evaluate` lists them in
+  `other_symbols`, beside its error.
+
+**What measuring found**, 2027-01-01, on ARM64 Windows 11 build 26300, with engine 10.0.29617.1000 and
+`kernelbase.dll` 10.0.26100.10248:
+
+- **The name this was filed with is another case there.** It has three symbols and the debugger takes none
+  of them. `symbols` answered `unavailable`, with one of the three and the advice to qualify a name that
+  was qualified. It is now `resolved`, with all three.
+- **A name without its module is looked for only where symbols are loaded.** The debugger takes the first
+  module that has it, and does not say that another has it too. `symbols` lists the ones in that module. A
+  pattern without a module finds the others, but loads the symbols of every module first.
+- **The lookup could load symbols nobody had asked for.** `set_breakpoint` at `poi(@sp-0x100)` loaded those
+  of the module that address is in, which can be a download. That came with item 149, and no release has
+  it. A name is never found in a module whose symbols are not loaded, so those are now left alone.
+- **The lookup takes longer in a larger symbol file.** It made an `evaluate` 0.03 s longer in `nt` of a
+  kernel dump, 0.1 s in `kernelbase` and 0.5 s in a program with a symbol file of 260 MB. Told to stop
+  after 0.05 s, the debugger still went through that file to its end. So it is told only after 30 s, or
+  after half of the time that a batch's step has left.
+
+**How it was checked.** Each of 22 parts of it was broken on purpose, one at a time, and a test failed each
+time. The smoke suite passed with its debugger tier on, and so did the TTD tier, with a dbgscope in which
+`ttd_calls` no longer ends the session on ARM64. Its eight tests of 32-bit programs need an x64 host and
+were skipped. By hand: an interrupt while a run's name was looked up left the target where it was, and a
+batch's step with too little time for the lookup still ran, and said that the others are not known.
+
+**What was not.** No x64 program was asked about, so not the stub that this was filed for. The test's
+`named_twice` is such a name: the debugger takes one of its two symbols and says nothing of the other.
+
+**Limits:** where the debugger takes one symbol of several without saying so, every other tool that takes
+a name still answers for that one and does not mention the others. Those are `xrefs_to`,
+`reachable_from_dispatch`, `ioctl_map`, `walk_memory`, `inspect_type`, `symbols` asked for the nearest, and
+the `eval` step of `debug_batch`. So does a name inside a `dx` expression. `docs/limitations.md` says so.

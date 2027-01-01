@@ -146,12 +146,12 @@
     },
     {
       "annotations": 64,
-      "description": 790,
+      "description": 857,
       "inputSchema": 872,
-      "modelVisible": 1714,
+      "modelVisible": 1781,
       "name": "disassemble",
-      "outputSchema": 2195,
-      "wire": 4004
+      "outputSchema": 2440,
+      "wire": 4316
     },
     {
       "annotations": 113,
@@ -200,12 +200,12 @@
     },
     {
       "annotations": 77,
-      "description": 259,
+      "description": 327,
       "inputSchema": 1534,
-      "modelVisible": 1842,
+      "modelVisible": 1910,
       "name": "evaluate",
-      "outputSchema": 3287,
-      "wire": 5237
+      "outputSchema": 3532,
+      "wire": 5550
     },
     {
       "annotations": 117,
@@ -605,12 +605,12 @@
     },
     {
       "annotations": 114,
-      "description": 529,
+      "description": 601,
       "inputSchema": 1823,
-      "modelVisible": 2407,
+      "modelVisible": 2479,
       "name": "run_to_address",
-      "outputSchema": 1844,
-      "wire": 4396
+      "outputSchema": 2089,
+      "wire": 4713
     },
     {
       "annotations": 120,
@@ -884,12 +884,12 @@
     },
     {
       "annotations": 66,
-      "description": 272,
-      "inputSchema": 2283,
-      "modelVisible": 2603,
+      "description": 296,
+      "inputSchema": 2310,
+      "modelVisible": 2654,
       "name": "symbols",
       "outputSchema": 4506,
-      "wire": 7206
+      "wire": 7257
     },
     {
       "annotations": 111,
@@ -1011,14 +1011,14 @@
   ],
   "totals": {
     "annotations": 12765,
-    "description": 63414,
-    "inputSchema": 119384,
+    "description": 63645,
+    "inputSchema": 119411,
     "instructions": 2044,
-    "modelVisible": 188834,
-    "outputSchema": 380399,
-    "payload": 585417,
+    "modelVisible": 189092,
+    "outputSchema": 381134,
+    "payload": 586410,
     "tools": 112,
-    "wire": 585294,
+    "wire": 586287,
     "worstTool": "debug_batch",
     "worstToolModelVisible": 10296
   }
