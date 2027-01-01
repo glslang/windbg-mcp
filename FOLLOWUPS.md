@@ -2557,27 +2557,17 @@ too.
 **Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs built to pass
 arguments of every kind.
 
-In a recording of an x86 program, TTD writes past the end of a heap block while it finds the calls to a
-function whose symbols give its types and which takes long arguments by value. `ttd_calls` and `dx` both
-have it do that, and it has happened before either reads anything of a call. Usually nothing follows. In
-11 of 74 runs that listed the functions of a test program, the engine's process ended with `0xC0000374`,
-heap corruption, during that query or a later one.
+In a recording of an x86 program, asking for the calls to a function that takes long structures by value
+can end the session, through `ttd_calls` and `dx` alike. None did in a recording of an x64 program.
 
-The block has 8 bytes for each argument, and 32 at least. An argument of up to 8 bytes takes 8, and a
-longer one 4 more than its size, rounded up to 8. So one structure of 32 bytes runs past the end, and so
-do two of 16, or one of 16 and two numbers. The rule was fitted to 16 lists of arguments, and then said
-right which of 18 more would do it. None did on x64.
-
-**What would close it:** not asking TTD for the calls to such a function. Its symbols give the sizes, so
-which functions those are can be told beforehand. What to do then is a choice: refuse the query, or leave
-the function out and say so, since a wildcard can match one among hundreds.
+**What would close it:** not asking TTD for the calls to such a function. What to do then is a choice:
+refuse the query, or leave the function out and say so, since a wildcard can match one among hundreds.
 
 **Why deferred:** it needs to know which functions a pattern matches before it asks, and nothing does yet.
 For an exact name this server has their addresses (`symname::symbols_of`). For a wildcard, TTD runs the
 debugger's `x`, and so could this.
 
-**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`, whose documentation has the rule. It
-looks a function's types up already, at the first call it reads, which is too late for this.
+**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`.
 
 ## 159. [dbgscope] A call that an exception left is given the next call's return
 
