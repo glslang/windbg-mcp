@@ -87,7 +87,12 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   position, instruction and function, thread, and the bytes read or written (`mode` = any of
   `r`/`w`/`e`/`c`; omit for all). A `total` of 0 writes with `complete: true` is an answer:
   nothing in the recording wrote that range. An unfinished query's zero is not.
-- **Event timeline (modules / threads / exceptions):** `ttd_events {}`.
+- **Event timeline (modules / threads / exceptions):** `ttd_events {}`. An exception has its code and
+  address there.
+- **What an exception was:** `goto_position` to it, then `exception_triage {}` — its kind, the stack of
+  the thread it is on, and for an access violation what its instruction tried, in `attempted`. Go by
+  that and not by the parameters, which TTD's recorder makes itself and mostly gets wrong. Do not go
+  by `.lastevent` or `.exr -1`: after `goto_position` they name a breakpoint that the program never had.
 - **What the program printed:** `ttd_console {}` — its `WriteFile`/`WriteConsole` output read
   back out of the recording, split into stdout and stderr by the handles the process held at each
   call, with a position per write. A write goes by the handle it used, so a redirected stdout is

@@ -964,6 +964,8 @@ pub enum EngineOp {
         /// On by default and worth being able to turn off: it is the only *search* here, and on a
         /// target whose stack is large and mostly unreadable it is reads that buy nothing.
         scan_stack: bool,
+        /// The bound of listing a recording's exceptions, which only a replay needs.
+        patience_ms: u32,
     },
     /// A whole transaction: ordered steps, their assertions, and the rollback block that runs
     /// whatever happens to them ([`crate::batch`]).
@@ -1085,6 +1087,7 @@ impl EngineOp {
             | Self::Pool { patience_ms, .. }
             | Self::Heap { patience_ms, .. }
             | Self::CrashTriage { patience_ms, .. }
+            | Self::ExceptionTriage { patience_ms, .. }
             | Self::HangTriage { patience_ms, .. }
             | Self::ManagedTriage { patience_ms, .. }
             | Self::ManagedHeap { patience_ms, .. }
@@ -2193,6 +2196,11 @@ mod tests {
             EngineOp::CrashTriage {
                 frames: 16,
                 analyze: true,
+                patience_ms: 0,
+            },
+            EngineOp::ExceptionTriage {
+                frames: 16,
+                scan_stack: true,
                 patience_ms: 0,
             },
             EngineOp::HangTriage {

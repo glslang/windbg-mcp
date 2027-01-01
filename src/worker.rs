@@ -51,8 +51,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dbgscope::dbgeng::{
     BreakpointAt, BreakpointSpec, ChildProcessPolicy, CommandRun, DataAccess, DataWatch,
     DbgEngError, DebugEngine, DebuggeeType, DebuggerContextGuard, Disassembly,
-    DumpContent as EngineDumpContent, FunctionExtent, Instruction, InterruptHandle, Interruption,
-    LaunchOptions, ReplayLanding, RunToOutcome, UserMiniDumpOptions, WaitOutcome,
+    DumpContent as EngineDumpContent, ExceptionRecord, FunctionExtent, Instruction, InstructionSet,
+    InterruptHandle, Interruption, LaunchOptions, ReplayLanding, RunToOutcome, ThreadContext,
+    TtdException, TtdExceptionAt, TtdExceptionHere, UserMiniDumpOptions, WaitOutcome,
 };
 use dbgscope::heap::{self as heap_query, HeapAllocation, HeapBackend, HeapState, HeapWalk};
 use dbgscope::pool::query::{self, PoolPageFilter, PoolWalk};
@@ -98,6 +99,7 @@ use crate::symname;
 use crate::target::{Arch, Opening};
 use crate::triage::{self, Analysis, AttributedFrame, Attribution};
 use crate::ttd_analysis;
+use crate::ttd_fault;
 use crate::ttd_fold;
 use crate::walk;
 use crate::xrefs;
@@ -4963,9 +4965,16 @@ fn execute(
             Duration::from_millis(u64::from(patience_ms)),
             queued,
         ),
-        EngineOp::ExceptionTriage { frames, scan_stack } => {
-            exception_triage(e, frames as usize, scan_stack)
-        }
+        EngineOp::ExceptionTriage {
+            frames,
+            scan_stack,
+            patience_ms,
+        } => exception_triage(
+            e,
+            WorkClock::new(id, Duration::from_millis(u64::from(patience_ms)), spent()).budget_ms(),
+            frames as usize,
+            scan_stack,
+        ),
         // The caller's own deadline, on the same arithmetic as a bounded command's: a walk that
         // outlives its caller holds this session against nobody. Taking dbgscope's default instead
         // was wrong in both directions — see [`EngineOp::Pool`].
@@ -7256,6 +7265,18 @@ fn choose_exception_event<E>(
     Ok(last()?.filter(|last| last.exception.is_some()))
 }
 
+/// An exception to describe, and what its target has of it.
+struct Described {
+    record: ExceptionRecord,
+    first_chance: bool,
+    /// The engine's number for the thread it is on.
+    thread: u32,
+    /// The registers it was stored with.
+    context: Option<ThreadContext>,
+    /// What a recording has of it besides.
+    recorded: Option<fault::Recorded>,
+}
+
 /// A user-mode fault as fields — the exception record, what kind it is, the thrown object, and the
 /// crashing stack ([`crate::fault`]).
 ///
@@ -7265,12 +7286,21 @@ fn choose_exception_event<E>(
 /// one is preferred wherever there is one, and the last event is the answer for a live target,
 /// which stores none.
 ///
+/// **A recording is asked for neither, but for the exception at the replay's position.** The
+/// engine has that one only where a run or a step stopped at it. Once the replay was moved, its
+/// last event is a breakpoint that the program does not have (`FOLLOWUPS.md` item 166).
+///
 /// **And the record the debugger sees is often not the interesting one.** When a C++ exception
 /// goes unhandled, the process dies in `abort` and the event is that fail-fast — the throw's own
 /// record is a local of a frame between the throw site and `RaiseException`. There is no engine
 /// call that returns it, so the crashing thread's stack is scanned for it, bounded by the frames
 /// this same call walked rather than by a guess at where the stack is.
-fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<Output, Failed> {
+fn exception_triage(
+    e: &DebugEngine,
+    budget_ms: Option<u32>,
+    frames: usize,
+    scan_stack: bool,
+) -> Result<Output, Failed> {
     // Asked before the reads, because on a kernel target every one of them would answer something
     // unhelpful rather than fail, and "no exception" is the wrong thing to tell a caller looking
     // at a bug check.
@@ -7279,6 +7309,30 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
             structured::ErrorCategory::Debugger,
             structured::KERNEL_MODE_NO_EXCEPTION.to_string(),
         ));
+    }
+
+    // Only `None` says that it is no recording: a position that could not be read is one's.
+    if !matches!(e.ttd_position(), Ok(None)) {
+        let (here, listed) = exception_here(e, budget_ms)?;
+        // Read after that, which can change the engine's numbers for threads.
+        let selected = selected_thread(e);
+        // The recording says which thread it is on. The stack and the registers are to be that
+        // one's, whichever is selected.
+        let _selected = e
+            .debugger_context_guard()
+            .map_err(ttd_analysis::ttd_failed)?;
+        e.set_current_thread_engine_id(here.thread)
+            .map_err(ttd_analysis::ttd_failed)?;
+        let ip = e.instruction_pointer().unwrap_or_default();
+        let thread = ttd_fault::Stopped {
+            set: e.instruction_set(),
+            ip,
+            code: &instruction_bytes(e, ip),
+            register: &|name| e.integer_register(name).ok(),
+            teb: e.current_thread_teb().ok(),
+        };
+        let described = recorded_exception(&here, &listed, thread);
+        return described_exception(e, described, selected, frames, scan_stack);
     }
 
     let stored = e.stored_event().unwrap_or_else(|why| {
@@ -7313,37 +7367,191 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
             ));
         }
     };
-    let event = &event;
-    let record = event
-        .exception
-        .as_ref()
-        .expect("the arm above selected an event with an exception");
-    let (selected_thread_engine_id, selected_thread_error) = match e.current_thread_engine_id() {
-        Ok(id) => (Some(id), None),
-        Err(error) => (None, Some(error.to_string())),
+    let described = Described {
+        record: event
+            .exception
+            .expect("the arm above selected an event with an exception"),
+        first_chance: event.first_chance,
+        thread: event.thread,
+        context: stored.and_then(|stored| stored.context),
+        recorded: None,
     };
+    described_exception(e, described, selected_thread(e), frames, scan_stack)
+}
 
+/// The engine's number for the thread that is selected, or why it could not be read.
+fn selected_thread(e: &DebugEngine) -> Result<u32, String> {
+    e.current_thread_engine_id().map_err(es)
+}
+
+/// The exception where a replay is, or a refusal that says where the nearest ones are.
+fn exception_here(
+    e: &DebugEngine,
+    budget_ms: Option<u32>,
+) -> Result<(TtdExceptionHere, TtdException), Failed> {
+    let refused = |why: String| Failed::categorised(structured::ErrorCategory::Debugger, why);
+    let Some(budget_ms) = budget_ms else {
+        return Err(refused(
+            "the time this call had ran out before the recording was asked for its exceptions"
+                .to_string(),
+        ));
+    };
+    let here = e
+        .ttd_exception(budget_ms)
+        .map_err(ttd_analysis::ttd_failed)?;
+    match here.exception {
+        Some(listed) => Ok((here, listed)),
+        None => Err(refused(no_exception_here(&here))),
+    }
+}
+
+/// What a caller is told of a replay that is at no exception.
+fn no_exception_here(here: &TtdExceptionHere) -> String {
+    let named = |at: &TtdExceptionAt| format!("{:#010x} at {}", at.exception.code, at.position);
+    // TTD lists them in order, so what was not read comes after what was.
+    let none = match here.cut_short {
+        Some(_) => "none was found in the part of TTD's list that there was time to read",
+        None => "there is none",
+    };
+    let nearest = match (&here.before, &here.after) {
+        (Some(before), Some(after)) => format!(
+            "The last one before it is {}, and the first one after it is {}. Move the replay to \
+             one of them to have it described.",
+            named(before),
+            named(after)
+        ),
+        (Some(before), None) => format!(
+            "The last one before it is {}: move the replay there to have it described. After it, \
+             {none}.",
+            named(before)
+        ),
+        (None, Some(after)) => format!(
+            "The first one after it is {}: move the replay there to have it described. Before it, \
+             {none}.",
+            named(after)
+        ),
+        (None, None) => format!("Anywhere else, {none}."),
+    };
+    format!(
+        "there is no exception where the replay is, at {}. {nearest}",
+        here.position
+    )
+}
+
+/// What a recording has of the exception `listed` at `here`, and `thread` of what it was doing.
+fn recorded_exception(
+    here: &TtdExceptionHere,
+    listed: &TtdException,
+    thread: ttd_fault::Stopped,
+) -> Described {
+    // The engine sign-extends a 32-bit address, and an exception's record has it as it is.
+    let thread = match thread.set {
+        InstructionSet::X86 => ttd_fault::Stopped {
+            ip: thread.ip & u64::from(u32::MAX),
+            ..thread
+        },
+        _ => thread,
+    };
+    let subcode = fail_fast_register(thread.set, listed, thread.code).and_then(thread.register);
+    let record = match (subcode, &here.record) {
+        // As Windows would have raised it.
+        (Some(subcode), _) => ExceptionRecord {
+            code: fault::STATUS_STACK_BUFFER_OVERRUN,
+            flags: listed.flags,
+            address: thread.ip,
+            parameters: vec![u64::from(subcode as u32)],
+            nested: listed.nested,
+        },
+        (None, Some(record)) => record.clone(),
+        (None, None) => ExceptionRecord {
+            code: listed.code,
+            flags: listed.flags,
+            address: listed.address,
+            parameters: Vec::new(),
+            nested: listed.nested,
+        },
+    };
+    // One that the program raised has the parameters it gave, and is not at the instruction here.
+    let attempted = match (fault::fault_of_memory(record.code), &record.parameters[..]) {
+        (Some(_), [how, at, ..]) if record.address == thread.ip => {
+            Some(thread.attempted(*how, *at))
+        }
+        _ => None,
+    };
+    Described {
+        // TTD lists each where it was raised, before any handler had it, and a `__fastfail` is
+        // given to none.
+        first_chance: subcode.is_none(),
+        thread: here.thread,
+        context: None,
+        recorded: Some(fault::Recorded {
+            position: here.position.to_string(),
+            listed: listed.code,
+            parameters_found: subcode.is_some() || here.record.is_some(),
+            attempted,
+        }),
+        record,
+    }
+}
+
+/// As much of the instruction at `ip` as can be read, with nothing of it where memory ends.
+fn instruction_bytes(e: &DebugEngine, ip: u64) -> Vec<u8> {
+    let most = ttd_fault::LONGEST_INSTRUCTION;
+    let in_page = (0x1000 - (ip & 0xfff)).min(most);
+    [most, in_page]
+        .into_iter()
+        .find_map(|size| e.read_memory(ip, size as usize).ok())
+        .unwrap_or_default()
+}
+
+/// The register that the code of a `__fastfail` is in, where `listed` is one and `code` begins
+/// with its instruction.
+///
+/// TTD lists one as a `STATUS_NONCONTINUABLE_EXCEPTION` at address 0, without a record.
+/// ARM64's `brk #0xF003` is what its compiler emits, and was not measured in a recording.
+fn fail_fast_register(
+    set: InstructionSet,
+    listed: &TtdException,
+    code: &[u8],
+) -> Option<&'static str> {
+    if listed.code != fault::STATUS_NONCONTINUABLE_EXCEPTION || listed.address != 0 {
+        return None;
+    }
+    let (instruction, register): (&[u8], _) = match set {
+        InstructionSet::Amd64 => (&[0xcd, 0x29], "rcx"),
+        InstructionSet::X86 => (&[0xcd, 0x29], "ecx"),
+        InstructionSet::Arm64 => (&[0x60, 0x00, 0x3e, 0xd4], "x0"),
+        InstructionSet::Other(_) => return None,
+    };
+    code.starts_with(instruction).then_some(register)
+}
+
+/// The report of `described`, whose stack is that of its stored registers, or of the thread and
+/// frame that are selected where it has none.
+fn described_exception(
+    e: &DebugEngine,
+    described: Described,
+    selected: Result<u32, String>,
+    frames: usize,
+    scan_stack: bool,
+) -> Result<Output, Failed> {
+    let record = &described.record;
     // The stack, from the stored context where there is one. That is `.ecxr` without `.ecxr`: the
     // caller's selected thread is left where it was, which is what lets this stay a read.
     let (attributed, truncated) =
-        match stored.as_ref().and_then(|stored| stored.context.as_ref()) {
-            Some(context) => walk_attributed_from(e, Some(context), frames, "exception triage"),
-            None => walk_attributed_from(e, None, frames, "exception triage"),
-        }
-        .unwrap_or_else(|why| {
-            // Best effort, as `crash_triage`'s walk is: the record and the thrown object are the
-            // answer, and a triage that could not walk the stack still carries both.
-            tracing::debug!("worker: exception triage could not walk the stack: {why}");
-            (Vec::new(), false)
-        });
+        walk_attributed_from(e, described.context.as_ref(), frames, "exception triage")
+            .unwrap_or_else(|why| {
+                // Best effort, as `crash_triage`'s walk is: the record and the thrown object are the
+                // answer, and a triage that could not walk the stack still carries both.
+                tracing::debug!("worker: exception triage could not walk the stack: {why}");
+                (Vec::new(), false)
+            });
     // **What the target *had*, not what the walk got.** Whether the frames actually came from it
     // is `&&`-ed with the walk's result, and that belongs in one place — `fault::report` — because
     // the two facts together are what tells a failed walk of a real crash context apart from a
     // live target that never had one. Computing the conjunction here left the renderer with only
     // its result, and it told the first case it was the second.
-    let stored_crash_context = stored
-        .as_ref()
-        .is_some_and(|stored| stored.context.is_some());
+    let stored_crash_context = described.context.is_some();
 
     let bitness = target_bitness(e);
     let kind = fault::classify(record.code, &record.parameters, bitness);
@@ -7423,7 +7631,7 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
 
     let mut report = fault::report(
         record,
-        event.first_chance,
+        described.first_chance,
         &kind,
         thrown.as_ref(),
         evidence,
@@ -7432,11 +7640,15 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
         stored_crash_context,
         process_name,
     );
-    report.event_thread_engine_id = Some(event.thread);
-    report.selected_thread_engine_id = selected_thread_engine_id;
-    report.selected_thread_matches_event =
-        selected_thread_engine_id.map(|selected| selected == event.thread);
-    report.selected_thread_error = selected_thread_error;
+    report.event_thread_engine_id = Some(described.thread);
+    report.selected_thread_engine_id = selected.as_ref().ok().copied();
+    report.selected_thread_matches_event = report
+        .selected_thread_engine_id
+        .map(|selected| selected == described.thread);
+    report.selected_thread_error = selected.err();
+    if let Some(recorded) = &described.recorded {
+        fault::in_a_recording(&mut report, &kind, record, recorded);
+    }
     Ok(Output::typed(fault::render(&report), report))
 }
 
@@ -7449,7 +7661,8 @@ fn exception_triage(e: &DebugEngine, frames: usize, scan_stack: bool) -> Result<
 ///
 /// 64 KB because that is comfortably more than the frames between a `throw` and `RaiseException`
 /// occupy — on the checked-in fixture the record sits about 4 KB up — and comfortably less than a
-/// default 1 MB stack, so a miss costs sixteen reads rather than a walk of the whole thing. It is a
+/// default 1 MB stack. A miss is cheap: the most reads are made where none of it can be read, and
+/// those took under 8 ms (measured 2027-01-01, on a recording and on the checked-in dumps). It is a
 /// bound on a *search*, so being generous costs reads and being mean costs answers; this errs
 /// generous, and `scan_stack: false` is the way out for a caller who wants neither.
 const STACK_SCAN_SPAN: u64 = 0x10000;
@@ -25411,6 +25624,195 @@ mod tests {
         let chosen =
             choose_exception_event(Some(&without), || Ok::<_, String>(Some(without.clone())));
         assert_eq!(chosen, Ok(None));
+    }
+
+    /// A replay that is at no exception is refused with where the nearest ones are, and with no
+    /// claim about what was not read.
+    #[test]
+    fn test_a_replay_at_no_exception_is_told_where_the_nearest_ones_are() {
+        let at = |sequence, steps| dbgscope::dbgeng::TtdPosition { sequence, steps };
+        let one = |code, sequence| TtdExceptionAt {
+            position: at(sequence, 0),
+            exception: TtdException {
+                code,
+                flags: 0,
+                address: 0x7ff6_a1d9_1000,
+                nested: None,
+            },
+        };
+        let (first, last) = (one(0xc000_0005, 0x3a), one(0xe06d_7363, 0x94));
+        let told = |before, after, cut_short| {
+            no_exception_here(&TtdExceptionHere {
+                position: at(0x4c, 0x1f),
+                thread: 0,
+                exception: None,
+                record: None,
+                before,
+                after,
+                cut_short,
+            })
+        };
+        let cut = Some(Interruption::Deadline { after_ms: 1000 });
+
+        let between = told(Some(first), Some(last), None);
+        assert!(
+            between.starts_with("there is no exception where the replay is, at 4C:1F. "),
+            "{between}"
+        );
+        assert!(
+            between.contains("before it is 0xc0000005 at 3A:0")
+                && between.contains("after it is 0xe06d7363 at 94:0"),
+            "{between}"
+        );
+        let behind = told(Some(first), None, None);
+        assert!(
+            behind.contains("before it is 0xc0000005 at 3A:0")
+                && behind.ends_with("After it, there is none."),
+            "{behind}"
+        );
+        let ahead = told(None, Some(last), None);
+        assert!(
+            ahead.contains("after it is 0xe06d7363 at 94:0")
+                && ahead.ends_with("Before it, there is none."),
+            "{ahead}"
+        );
+        let none = told(None, None, None);
+        assert!(none.ends_with("Anywhere else, there is none."), "{none}");
+
+        // With only a part of the list read, "none" is not known.
+        for partly in [told(Some(first), None, cut), told(None, None, cut)] {
+            assert!(!partly.contains("there is none"), "{partly}");
+            assert!(partly.contains("the part of TTD's list"), "{partly}");
+        }
+    }
+
+    /// Only the instruction that raises a `__fastfail`, where TTD lists one, says it is one: it
+    /// lists a program's own `0xc0000025` with the address that raised it.
+    #[test]
+    fn test_a_fail_fast_is_known_by_how_ttd_lists_it_and_by_its_instruction() {
+        let listed = |code, address| TtdException {
+            code,
+            flags: 1,
+            address,
+            nested: None,
+        };
+        let fail_fast = listed(0xc000_0025, 0);
+        let int29 = [0xcd, 0x29, 0xc3];
+        let brk = 0xd43e_0060u32.to_le_bytes();
+        let register = |set, listed: &_, code: &[u8]| fail_fast_register(set, listed, code);
+        use InstructionSet::{Amd64, Arm64, X86};
+        assert_eq!(register(Amd64, &fail_fast, &int29), Some("rcx"));
+        assert_eq!(register(X86, &fail_fast, &int29), Some("ecx"));
+        assert_eq!(register(Arm64, &fail_fast, &brk), Some("x0"));
+
+        assert_eq!(register(Amd64, &fail_fast, &brk), None);
+        assert_eq!(register(Arm64, &fail_fast, &int29), None);
+        assert_eq!(register(Amd64, &fail_fast, &[0xcd]), None);
+        assert_eq!(register(Amd64, &listed(0xc000_0025, 0x1000), &int29), None);
+        assert_eq!(register(Amd64, &listed(0xc000_0005, 0), &int29), None);
+    }
+
+    /// What is made of TTD's entry, the record that was found for it, and the thread: one of each
+    /// kind that a recording has.
+    #[test]
+    fn test_an_exception_of_a_recording_is_described_by_what_was_found_of_it() {
+        use InstructionSet::{Amd64, Arm64, X86};
+        let described = |listed: TtdException, parameters: Option<&[u64]>, set, ip, code: &[u8]| {
+            let record = parameters.map(|parameters| ExceptionRecord {
+                code: listed.code,
+                flags: listed.flags,
+                address: listed.address,
+                parameters: parameters.to_vec(),
+                nested: None,
+            });
+            let here = TtdExceptionHere {
+                position: dbgscope::dbgeng::TtdPosition {
+                    sequence: 0x3a,
+                    steps: 0,
+                },
+                thread: 3,
+                exception: Some(listed),
+                record,
+                before: None,
+                after: None,
+                cut_short: None,
+            };
+            // `rcx`, which has the address of a `mov [rcx],eax` and the code of a `__fastfail`.
+            let register = |name: &str| name.ends_with("cx").then_some(0x1_0000_1234);
+            let thread = ttd_fault::Stopped {
+                set,
+                ip,
+                code,
+                register: &register,
+                teb: None,
+            };
+            let described = recorded_exception(&here, &listed, thread);
+            assert_eq!(described.thread, 3);
+            assert!(described.context.is_none());
+            let recorded = described.recorded.expect("what the recording has");
+            assert_eq!(recorded.position, "3A:0");
+            assert_eq!(recorded.listed, listed.code);
+            (described.record, described.first_chance, recorded)
+        };
+        let listed = |code, address| TtdException {
+            code,
+            flags: 1,
+            address,
+            nested: Some(0x9_f2c0),
+        };
+        let violation = 0xc000_0005;
+        let (here, elsewhere) = (0x7ff6_bcac_5046, 0x7ff9_f651_56ca);
+        let write: &[u8] = &[0x89, 0x01];
+        let tried = |operation, address, size| {
+            Some(vec![ttd_fault::Access {
+                operation,
+                address,
+                size,
+            }])
+        };
+
+        // The record that Windows gave the program, and what the instruction had tried.
+        let fault = listed(violation, here);
+        let (record, first_chance, recorded) =
+            described(fault, Some(&[0, 0x1_0000_1220]), Amd64, here, write);
+        assert_eq!(record.parameters, [0, 0x1_0000_1220]);
+        assert!(first_chance && recorded.parameters_found);
+        assert_eq!(recorded.attempted, tried("write", 0x1_0000_1234, Some(4)));
+        // ARM64's is not worked out, which is not that there was nothing to.
+        let (_, _, recorded) = described(fault, Some(&[0, 0x1220]), Arm64, here, write);
+        assert_eq!(recorded.attempted, Some(Vec::new()));
+        // The same code raised by the program itself, whose parameters are its own.
+        let raised = listed(violation, elsewhere);
+        let (record, _, recorded) = described(raised, Some(&[1, 0x1234]), Amd64, here, write);
+        assert_eq!(record.parameters, [1, 0x1234]);
+        assert_eq!(recorded.attempted, None);
+
+        // Without a record there is what TTD lists.
+        let (record, first_chance, recorded) = described(fault, None, Amd64, here, write);
+        assert_eq!((record.code, record.address), (violation, here));
+        assert_eq!((record.flags, record.nested), (1, Some(0x9_f2c0)));
+        assert!(record.parameters.is_empty() && first_chance);
+        assert!(!recorded.parameters_found);
+        assert_eq!(recorded.attempted, None);
+
+        // A `__fastfail`, as Windows would have raised it.
+        let ended = listed(0xc000_0025, 0);
+        let (record, first_chance, recorded) = described(ended, None, Amd64, here, &[0xcd, 0x29]);
+        assert_eq!((record.code, record.address), (0xc000_0409, here));
+        assert_eq!(record.parameters, [0x1234]);
+        assert!(!first_chance && recorded.parameters_found);
+        assert_eq!(recorded.attempted, None);
+
+        // A 32-bit program's jump to an address that the engine gives sign-extended.
+        let jump = listed(violation, 0xfff0_0010);
+        let (_, _, recorded) = described(
+            jump,
+            Some(&[0, 0xfff0_0010]),
+            X86,
+            0xffff_ffff_fff0_0010,
+            &[],
+        );
+        assert_eq!(recorded.attempted, tried("execute", 0xfff0_0010, None));
     }
 
     /// **A WoW64 process is the one target both sources describe and only one of them is right

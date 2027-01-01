@@ -348,7 +348,7 @@ None of these is a bug. They are recorded because they were invisible, and
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
    on **2027-01-01** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g36f0e4eb-dirty.16944543` — where a name's other symbols are; they move with
+   `0.25.0+gc4e8f315-dirty.6a01fa04` — what an exception in a recording was; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -358,20 +358,20 @@ None of these is a bug. They are recorded because they were invisible, and
    | `ioctl` | 11 | 16,088 | 8.5% |
    | `managed` | 3 | 4,160 | 2.2% |
    | `securekernel` | 23 | 35,972 | 19.0% |
-   | `exec` | 14 | 23,025 | 12.2% |
-   | `session` | 11 | 18,290 | 9.7% |
-   | `inspect` | 22 | 40,607 | 21.5% |
+   | `exec` | 14 | 23,025 | 12.1% |
+   | `session` | 11 | 18,290 | 9.6% |
+   | `inspect` | 22 | 40,607 | 21.4% |
    | `batch` | 1 | 10,296 | 5.4% |
-   | `crash` | 3 | 7,473 | 4.0% |
-   | `ttd` | 12 | 13,169 | 7.0% |
+   | `crash` | 3 | 7,730 | 4.1% |
+   | `ttd` | 12 | 13,382 | 7.1% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,960 |
-   | `all` | 112 | 189,092 |
-   | `session,inspect,exec,crash` | 50 | 88,474 |
-   | `session,inspect,crash` | 36 | 65,296 |
-   | `crash` | 14 | 24,597 |
+   | *(absent)* | 86 | 149,430 |
+   | `all` | 112 | 189,562 |
+   | `session,inspect,exec,crash` | 50 | 88,656 |
+   | `session,inspect,crash` | 36 | 65,478 |
+   | `crash` | 14 | 24,779 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
    **80 tools and 125,938 B**. On the wire it moves 354,262 -> **359,927 B**: 5,242 B for the new
@@ -634,11 +634,18 @@ None of these is a bug. They are recorded because they were invisible, and
    `tests/golden/tool_budget.json` as re-recorded on **2027-01-01** by the executable reporting
    `initialize.serverInfo.version` as `0.25.0+g36f0e4eb-dirty.16944543`.
 
+   Saying what `exception_triage` describes in a TTD trace, and what `ttd_events` gives of an exception
+   (item 166), costs **470 B** of description: 257 and 213 B. The surface moves **189,092 -> 189,562 B**,
+   leaving 438 B (0.2%) under the model ceiling. Their output schemas grow by 359 and 290 B, so the
+   payload moves **586,410 -> 587,529 B**, leaving 1,471 B (0.2%). These are
+   `tests/golden/tool_budget.json` as re-recorded on **2027-01-01** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+gc4e8f315-dirty.6a01fa04`.
+
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`
-   is 24,597 rather than the 25,763 its two rows sum to, because the cross-references leave with
-   the tools they name — 1,166 B of them, pointing at `modules`, `debug_batch`, `backtrace`,
-   `continue_async` and `break_in`.
+   is 24,779 rather than the 26,020 its two rows sum to, because the cross-references leave with
+   the tools they name — 1,241 B of them, pointing at `modules`, `debug_batch`, `backtrace`,
+   `continue_async`, `break_in`, `ttd_events` and `goto_position`.
 
    `session` is in every surface because every other tool routes by a `session_id` this server is
    the only issuer of — 18,290 B is the floor, and `crash` is fourteen tools rather than three. The
@@ -670,7 +677,7 @@ put in a group would vanish from the default and every named-group surface witho
 explicit `all` would still carry it. And
 `a_narrowed_tool_surface_serves_only_what_it_was_asked_for` starts a server with `--tools crash` and
 checks the three things that makes true: fourteen tools, a refusal by name for a tool that exists
-and is not served, and a figure under half the whole surface (currently 24,597 B).
+and is not served, and a figure under half the whole surface (currently 24,779 B).
 
 Beside them, `output_schemas_carry_constraints_not_prose` is the
 assertion that finding 1 stays fixed. It reads `tools/list` off the wire, so it catches the way that

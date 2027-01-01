@@ -50,8 +50,9 @@ The reported `Lifetime` confirms TTD replay is live and gives the position span.
 
 ## 2. Survey the trace (the Events widget)
 
-`ttd_events` lists module loads/unloads, thread create/exit and exceptions — it runs
-`dx -r2 @$curprocess.TTD.Events`, so you get the full event objects. For just a tally:
+`ttd_events` lists module loads/unloads, thread create/exit and exceptions in the order they came, each
+with its position, and an exception with its code and address. Go to one with `goto_position`, and
+`exception_triage` describes it. For just a tally:
 
 ```text
 dx { "expression": "@$curprocess.TTD.Events.Count()" }

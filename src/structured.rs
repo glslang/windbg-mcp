@@ -2667,6 +2667,19 @@ pub struct TtdEventThread {
     pub id: u32,
 }
 
+/// An exception as a TTD event has it: without its parameters, and a `__fastfail` as `0xc0000025`
+/// at address 0.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TtdEventException {
+    pub code: String,
+    /// The instruction it came from. For one the program raised, the function it raised it with.
+    pub address: String,
+    pub flags: String,
+    /// The address of the record this one is nested inside, where there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nested_record: Option<String>,
+}
+
 /// One event of a recording's timeline (`ttd_events`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TtdEventRecord {
@@ -2681,6 +2694,8 @@ pub struct TtdEventRecord {
     pub module: Option<TtdEventModule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<TtdEventThread>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<TtdEventException>,
 }
 
 /// A recording's timeline, and how many events it holds (`ttd_events`).
@@ -7040,8 +7055,13 @@ impl From<&crate::batch::SessionAfter> for SessionAfterInfo {
 /// says so in its own `hresult_confidence`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ExceptionTriage {
-    /// The exception itself, as the engine reports it.
+    /// The exception itself, as the engine reports it, or as the recording has it.
     pub exception: ExceptionInfo,
+    /// Where the exception is in a recording, `Sequence:Steps` in hex. Absent for any other target.
+    ///
+    /// With one, [`Self::frames`] are of the exception's own thread there, whichever is selected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
     /// What kind of fault this is, in one word: `fail_fast`, `cpp_throw`, `access_violation`,
     /// `breakpoint`, `other`. Stable across rewordings of the prose beside it.
     pub kind: String,
@@ -7053,6 +7073,14 @@ pub struct ExceptionTriage {
     /// looking for corruption that is not there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What the instruction tried to do with memory, worked out from its operands and registers:
+    /// for an access violation, a guard page or a stack overflow **in a recording**, whose
+    /// parameters are the recorder's and can have both the kind of access and its address wrong.
+    ///
+    /// One where that settles it. Several where the recording does not say which of them failed,
+    /// and none where nothing that the instruction does is what the recording has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempted: Vec<AttemptedAccess>,
     /// A thrown C++ object: the fault's own for a `cpp_throw`, and a **candidate** for a
     /// `fail_fast`.
     ///
@@ -7111,6 +7139,17 @@ pub struct ExceptionTriage {
     pub process_name: Option<String>,
 }
 
+/// Something that an instruction tried to do with memory.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AttemptedAccess {
+    /// `read`, `write` or `execute`.
+    pub operation: String,
+    pub address: String,
+    /// How many bytes. Absent for `execute`, and where the instruction does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+}
+
 /// An exception record, as the engine reports it.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ExceptionInfo {
@@ -7129,11 +7168,18 @@ pub struct ExceptionInfo {
     ///
     /// **Second-chance is the interesting one on a crash**: it means nothing in the target handled
     /// it, which for a C++ exception is the whole finding.
+    ///
+    /// A recording has each exception where it was raised, so there this is `true` also of one that
+    /// nothing handled, but not of a fail-fast, which is given to no handler.
     pub first_chance: bool,
     /// `ExceptionInformation`, already cut to the count the record declares — never the fifteen
     /// slots it has room for. The count is load-bearing: it is what tells the two shapes of a
     /// `0xc0000409` apart.
     pub parameters: Vec<String>,
+    /// Whether the exception's parameters could not be found, if it had any. Only in a recording,
+    /// where TTD lists an exception without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parameters_missing: bool,
     /// The address of the record this one is nested inside, where there is one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nested_record: Option<String>,

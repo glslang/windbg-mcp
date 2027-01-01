@@ -58,6 +58,8 @@
 //! `worker::exception_triage`, where getting that wrong meant the fallback found nothing on
 //! exactly the dumps it exists for.
 
+use crate::ttd_fault::Access;
+
 /// Reads `len` bytes of the target at `address`, or `None` if that memory is not readable.
 ///
 /// The whole engine dependency of this module, as one closure. A short read is `None` rather than a
@@ -432,6 +434,15 @@ pub const STATUS_ACCESS_VIOLATION: u32 = 0xc000_0005;
 /// `STATUS_BREAKPOINT` — an `int3`, and what an initial break arrives as.
 pub const STATUS_BREAKPOINT: u32 = 0x8000_0003;
 
+/// `STATUS_GUARD_PAGE_VIOLATION`, the first access to a page that was to be told of.
+const STATUS_GUARD_PAGE_VIOLATION: u32 = 0x8000_0001;
+
+/// `STATUS_STACK_OVERFLOW`.
+const STATUS_STACK_OVERFLOW: u32 = 0xc000_00fd;
+
+/// `STATUS_NONCONTINUABLE_EXCEPTION`, as which TTD lists a `__fastfail`.
+pub const STATUS_NONCONTINUABLE_EXCEPTION: u32 = 0xc000_0025;
+
 /// The `0x19930520` magic MSVC puts in a throw's first parameter.
 ///
 /// It is a date, and it is also the EH ABI version, so a future toolset could move it. Matching it
@@ -664,12 +675,7 @@ pub fn classify(code: u32, parameters: &[u64], bitness: Bitness) -> FaultKind {
             })
         }
         STATUS_ACCESS_VIOLATION if parameters.len() >= 2 => FaultKind::AccessViolation {
-            operation: match parameters[0] {
-                0 => "read",
-                1 => "write",
-                8 => "execute",
-                _ => "unknown",
-            },
+            operation: operation_word(parameters[0]),
             address: parameters[1],
         },
         STATUS_BREAKPOINT => FaultKind::Breakpoint,
@@ -1133,6 +1139,14 @@ pub fn find_cpp_records(
     let needle = STATUS_CPP_EH_EXCEPTION.to_le_bytes();
     let mut at = stack_low;
     while at < stack_high && found.len() < MAX_RECORDS {
+        // **What cannot be read is passed one `DWORD` at a time**, which is what a record is
+        // aligned to. In a minidump that is a page nobody captured. In a recording it is what the
+        // program had not touched, and that can be a few bytes between two locals: a throw's record
+        // was 3 KB behind such a gap when this passed 4 KB at once (`FOLLOWUPS.md` item 166).
+        if read(at, 4).is_none() {
+            at = at.saturating_add(4);
+            continue;
+        }
         let want = SCAN_CHUNK.min((stack_high - at) as usize);
         // **Shrunk before it is skipped**, and the order matters. A debug engine refuses a read
         // that runs past what the dump captured rather than returning the readable prefix, so a
@@ -1140,16 +1154,7 @@ pub fn find_cpp_records(
         // failure steps over up to 4 KB of perfectly readable stack. Measured: on the fail-fast
         // dump this walk was written for, the throw's record sits in such a chunk, and the scan
         // found nothing at all until this shrank instead of skipping.
-        let Some(chunk) = read_upto(read, at, want) else {
-            // Genuinely unreadable even one byte at a time — an unmapped page in the middle of a
-            // stack range, which is ordinary in a minidump. Step over it rather than giving up on
-            // the range.
-            at = at.saturating_add(SCAN_CHUNK as u64);
-            continue;
-        };
-        if chunk.is_empty() {
-            break;
-        }
+        let chunk = read_upto(read, at, want).unwrap_or_default();
         // Stepping by 4: an `EXCEPTION_RECORD` starts with a `DWORD` and is at least
         // `DWORD`-aligned wherever a compiler put it.
         for offset in (0..chunk.len().saturating_sub(3)).step_by(4) {
@@ -1163,7 +1168,8 @@ pub fn find_cpp_records(
                 }
             }
         }
-        at = at.saturating_add(chunk.len() as u64);
+        // Whole `DWORD`s, so that a read that shrank to an odd length leaves this aligned.
+        at = at.saturating_add((chunk.len() as u64 & !3).max(4));
     }
     found
 }
@@ -1547,6 +1553,121 @@ pub fn may_bury_a_throw(kind: &FaultKind, parameters: &[u64]) -> bool {
         )
 }
 
+/// What an exception in a recording has besides its record.
+pub struct Recorded {
+    /// Where in the recording it is, as `Sequence:Steps`.
+    pub position: String,
+    /// The code TTD lists it with.
+    pub listed: u32,
+    /// Whether its parameters were found, which TTD does not list.
+    pub parameters_found: bool,
+    /// What the instruction tried to do with memory, for a fault of memory
+    /// ([`crate::ttd_fault`]).
+    pub attempted: Option<Vec<Access>>,
+}
+
+/// What a code says happened where its record also says how and where, and `None` where it does not.
+pub fn fault_of_memory(code: u32) -> Option<&'static str> {
+    match code {
+        STATUS_ACCESS_VIOLATION => Some("an access violation"),
+        STATUS_GUARD_PAGE_VIOLATION => Some("the first access to a guard page"),
+        STATUS_STACK_OVERFLOW => Some("a stack overflow"),
+        _ => None,
+    }
+}
+
+/// What the first parameter of such a record says.
+fn operation_word(parameter: u64) -> &'static str {
+    match parameter {
+        0 => "read",
+        1 => "write",
+        8 => "execute",
+        _ => "unknown",
+    }
+}
+
+/// The sentence for a fault of memory in a recording: what the instruction tried, and what the
+/// recording has instead, which is what the parameters above it are.
+fn attempted_summary(what: &str, parameters: &[u64], attempted: &[Access]) -> String {
+    let one = |access: &Access| match access.size {
+        Some(1) => format!("{} 1 byte at {:#x}", access.operation, access.address),
+        Some(size) => format!("{} {size} bytes at {:#x}", access.operation, access.address),
+        None => format!("{} {:#x}", access.operation, access.address),
+    };
+    let tried = attempted.iter().map(one).collect::<Vec<_>>().join(" or ");
+    let (how, at) = match parameters {
+        [how, at, ..] => (operation_word(*how), *at),
+        _ => return format!("{what}."),
+    };
+    match attempted {
+        [] => format!(
+            "{what}. The recording has it as a {how} of {at:#x}. It can have both the kind and the \
+             address wrong, and what the instruction had really tried was not worked out."
+        ),
+        [access] if access.operation == how && access.address == at => {
+            format!("{what}: the target tried to {tried}.")
+        }
+        [_] => format!(
+            "{what}: the target tried to {tried}. That is what its instruction and registers say. \
+             The parameters are the recorder's, which has most writes and jumps as reads, and \
+             most addresses rounded down."
+        ),
+        _ => format!(
+            "{what}: the target tried to {tried}. The recording does not say which of these \
+             failed: its parameters are the recorder's, which has most writes and jumps as reads, \
+             and most addresses rounded down."
+        ),
+    }
+}
+
+/// Makes `triage` the report of an exception in a recording.
+pub fn in_a_recording(
+    triage: &mut crate::structured::ExceptionTriage,
+    kind: &FaultKind,
+    record: &dbgscope::dbgeng::ExceptionRecord,
+    recorded: &Recorded,
+) {
+    let attempted = recorded.attempted.as_deref();
+    let mut said = match (fault_of_memory(record.code), attempted) {
+        (Some(what), Some(attempted)) => {
+            Some(attempted_summary(what, &record.parameters, attempted))
+        }
+        // The other sentence is about a live target.
+        _ if *kind == FaultKind::Breakpoint => {
+            Some("a breakpoint (int3) of the program's own.".to_string())
+        }
+        _ => triage.summary.take(),
+    };
+    let mut add = |sentence: String| {
+        said = Some(match said.take() {
+            Some(said) => format!("{said} {sentence}"),
+            None => sentence,
+        });
+    };
+    if recorded.listed != record.code {
+        add(format!("TTD lists it as {:#010x}.", recorded.listed));
+    }
+    if !recorded.parameters_found {
+        add(
+            "TTD lists an exception without its parameters, and this one's were not found: if it \
+             had any, they are missing here."
+                .to_string(),
+        );
+    }
+    triage.summary = said;
+    triage.position = Some(recorded.position.clone());
+    triage.exception.parameters_missing = !recorded.parameters_found;
+    triage.attempted = attempted
+        .unwrap_or_default()
+        .iter()
+        .map(|access| crate::structured::AttemptedAccess {
+            operation: access.operation.to_string(),
+            address: format!("{:#018x}", access.address),
+            size: access.size,
+        })
+        .collect();
+}
+
 /// The kind, as the one stable word a caller branches on.
 fn kind_word(kind: &FaultKind) -> &'static str {
     match kind {
@@ -1610,6 +1731,7 @@ pub fn exception_info(
             .iter()
             .map(|value| format!("{value:#018x}"))
             .collect(),
+        parameters_missing: false,
         nested_record: record.nested.map(|at| format!("{at:#018x}")),
     }
 }
@@ -1629,8 +1751,10 @@ pub fn report(
 ) -> crate::structured::ExceptionTriage {
     crate::structured::ExceptionTriage {
         exception: exception_info(record, first_chance),
+        position: None,
         kind: kind_word(kind).to_string(),
         summary: summary_of(kind, evidence),
+        attempted: Vec::new(),
         thrown: thrown.map(|thrown| thrown_info(thrown, evidence)),
         failure: match kind {
             FaultKind::FailFast { wil: Some(wil), .. } => Some(crate::structured::WilFailureInfo {
@@ -1659,8 +1783,13 @@ pub fn report(
 pub fn render(triage: &crate::structured::ExceptionTriage) -> String {
     let mut text = String::new();
     text.push_str(&format!(
-        "EXCEPTION: {} at {}\n",
-        triage.exception.code, triage.exception.address
+        "EXCEPTION: {} at {}{}\n",
+        triage.exception.code,
+        triage.exception.address,
+        match &triage.position {
+            Some(position) => format!(", position {position}"),
+            None => String::new(),
+        }
     ));
     if let Some(best) = &triage.exception.decoded.best_effort {
         text.push_str(&format!("  {best}\n"));
@@ -1747,7 +1876,7 @@ pub fn render(triage: &crate::structured::ExceptionTriage) -> String {
             // searches whatever thread is selected — the faulting one on any session nobody has
             // touched, and some other thread's on a session where `~Ns` has run since the fault.
             // The caution above warns about the record's age and said nothing about its thread.
-            if !triage.frames_from_stored_context {
+            if !triage.frames_from_stored_context && triage.position.is_none() {
                 match triage.selected_thread_matches_event {
                     Some(true) => text.push_str(
                         "  It was scanned on the stack above. The selected engine thread matches \
@@ -1798,6 +1927,9 @@ pub fn render(triage: &crate::structured::ExceptionTriage) -> String {
              means the faulting module's image, and so its unwind data, is not where the debugger \
              can read it"
             .to_string(),
+        (false, false) if triage.position.is_some() => {
+            "from the exception's own thread, where the recording has it".to_string()
+        }
         (false, false) if triage.frames.is_empty() => {
             "no stored crash context, and the selected thread did not walk either".to_string()
         }
@@ -2793,6 +2925,174 @@ mod tests {
         );
     }
 
+    /// What `in_a_recording` makes of a record, and what a reader is shown of it.
+    fn recorded(
+        code: u32,
+        parameters: &[u64],
+        recorded: Recorded,
+    ) -> (crate::structured::ExceptionTriage, String) {
+        let record = dbgscope::dbgeng::ExceptionRecord {
+            code,
+            flags: 0,
+            address: 0x7ff6_a1d9_1000,
+            parameters: parameters.to_vec(),
+            nested: None,
+        };
+        let kind = classify(record.code, &record.parameters, Bitness::Bits64);
+        let evidence = ThrowEvidence::NoneFound;
+        let mut triage = report(
+            &record,
+            true,
+            &kind,
+            None,
+            evidence,
+            Vec::new(),
+            false,
+            false,
+            None,
+        );
+        in_a_recording(&mut triage, &kind, &record, &recorded);
+        let text = render(&triage);
+        (triage, text)
+    }
+
+    /// **The recorder's parameters are not what the instruction did**, so a fault of memory says
+    /// what that was, and says so where it is not known.
+    #[test]
+    fn test_a_fault_of_memory_in_a_recording_says_what_was_attempted() {
+        let write = Access {
+            operation: "write",
+            address: 0x1234,
+            size: Some(4),
+        };
+        let read = Access {
+            operation: "read",
+            address: 0x1230,
+            size: Some(1),
+        };
+        let jump = Access {
+            operation: "execute",
+            address: 0x1228,
+            size: None,
+        };
+        let said = |code, parameters: &[u64], attempted: &[Access]| {
+            let (triage, text) = recorded(
+                code,
+                parameters,
+                Recorded {
+                    position: "3A:0".to_string(),
+                    listed: code,
+                    parameters_found: true,
+                    attempted: Some(attempted.to_vec()),
+                },
+            );
+            let summary = triage.summary.clone().expect("a fault of memory has one");
+            assert!(text.contains(&summary), "{text}");
+            assert_eq!(triage.attempted.len(), attempted.len());
+            (triage, summary)
+        };
+
+        // A write to what there is no access to, as the recorder has it.
+        let (triage, summary) = said(STATUS_ACCESS_VIOLATION, &[0, 0x1220], &[write]);
+        assert!(
+            summary.contains("an access violation: the target tried to write 4 bytes at 0x1234."),
+            "{summary}"
+        );
+        assert!(summary.contains("the recorder's"), "{summary}");
+        assert_eq!(triage.attempted[0].operation, "write");
+        assert_eq!(triage.attempted[0].address, "0x0000000000001234");
+        assert_eq!(triage.attempted[0].size, Some(4));
+        assert_eq!(triage.exception.parameters[1], "0x0000000000001220");
+
+        let (triage, summary) = said(STATUS_ACCESS_VIOLATION, &[0, 0x1220], &[jump]);
+        assert!(
+            summary.contains("tried to execute 0x1228. That is"),
+            "{summary}"
+        );
+        assert_eq!(triage.attempted[0].size, None);
+
+        // One that the recording has as it was. Neither the kind nor the address alone makes it that.
+        let (_, summary) = said(STATUS_ACCESS_VIOLATION, &[1, 0x1234], &[write]);
+        assert_eq!(
+            summary,
+            "an access violation: the target tried to write 4 bytes at 0x1234."
+        );
+        for (at, access) in [(0x1234, write), (0x1220, read)] {
+            let (_, summary) = said(STATUS_ACCESS_VIOLATION, &[0, at], &[access]);
+            assert!(summary.contains("the recorder's"), "{summary}");
+        }
+
+        // Two that it can be about, and none.
+        let (_, summary) = said(STATUS_ACCESS_VIOLATION, &[0, 0x1220], &[read, write]);
+        assert!(
+            summary.contains("tried to read 1 byte at 0x1230 or write 4 bytes at 0x1234."),
+            "{summary}"
+        );
+        assert!(
+            summary.contains("does not say which of these failed"),
+            "{summary}"
+        );
+        let (_, summary) = said(STATUS_ACCESS_VIOLATION, &[0, 0x1220], &[]);
+        assert!(
+            summary.contains("has it as a read of 0x1220") && summary.contains("not worked out"),
+            "{summary}"
+        );
+
+        // The two others that say how and where.
+        let (_, summary) = said(STATUS_GUARD_PAGE_VIOLATION, &[0, 0x1220], &[write]);
+        assert!(
+            summary.starts_with("the first access to a guard page: the target tried to write"),
+            "{summary}"
+        );
+        let (_, summary) = said(STATUS_STACK_OVERFLOW, &[0, 0x1220], &[write]);
+        assert!(
+            summary.starts_with("a stack overflow: the target tried to write"),
+            "{summary}"
+        );
+    }
+
+    /// Where it is, which code TTD has for it, and what of it was not found.
+    #[test]
+    fn test_an_exception_in_a_recording_says_where_it_is_and_what_is_missing() {
+        let plain = |listed, parameters_found| Recorded {
+            position: "3A:0".to_string(),
+            listed,
+            parameters_found,
+            attempted: None,
+        };
+        let raised = 0xe000_0166;
+        let (triage, text) = recorded(raised, &[0x11], plain(raised, true));
+        assert_eq!(triage.position.as_deref(), Some("3A:0"));
+        assert!(
+            text.starts_with("EXCEPTION: 0xe0000166 at 0x00007ff6a1d91000, position 3A:0\n"),
+            "{text}"
+        );
+        assert_eq!(triage.summary, None);
+        assert!(!triage.exception.parameters_missing);
+        // The stack is of the exception's own thread, whichever is selected.
+        assert!(text.contains("from the exception's own thread"), "{text}");
+        assert!(!text.contains("selected thread"), "{text}");
+
+        let (triage, text) = recorded(raised, &[], plain(raised, false));
+        assert!(triage.exception.parameters_missing);
+        assert!(text.contains("this one's were not found"), "{text}");
+
+        // A `__fastfail`, which TTD has as another code.
+        let (triage, text) = recorded(
+            STATUS_STACK_BUFFER_OVERRUN,
+            &[FAST_FAIL_FATAL_APP_EXIT],
+            plain(STATUS_NONCONTINUABLE_EXCEPTION, true),
+        );
+        assert_eq!(triage.kind, "fail_fast");
+        assert!(text.contains("FAST_FAIL_FATAL_APP_EXIT"), "{text}");
+        assert!(text.contains("TTD lists it as 0xc0000025."), "{text}");
+
+        // The debugger breaks into no recording, so an `int3` is the program's.
+        let (_, text) = recorded(STATUS_BREAKPOINT, &[0], plain(STATUS_BREAKPOINT, true));
+        assert!(text.contains("(int3) of the program's own"), "{text}");
+        assert!(!text.contains("initial break"), "{text}");
+    }
+
     /// **`decode_error_reporting` has no dump, and the provenance sentence used to say it did.**
     ///
     /// [`status_info`] serves two callers: `exception_triage`, where everything but the message
@@ -3258,6 +3558,42 @@ mod tests {
         );
     }
 
+    /// **A gap is passed, and not what is behind it.** The stack of a recording has gaps of a few
+    /// bytes, where the program had not touched it, and the scan used to go on a whole chunk later.
+    #[test]
+    fn test_the_scan_goes_on_right_behind_a_gap() {
+        let stack = 0x0000_0055_6faf_e330;
+        let record = cpp_record(
+            Bitness::Bits64,
+            &[
+                CPP_EH_MAGIC,
+                stack + 0x100,
+                0x7ff6_a1d9_1000,
+                0x7ff6_a1d9_0000,
+            ],
+        );
+        // As they were in a recording, with edges that are on no `DWORD`, and in front of one a
+        // read that halves to 554 bytes, which are not whole `DWORD`s either.
+        for (gap, behind, scanned) in [
+            (0x450, 0x4b0, 0x1_0000),
+            (0x451, 0x4b6, 0x1_0000),
+            (0x258, 0x2bc, 0x8a8),
+        ] {
+            let mut memory = FakeMemory::new();
+            memory.put(stack, vec![0u8; gap]);
+            let record_at = (behind + 7) & !7;
+            let mut rest = vec![0u8; record_at - behind];
+            rest.extend_from_slice(&record);
+            memory.put(stack + behind as u64, rest);
+            let read = |address, len| memory.read(address, len);
+            assert_eq!(
+                find_cpp_records(&read, stack, stack + scanned, Bitness::Bits64),
+                [stack + record_at as u64],
+                "behind a gap of {gap:#x} to {behind:#x}"
+            );
+        }
+    }
+
     /// The host's message tables answer for the codes this was written for.
     ///
     /// **The point of this test is that the two exotic ones resolve**: `0x80670015` and
@@ -3630,6 +3966,12 @@ mod tests {
                 && text.contains("different thread's record"),
             "an event/selection mismatch was not made explicit: {text}"
         );
+
+        // In a recording the stack is the exception's own thread's, whichever is selected.
+        mismatch.position = Some("3A:0".to_string());
+        let text = render(&mismatch);
+        assert!(text.contains("CAUTION"), "{text}");
+        assert!(!text.contains("selected"), "{text}");
     }
 
     /// **The line under a thrown HRESULT says which route found it, because a field says which.**

@@ -93,6 +93,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`exception_triage` took an exception in a recording for a breakpoint** (`FOLLOWUPS.md` item 166),
+  wherever `go` had not just stopped at it. In a TTD trace it now describes the exception that the
+  replay is at, however it came there, with the stack of the thread it is on. Where there is none it
+  fails, and says where the nearest ones are. A new `position` says where the exception is. What an
+  access violation had tried is in `attempted`, worked out from its instruction and registers, because
+  TTD's recorder makes the exception's record itself. It has most writes as reads, and most addresses
+  rounded down. `ttd_events` gives an exception's code, address and flags. Measured on recordings of
+  x64 and x86 programs. The `dbgscope` pin moves to a revision that finds the exception, and has the
+  next two fixes.
+- **A tool that looks at other threads could leave another frame selected.** Where a frame of an inlined
+  function was selected, `threads` and `hang_triage` left the function around it selected, and `r` said
+  `Last set context:` from then on. In a trace, `handles`, `virtual_memory`, `ttd_console` and
+  `ttd_origin` lost the selected frame. Where the selected thread was not the one the replay is on, they
+  also left the replay at another position, and so did a run that was cut short.
+- **A register that `write_register` had written was read with its old value** where its `context` named
+  the thread that was selected anyway.
+- **`exception_triage` could miss a thrown C++ object where memory in front of it could not be read.** It
+  passed 4 KB at once there, and now goes on right behind what it cannot read. In a recording that can be
+  a few bytes the program never touched.
 - **A call that an exception left was said to have returned** (`FOLLOWUPS.md` item 159), when and what
   another call from the same place did. TTD gives it those, and `ttd_calls` now takes them back in
   recordings of x64 and x86 programs, for a call that a `longjmp` left as well. A listing that runs out

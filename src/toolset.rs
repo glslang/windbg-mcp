@@ -29,8 +29,8 @@
 //!   session         11   18,290  opening or capturing a target, ending it, and watching this server
 //!   exec            14   23,025  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
-//!   crash            3    7,473  a bug check, a user-mode fault, and an error code
-//!   ttd             12   13,169  recording, indexing and querying a Time Travel trace, its
+//!   crash            3    7,730  a bug check, a user-mode fault, and an error code
+//!   ttd             12   13,382  recording, indexing and querying a Time Travel trace, its
 //!                                  console, where a value came from and the code it wrote
 //!                                  and then ran
 //!   ioctl           11   16,088  driver objects, IRP stacks, reachability, hazards, IOCTL maps,
@@ -42,15 +42,15 @@
 //!                                  ordinary-kernel and hypervisor transition tracing
 //! ```
 //!
-//! Those bytes are a measurement of **2026-12-31** and move with any edit to a description — the
+//! Those bytes are a measurement of **2027-01-01** and move with any edit to a description — the
 //! whole surface they are shares of is 112 tools, which is what the rows above sum to.
 //! Re-derive rather than quoting them.
 //!
 //! **Those are shares of the whole surface, and they do not sum to a narrowed one.** `crash` reads
-//! 24,597 bytes, not the 25,763 its two rows add to, because the fourteen tools it keeps also stop
-//! carrying the sentences that pointed at `modules`, `debug_batch`, `backtrace`, `continue_async`
-//! and `break_in` — 1,166 bytes of them. A spec is always cheaper than its rows suggest, never
-//! dearer.
+//! 24,779 bytes, not the 26,020 its two rows add to, because the fourteen tools it keeps also stop
+//! carrying the sentences that pointed at `modules`, `debug_batch`, `backtrace`, `continue_async`,
+//! `break_in`, `ttd_events` and `goto_position` — 1,241 bytes of them. A spec is always cheaper than
+//! its rows suggest, never dearer.
 //!
 //! # `session` is always in the surface
 //!
