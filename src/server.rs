@@ -8043,7 +8043,8 @@ impl WindbgServer {
     ) -> Result<CallToolResult, ErrorData> {
         // The query is typed, and its text still reaches a command: TTD runs `x /v <pattern>` for
         // one it cannot evaluate. Unscreened, `kernelbase!WriteFil[e]; r $t0 = 0x5678` set `$t0`,
-        // from a tool annotated read-only.
+        // from a tool annotated read-only. dbgscope refuses such a pattern too (`FOLLOWUPS.md` item
+        // 155).
         if let Err(e) = reject_command_breakers("function", &args.function, Quotes::Allowed) {
             return typed_error(ErrorCategory::InvalidArgument, e, args.session_id);
         }

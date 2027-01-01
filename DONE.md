@@ -216,6 +216,7 @@ reads — so the entry records the split as it was measured.
 - [Item 149](#149-windbg-mcp-a-function-name-with-two-symbols-is-answered-for-one-which-can-be-one-nothing-calls--done-2026-12-31) — [windbg-mcp] A function name with two symbols is answered for one, which can be one nothing calls — done (2026-12-31)
 - [Item 152](#152-windbg-mcp--dbgscope-ttd_origin-does-not-say-which-byte-arm64s-memcpy-stored--done-2026-12-31-dbgscope221) — [windbg-mcp + dbgscope] `ttd_origin` does not say which byte ARM64's `memcpy` stored — done (2026-12-31, dbgscope#221)
 - [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query--done-2026-12-31-dbgscope222) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query — done (2026-12-31, dbgscope#222)
+- [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command--done-2027-01-01-dbgscope224) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command — done (2027-01-01, dbgscope#224)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -12970,3 +12971,29 @@ only one that reads a recording.
 **What was not.** ARM64 has not been measured, and what is left out there is what is left out on the other
 two. Two of TTD's faults are left: with long arguments in a recording of a 32-bit program, which is
 `FOLLOWUPS.md` item 158, and with a call that an exception left, which is item 159.
+
+## 155. [dbgscope] A pattern given to `ttd_calls` can run a debugger command — **done** (2027-01-01, dbgscope#224)
+
+**What it was filed for.** For a pattern that it cannot evaluate, TTD runs the debugger's `x`, with the
+pattern as its text. A `;` in one ends that command and starts another, so
+`kernelbase!WriteFil[e]; r $t0 = 0x5678` set `$t0`. dbgscope handed TTD whatever pattern it was given, and
+its own comment said that this could not happen.
+
+**What landed.** dbgscope's `ttd_calls` refuses a pattern with a `;` or a line break in it before it asks
+TTD, and the comment says what TTD does. For a client of this server nothing changes: its own `ttd_calls`
+refused both already.
+
+**What measuring found**, 2027-01-01, on recordings of an x64 and an x86 program, with engine
+10.0.29661.1004 and TTD 1.11.617.0:
+
+- **Only a `;` does it.** Of 1,081 characters put in its place, no other started a second command.
+- **A line break does not**, though this item took it for one that does: `x` reads it as part of its text.
+  It is refused all the same, because no function's name has one.
+- **A quote before the `;` does not stop it.** dbgscope's probe had a `;` in a pattern, and nothing ran.
+  That was because TTD can evaluate the name in that pattern, and then does not run `x`.
+- **A register's name cannot do it.** That is the other text dbgscope hands TTD as it was given. TTD refused
+  each name with a `;` in it, and ran nothing.
+
+**How it was checked.** Each part of the rule was broken on purpose in dbgscope, and a test failed each
+time. On a recording, its probe shows the second command running through `dx`, and `ttd_calls` refusing the
+same pattern. ARM64 was not measured.
