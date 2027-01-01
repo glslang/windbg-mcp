@@ -2630,7 +2630,7 @@ pub struct EvaluateArgs {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SymbolQueryArgs {
-    /// Resolve exactly one qualified or unqualified symbol name.
+    /// Resolve one symbol name, in the module it gives or the one the debugger finds it in.
     Exact { name: String },
     /// Resolve the nearest symbol to a MASM address expression.
     Nearest { address: String },
@@ -6992,7 +6992,8 @@ impl WindbgServer {
 
     /// Evaluate a numeric MASM expression in a scoped debugger context. The result is always
     /// 64-bit and carries hexadecimal, unsigned-decimal, and signed-decimal renderings; a symbol
-    /// that cannot resolve is an explicit unavailable state rather than command prose.
+    /// that cannot resolve is an explicit unavailable state rather than command prose. When the name
+    /// given has other symbols, `other_symbols` says where.
     #[rmcp::tool(
         annotations(title = "Evaluate MASM expression", read_only_hint = true,
             open_world_hint = true),
@@ -7022,9 +7023,10 @@ impl WindbgServer {
         engine_result_for(args.session_id.as_deref(), out)
     }
 
-    /// Resolve one exact symbol, find the nearest symbol to an address, or enumerate a bounded
-    /// wildcard match. Every resolved row carries its loaded-module identity and RVA when it lies
-    /// in an image; lookup failure, interruption, and a genuine empty match are separate states.
+    /// Find every symbol of an exact name (the debugger's pick first), the nearest symbol to an
+    /// address, or a bounded wildcard match. Every resolved row carries its loaded-module identity
+    /// and RVA when it lies in an image; lookup failure, interruption, and a genuine empty match are
+    /// separate states.
     #[rmcp::tool(
         annotations(title = "Query symbols", read_only_hint = true, open_world_hint = true),
         output_schema = constraints_of::<Outcome<structured::SymbolQueryResult>>()
@@ -7955,7 +7957,7 @@ impl WindbgServer {
     /// pair per instruction rather than inheriting the first: a range can run off the end of an
     /// image, and an instruction in no module has neither half. Default 16 instructions, maximum
     /// 128; `stopped_early` says the code ended before the count, which is an answer rather than a
-    /// truncation.
+    /// truncation. When the name given has other symbols, `other_symbols` says where.
     #[rmcp::tool(
         annotations(
             title = "Disassemble",
@@ -8882,9 +8884,10 @@ impl WindbgServer {
     /// Run the target until it reaches `address` (a one-shot `g <addr>` that doesn't
     /// disturb existing breakpoints) and report a structured verdict: HIT (reached it),
     /// STOPPED ELSEWHERE (another breakpoint/exception fired first), TIMEOUT (not
-    /// reached in time), or TARGET GONE (it ended first — this session is over). Confirms *live* that the current input/state drives execution to
-    /// a block. Needs a real KDNET/VM kernel target (a local kernel can't set code
-    /// breakpoints).
+    /// reached in time), or TARGET GONE (it ended first — this session is over). When the name given
+    /// has other symbols, `other_symbols` says where: the run was to none of them. Confirms *live*
+    /// that the current input/state drives execution to a block. Needs a target that runs: not a
+    /// dump or a local kernel.
     #[rmcp::tool(
         annotations(
             title = "Run to address",
@@ -12893,6 +12896,7 @@ mod tests {
                 target: structured::addr(0xfffff803_1ab10000),
                 stopped_at: Some(structured::addr(0xfffff803_1ab10000)),
                 timeout_ms: 60_000,
+                other_symbols: None,
                 replay: None,
                 output: String::new(),
             },

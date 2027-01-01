@@ -12,7 +12,7 @@
 //! takes a class has a public symbol no lookup of the whole name finds. The measurements are in
 //! `DONE.md` item 149.
 
-use dbgscope::dbgeng::{DbgEngError, DebugEngine, SymbolMatch};
+use dbgscope::dbgeng::{DbgEngError, DebugEngine, SymbolKind, SymbolMatch};
 
 use crate::structured::{OtherSymbols, WalkHalt, addr};
 use crate::ttd_analysis::halt_of;
@@ -26,6 +26,12 @@ const MAX_SYMBOLS: usize = 64;
 
 /// `E_NOINTERFACE`, DbgEng's answer to a pattern whose module is not loaded.
 const NO_SUCH_MODULE: u32 = 0x8000_4002;
+
+/// What is said of a name's other symbols when the lookup for them did not finish.
+pub(crate) const NOT_KNOWN: OtherSymbols = OtherSymbols {
+    addresses: Vec::new(),
+    complete: false,
+};
 
 /// The symbols of one name in one module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,32 +105,26 @@ pub(crate) fn symbols_of(
     }))
 }
 
-/// Where the symbols of the name in a breakpoint's location are, besides the one it is set on.
+/// Where the symbols of the name in `location` are, besides the one the debugger took.
 ///
-/// `address` is where the location resolved to, or `None` for a breakpoint left deferred, which
-/// is on none of them. `None` when there is nothing to add: the location is no name, or its name
-/// has no other symbol.
+/// `address` is where the debugger resolved the location to, or `None` when it did not, and so took
+/// none of them. `None` when there is nothing to add: the location is no name, or its name has no
+/// other symbol.
 pub(crate) fn others_at(
     e: &DebugEngine,
     budget: &dyn Fn() -> Option<u32>,
     location: &str,
     address: Option<u64>,
-) -> Option<OtherSymbols> {
+) -> Result<Option<OtherSymbols>, Unknown> {
     let (name, offset) = name_and_offset(location);
-    match symbols_of(e, budget, name, address) {
-        Ok(named) => others(&named?, address.map(|at| at.wrapping_sub(offset))),
-        Err(_) => Some(OtherSymbols {
-            addresses: Vec::new(),
-            complete: false,
-        }),
-    }
+    let named = symbols_of(e, budget, name, address)?;
+    Ok(named.and_then(|named| others(&named, address.map(|at| at.wrapping_sub(offset)))))
 }
 
 /// A plain name's module, if it gives one, and its symbol. `None` for any other text.
 ///
 /// Without a module, only an identifier is a name, and not one the debugger reads as a number:
-/// ``fffff803`3e254750`` begins as a name does. Looking a name up without a module loads the
-/// symbols of every module, which an address or `@$exentry` has no need of.
+/// ``fffff803`3e254750`` begins as a name does.
 fn parts(text: &str) -> Option<(Option<&str>, &str)> {
     if text.contains(SYNTAX) {
         return None;
@@ -151,6 +151,10 @@ fn as_pattern(symbol: &str) -> Option<String> {
 
 /// The module the debugger finds an unqualified `symbol` in, or the one `at` lies in where the
 /// caller has already seen it resolve.
+///
+/// A name is found only in a module whose symbols are loaded. Where those of the one `at` lies in
+/// are not, the text was an expression, such as `poi(@rsp)`, and they are left alone: reading them
+/// may be a download.
 fn module_of(
     e: &DebugEngine,
     budget: &dyn Fn() -> Option<u32>,
@@ -176,7 +180,9 @@ fn module_of(
         }
     };
     let module = e.module_at(at).map_err(Unknown::Failed)?;
-    Ok(module.map(|module| module.name))
+    Ok(module
+        .filter(|module| module.symbols != SymbolKind::Deferred)
+        .map(|module| module.name))
 }
 
 fn no_such_module(error: &DbgEngError) -> bool {
@@ -222,7 +228,7 @@ fn name_and_offset(location: &str) -> (&str, u64) {
         .unwrap_or((location, 0))
 }
 
-/// Every address of `named` but `on`, the one the breakpoint is on, or `None` when that is none.
+/// Every address of `named` but `on`, the one the debugger took, or `None` when that is none.
 fn others(named: &Named, on: Option<u64>) -> Option<OtherSymbols> {
     // A register, or a number, that a symbol elsewhere is also called: the location is not that
     // name. With the list cut, the one it is on may be past the end of it.
@@ -346,8 +352,7 @@ mod tests {
         assert_eq!(addresses_of("nosuch", &[]), Vec::<u64>::new());
     }
 
-    /// Which text is a name, and in which module. The rest would be a search for nothing, and
-    /// without a module it would load every module's symbols.
+    /// Which text is a name, and in which module. The rest would be a search for nothing.
     #[test]
     fn an_address_or_an_expression_is_not_looked_for_as_a_name() {
         for (text, expected) in [
@@ -387,20 +392,20 @@ mod tests {
         assert_eq!(name_and_offset("nt!Foo+nt!Bar"), ("nt!Foo+nt!Bar", 0));
     }
 
-    /// What a breakpoint's caller is told of, and when that is nothing.
+    /// What the caller of a breakpoint or a run is told of, and when that is nothing.
     #[test]
-    fn a_breakpoint_is_told_of_every_symbol_it_is_not_on() {
+    fn every_symbol_of_a_name_is_told_of_but_the_one_taken() {
         let told = |on: Option<u64>, named: &Named| {
             others(named, on).map(|others| (others.addresses, others.complete))
         };
         let two = named(&[0x1000, 0x2000], true);
         assert_eq!(told(Some(0x2000), &two), Some((vec![addr(0x1000)], true)));
-        // Deferred, so on neither.
+        // Not resolved, so neither was taken.
         assert_eq!(
             told(None, &two),
             Some((vec![addr(0x1000), addr(0x2000)], true))
         );
-        // One symbol, and the breakpoint is on it.
+        // One symbol, and it was taken.
         assert_eq!(told(Some(0x1000), &named(&[0x1000], true)), None);
         // One symbol, and the debugger did not resolve the name to it.
         assert_eq!(
@@ -409,7 +414,7 @@ mod tests {
         );
         // `rip`, in a module that has a symbol called `rip` somewhere else.
         assert_eq!(told(Some(0x5000), &two), None);
-        // A cut list says so, and the one the breakpoint is on may be past its end.
+        // A cut list says so, and the one that was taken may be past its end.
         assert_eq!(
             told(Some(0x5000), &named(&[0x1000, 0x2000], false)),
             Some((vec![addr(0x1000), addr(0x2000)], false))

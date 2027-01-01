@@ -347,8 +347,8 @@ None of these is a bug. They are recorded because they were invisible, and
    Where the bytes sit, and what each profile costs:
 
    Both tables read [`tests/golden/tool_budget.json`](../tests/golden/tool_budget.json) as updated
-   on **2026-12-31** by the executable reporting `initialize.serverInfo.version` as
-   `0.25.0+g8a049fcf` — the missing values in `ttd_calls`; they move with
+   on **2027-01-01** by the executable reporting `initialize.serverInfo.version` as
+   `0.25.0+g36f0e4eb-dirty.16944543` — where a name's other symbols are; they move with
    any edit to a description. The `managed` and `securekernel`
    rows are extra groups: the absent spec omits them, while `all` includes them.
 
@@ -358,19 +358,19 @@ None of these is a bug. They are recorded because they were invisible, and
    | `ioctl` | 11 | 16,088 | 8.5% |
    | `managed` | 3 | 4,160 | 2.2% |
    | `securekernel` | 23 | 35,972 | 19.0% |
-   | `exec` | 14 | 22,953 | 12.2% |
+   | `exec` | 14 | 23,025 | 12.2% |
    | `session` | 11 | 18,290 | 9.7% |
-   | `inspect` | 22 | 40,421 | 21.4% |
-   | `batch` | 1 | 10,296 | 5.5% |
+   | `inspect` | 22 | 40,607 | 21.5% |
+   | `batch` | 1 | 10,296 | 5.4% |
    | `crash` | 3 | 7,473 | 4.0% |
    | `ttd` | 12 | 13,169 | 7.0% |
 
    | `--tools` | tools | model |
    |---|---:|---:|
-   | *(absent)* | 86 | 148,702 |
-   | `all` | 112 | 188,834 |
-   | `session,inspect,exec,crash` | 50 | 88,216 |
-   | `session,inspect,crash` | 36 | 65,110 |
+   | *(absent)* | 86 | 148,960 |
+   | `all` | 112 | 189,092 |
+   | `session,inspect,exec,crash` | 50 | 88,474 |
+   | `session,inspect,crash` | 36 | 65,296 |
    | `crash` | 14 | 24,597 |
 
    M2's direct `sk_live_break` addition moves the complete surface from 79 tools and 125,448 B to
@@ -623,6 +623,16 @@ None of these is a bug. They are recorded because they were invisible, and
    the model ceiling. Its output schema grows by 47 B, so the payload moves **585,172 -> 585,417 B**,
    leaving 583 B (0.1%). These are `tests/golden/tool_budget.json` as re-recorded on **2026-12-31** by
    the executable reporting `initialize.serverInfo.version` as `0.25.0+g8a049fcf`.
+
+   Saying where the other symbols of a name are in `run_to_address`, `disassemble` and `evaluate`, and
+   that `symbols` lists them all (item 157), costs **258 B** of description: 72, 67, 68 and 51 B. The
+   surface moves **188,834 -> 189,092 B**, 92 B past the model ceiling, which goes up
+   **189,000 -> 190,000 B** and leaves 908 B (0.5%). The output schemas of the first three grow by 245 B
+   each, so the payload moves **585,417 -> 586,410 B**, and its ceiling goes up **586,000 -> 589,000 B**,
+   leaving 2,590 B (0.4%). Each raise is smaller than an average tool, which is 1,688 B to the model and
+   5,235 B on the wire, so a new tool still needs a raise of its own. These are
+   `tests/golden/tool_budget.json` as re-recorded on **2027-01-01** by the executable reporting
+   `initialize.serverInfo.version` as `0.25.0+g36f0e4eb-dirty.16944543`.
 
    **The two tables do not reconcile, and that is the point of item 41.** The first is each group's
    share of the whole surface; the second is what a spec actually serves, which is less — `crash`

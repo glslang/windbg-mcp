@@ -2928,7 +2928,12 @@ fn budget_report(result: &Value, instructions: &str) -> Value {
 /// 112 tools and the ceiling retains 680 B (0.4%), so the next tool needs a raise. The server's
 /// instructions do not name it: they were 2,044 B of the 2,048 a client reads, and naming it in
 /// their TTD sentence took them to 2,063.
-const MODEL_VISIBLE_CEILING: usize = 189_000;
+///
+/// **189,000 -> 190,000 for where a name's other symbols are** (2027-01-01, `FOLLOWUPS.md` item 157).
+/// No new tool: `run_to_address`, `disassemble`, `evaluate` and `symbols` gain 258 B of description,
+/// which moves the surface 188,834 -> 189,092 B. The raise is smaller than an average tool, 1,688 B, so
+/// that a new one still needs its own. The new ceiling leaves 908 B (0.5%).
+const MODEL_VISIBLE_CEILING: usize = 190_000;
 
 /// Ceiling on the whole `tools/list` payload — the serialized result, not the sum of its tools, so
 /// the array's own punctuation and every result-level field are inside it. 216,839 bytes as of
@@ -3208,7 +3213,12 @@ const MODEL_VISIBLE_CEILING: usize = 189_000;
 /// **Written code stays under 586,000** (2026-12-15, item 146). `ttd_written_code` is 4,877 B,
 /// 2,984 of it output schema for the blocks and their writers; with its array comma the payload
 /// moves 579,443 -> 584,321 B and the ceiling retains 1,679 B (0.3%).
-const WIRE_CEILING: usize = 586_000;
+///
+/// **586,000 -> 589,000 for where a name's other symbols are** (2027-01-01, item 157). Beside the 258 B
+/// of description, the output schemas of `run_to_address`, `disassemble` and `evaluate` gain 245 B each,
+/// which moves the payload 585,417 -> 586,410 B. This raise too is smaller than an average tool, 5,235 B
+/// on the wire. The new ceiling leaves 2,590 B (0.4%).
+const WIRE_CEILING: usize = 589_000;
 
 /// Ceiling on any single tool's model-visible definition. `debug_batch` is the worst at 10,296
 /// bytes (2026-10-14), because its `inputSchema` pulls the whole `StepAction`/`Check` vocabulary
@@ -11534,6 +11544,34 @@ fn a_breakpoint_says_where_the_other_symbols_of_its_name_are() {
         assert_eq!(symbol["address"], *local, "at its start: {nearest}");
     }
 
+    // An expression is no name, and the module it leads to does not get its symbols loaded for it:
+    // that may be a download.
+    let modules = server.tool_data("modules", json!({ "session_id": &session }), TARGET_STEP);
+    let mut loaded = modules["modules"].as_array().into_iter().flatten();
+    let deferred = loaded
+        .find(|module| module["symbols"] == "deferred")
+        .unwrap_or_else(|| panic!("nothing has asked for the symbols of most: {modules}"));
+    let inside = deferred["start"].as_str().and_then(hex).expect("its base") + 0x1000;
+    server.tool_text(
+        "execute",
+        json!({ "session_id": &session, "command": format!("ep @$csp-0x100 {inside:#x}") }),
+        TARGET_STEP,
+    );
+    let led = server.tool_data(
+        "set_breakpoint",
+        json!({ "session_id": &session, "expression": "poi(@$csp-0x100)" }),
+        TARGET_STEP,
+    );
+    let at = led["breakpoint"]["address"].as_str().and_then(hex);
+    assert_eq!(at, Some(inside), "{led}");
+    assert!(led["other_symbols"].is_null(), "{led}");
+    let after = server.tool_data(
+        "modules",
+        json!({ "session_id": &session, "filter": deferred["name"] }),
+        TARGET_STEP,
+    );
+    assert_eq!(after["modules"][0]["symbols"], "deferred", "{after}");
+
     // The text half says the same, to a client that reads only that.
     let mut told = |expression: &str| {
         server.tool_text(
@@ -11548,6 +11586,167 @@ fn a_breakpoint_says_where_the_other_symbols_of_its_name_are() {
     let text = told("fixture!analysis_fixture::call_two_locals::local");
     assert!(text.contains("2 symbols in a loaded module"), "{text}");
     assert!(!text.contains("until its module loads"), "{text}");
+
+    server.tool_text(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+}
+
+/// `FOLLOWUPS.md` item 157: a tool given a name answers for the one symbol the debugger takes for it,
+/// and says where the others are. Without that, a run that reaches the end of the program reads as a
+/// function that is never called, when one of that name is, and the code shown for a name passes for
+/// the only code that has it. A query for the exact name lists them all.
+#[test]
+fn a_tool_given_a_name_says_where_every_symbol_of_it_is() {
+    if !launch_tier() {
+        return;
+    }
+    let dir = W6TempDir::create("runs");
+    let exe = built_fixture(dir.path(), "analysis_fixture.rs", Built::ForThisHost);
+    let mut server = Server::started();
+    let session = server.open_session(
+        "launch",
+        json!({
+            "command_line": exe.to_string_lossy(),
+            // The fixture writes its files here.
+            "working_directory": dir.path().to_string_lossy(),
+        }),
+        TARGET_STEP,
+    );
+    let name = "fixture!analysis_fixture::named_twice";
+    let ambiguous = "fixture!analysis_fixture::call_two_locals::local";
+
+    // Where the symbols of a name are, and whether each row calls it ambiguous.
+    let mut exact = |name: &str| {
+        let found = server.tool_data(
+            "symbols",
+            json!({ "session_id": &session, "query": { "kind": "exact", "name": name } }),
+            TARGET_STEP,
+        );
+        println!("{name}: {found}");
+        assert_eq!(found["state"], "resolved", "{found}");
+        assert_eq!(found["complete"], true, "{found}");
+        let rows = found["symbols"].as_array().expect("a row for each");
+        rows.iter()
+            .map(|row| {
+                let at = row["address"].as_str().unwrap_or_default();
+                (at.to_string(), row["ambiguous"] == true)
+            })
+            .collect::<Vec<_>>()
+    };
+    let alone = exact("fixture!analysis_fixture::also_named_twice");
+    let [(other, false)] = &alone[..] else {
+        panic!("one symbol has this name: {alone:?}");
+    };
+    // The debugger's own answer for the name, which says nothing of a second, comes first.
+    let both = exact(name);
+    let [(first, true), (second, true)] = &both[..] else {
+        panic!("two symbols have this name: {both:?}");
+    };
+    assert_eq!(second, other, "{both:?}");
+    assert_ne!(first, other, "{both:?}");
+    assert_eq!(exact("analysis_fixture::named_twice"), both);
+    // Between these two it does not choose, and says so.
+    let locals = exact(ambiguous);
+    assert!(
+        matches!(&locals[..], [(_, true), (_, true)]),
+        "two symbols have this name: {locals:?}"
+    );
+
+    // So it resolves that name to neither, and the failure says where they are.
+    for tool in ["run_to_address", "disassemble"] {
+        let failed = server.tool_failure(
+            tool,
+            json!({ "session_id": &session, "address": ambiguous }),
+            TARGET_STEP,
+        );
+        let message = failed["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("2 symbols in a loaded module")
+                && locals.iter().all(|(at, _)| message.contains(at)),
+            "{tool}: {message}"
+        );
+    }
+    // An evaluation has an answer for that, which is that there is none.
+    let value = server.tool_data(
+        "evaluate",
+        json!({ "session_id": &session, "expression": ambiguous }),
+        TARGET_STEP,
+    );
+    let mut lowest_first: Vec<&String> = locals.iter().map(|(at, _)| at).collect();
+    lowest_first.sort();
+    assert_eq!(value["state"], "unavailable", "{value}");
+    assert_eq!(
+        value["other_symbols"],
+        json!({ "addresses": lowest_first, "complete": true }),
+        "{value}"
+    );
+
+    // Where it takes one without a word, the code shown and the value are from that one.
+    let elsewhere = json!({ "addresses": [other], "complete": true });
+    for (tool, argument, field) in [
+        ("disassemble", "address", "start"),
+        ("evaluate", "expression", "value"),
+    ] {
+        let mut answer = |asked: &str| {
+            let mut arguments = json!({ "session_id": &session });
+            arguments[argument] = json!(asked);
+            server.tool_data(tool, arguments, TARGET_STEP)
+        };
+        let told = answer(name);
+        assert_eq!(told[field], *first, "{tool}: {told}");
+        assert_eq!(told["other_symbols"], elsewhere, "{tool}: {told}");
+        // That name and an offset is still about it, and an address or a name with one symbol is not.
+        let beside = answer(&format!("{name}+0x4"));
+        assert_eq!(beside["other_symbols"], elsewhere, "{tool}: {beside}");
+        for asked in [first.as_str(), "fixture!analysis_fixture::also_named_twice"] {
+            let alone = answer(asked);
+            assert_eq!(alone.get("other_symbols"), None, "{tool}: {alone}");
+        }
+    }
+    let text = server.tool_text(
+        "evaluate",
+        json!({ "session_id": &session, "expression": name }),
+        TARGET_STEP,
+    );
+    assert!(
+        text.contains(&format!("1 other symbol, at {other}.")),
+        "{text}"
+    );
+
+    // The function called once is reached. A batch's step has only its text to say the rest in.
+    let batch = server.tool_data(
+        "debug_batch",
+        json!({
+            "session_id": &session,
+            "steps": [{
+                "op": "run_to",
+                "address": name,
+                "expect": [
+                    { "check": "contains", "text": "VERDICT: HIT" },
+                    { "check": "contains", "text": format!("1 other symbol, at {other}.") },
+                ],
+            }],
+        }),
+        TARGET_STEP,
+    );
+    assert_eq!(batch["outcome"], "committed", "{batch}");
+
+    // From there the program calls the other function twice, and ends.
+    let run = server.tool_data(
+        "run_to_address",
+        json!({ "session_id": &session, "address": name }),
+        TARGET_STEP,
+    );
+    assert_eq!(run["verdict"], "target_gone", "{run}");
+    assert_eq!(run["target"], *first, "{run}");
+    assert_eq!(
+        run["other_symbols"],
+        json!({ "addresses": [other], "complete": true }),
+        "{run}"
+    );
 
     server.tool_text(
         "end_session",

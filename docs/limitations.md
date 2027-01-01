@@ -561,13 +561,22 @@
   (after a `go`/breakpoint, not straight off a `!tt`) so the module's PDB is matched and loaded.
   With those, e.g. `ttd_calls("ucrtbase!__stdio_common_vfprintf")` returns the exact call count.
   Without symbols, the data model, navigation, and memory reads still work — query by address.
-- **A name two functions have is resolved to one of them.** `kernelbase!RegOpenKeyExW` on Windows 11
-  build 26300 is the function and a stub, and the debugger picks the stub without saying so.
-  `ttd_calls` asks for both, and `set_breakpoint` and `ioctl_trace` give the other's address in
-  `other_symbols`. `run_to_address`, `disassemble`, `evaluate`, `symbols` with an exact name and a name
-  inside a `dx` expression go to the one the debugger picks. `symbols` with a pattern lists them all:
-  put the first letter in brackets, `kernelbase![R]egOpenKeyExW`. A C++ template instance that takes a
-  class needs a `*` before the class as well (`vector_nothrow<*change_sequence>`).
+- **A name two functions have is resolved to one of them, or to none.** `kernelbase!RegOpenKeyExW` on
+  x64 Windows 11 build 26300 is the function and a stub, and the debugger picks the stub without saying
+  so.
+  - `ttd_calls` asks for both, and `symbols` lists both for the exact name.
+  - `set_breakpoint`, `ioctl_trace`, `run_to_address`, `disassemble` and `evaluate` go to the stub and
+    give the other's address in `other_symbols`. Looking for it takes longer in a larger symbol file:
+    0.5 s in one of 260 MB, each time a name is given.
+  - Every other tool that takes a name goes to the stub and does not mention the other, `xrefs_to` and
+    `reachable_from_dispatch` among them. So does a name inside a `dx` expression.
+
+  On ARM64 the same name has three symbols, and the debugger picks none of them. `run_to_address` and
+  `disassemble` then fail and say where they are, and `evaluate` has no value and lists them in
+  `other_symbols`.
+
+  No tool finds the public symbol of a C++ template instance that takes a class by its name. Give
+  `symbols` a pattern with a `*` before the class (`vector_nothrow<*change_sequence>`).
 - **TTD gives some of a call's values wrongly, and `ttd_calls` leaves those out.** Where a function's
   symbols give its types, TTD loses count of the arguments at a structure passed or returned by value.
   It gives 0 for a `float` or `double` that x86 code returned, and for what a call returned whose

@@ -23,11 +23,11 @@
 //!   group        tools   bytes   what it is for
 //!   allocator       12   20,012  pool and heap walks, a driver's pool allocation trace, and
 //!                                  `walk_memory`
-//!   inspect         22   40,421  scoped process/thread/frame context, expressions, symbols,
+//!   inspect         22   40,607  scoped process/thread/frame context, expressions, symbols,
 //!                                  types, locals, source and hang triage, plus registers, stacks,
 //!                                  memory, modules, location and raw commands
 //!   session         11   18,290  opening or capturing a target, ending it, and watching this server
-//!   exec            14   22,953  breakpoints, state mutation and execution control
+//!   exec            14   23,025  breakpoints, state mutation and execution control
 //!   batch            1   10,296  `debug_batch`
 //!   crash            3    7,473  a bug check, a user-mode fault, and an error code
 //!   ttd             12   13,169  recording, indexing and querying a Time Travel trace, its
