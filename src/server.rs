@@ -3116,16 +3116,22 @@ pub(crate) fn reject_command_breakers(
     let Some(bad) = bad else {
         return Ok(());
     };
-    let what = match bad {
-        ';' => "a `;`",
-        '"' => "a `\"`",
-        _ => "a line break",
+    // A line break is not refused for starting a command, since it starts none. In `execute` it
+    // starts none either, so a caller who put two commands on two lines is told what does.
+    let refusal = match bad {
+        '\r' | '\n' => "a line break. This parameter takes a single operand, on one line. Use \
+                        `execute`, with a `;` between the commands, if you meant to run a command \
+                        list"
+            .to_string(),
+        _ => format!(
+            "a `{bad}`, which would end the command this tool builds around it and let the rest \
+             run as a separate command. This parameter takes a single operand. Use `execute` if \
+             you meant to run a command list"
+        ),
     };
     Err(format!(
-        "`{field}` contains {what}, which would end the command this tool builds around it \
-         and let the rest run as a separate command. This parameter takes a single operand. \
-         Use `execute` if you meant to run a command list — it is annotated as destructive \
-         and retires the session handle when a command replaces the target."
+        "`{field}` contains {refusal} — it is annotated as destructive and retires the session \
+         handle when a command replaces the target."
     ))
 }
 
@@ -12071,6 +12077,27 @@ mod tests {
                 reject_command_breakers("address", value, Quotes::Rejected).is_err(),
                 "`{value}` must be refused"
             );
+        }
+    }
+
+    /// A `;` would start a second command and a line break would not, so only the `;` is refused
+    /// for that. The other refusal names the `;`, because `execute` needs one just the same.
+    #[test]
+    fn a_line_break_is_not_refused_for_starting_a_second_command() {
+        let refusal = |value: &str| {
+            reject_command_breakers("address", value, Quotes::Rejected)
+                .expect_err("must be refused")
+        };
+        let why = refusal("rip;.detach");
+        assert!(
+            why.contains("contains a `;`, which would end the command"),
+            "{why}"
+        );
+        for value in ["rip\n.detach", "rip\r\n.detach", "rip\r.detach"] {
+            let why = refusal(value);
+            assert!(why.contains("contains a line break. "), "{why}");
+            assert!(!why.contains("separate command"), "{why}");
+            assert!(why.contains("with a `;` between the commands"), "{why}");
         }
     }
 

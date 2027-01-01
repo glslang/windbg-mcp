@@ -93,6 +93,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A line break in a tool's parameter was refused as if it would start a second command.** The
+  debugger reads one as white space, so it starts none. The refusal now asks for the operand on one
+  line, and says that commands given to `execute` need a `;` between them.
 - **One call with a `double`, a negative `int` or a `bool` made `ttd_calls` fail** (`FOLLOWUPS.md` item
   154), and every other call was lost with it. Where a function's symbols give its types, as a
   program's own PDB does, TTD hands over its arguments and return value as those types, and all of
