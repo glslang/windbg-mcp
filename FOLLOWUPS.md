@@ -2703,28 +2703,29 @@ symbol server that began to send a PDB and then slowed or stopped:
 
 - **Nothing more sent:** the engine gave up after about 30 seconds, and `ttd_origin` then gave its whole
   answer.
-- **20 KB a second:** `interrupt` ended a command in 0.1 s and a `disassemble` in 0.3 s. It did not end a
-  replay seek, which is where `ttd_origin` waited, so that call ran into the server's timeout, 300 seconds
-  by default, and the session stayed held.
+- **20 KB a second:** `interrupt` ended a command in 0.1 s and a `disassemble` in 0.3 s. It did not end the
+  replay seek that `ttd_origin` waited in, so that call ran into the server's timeout, 300 seconds by
+  default, and the session stayed held.
 - **A byte every four seconds:** `interrupt` did not end a seek, nor a command's own deadline the command.
 
 Each time the session stayed held, `end_session` freed it, by stopping its worker process after 20 seconds.
 
-A seek asks for symbols because the engine looks for inlined functions where it lands: after `.inline 0`,
-the same seek asked for none. `ttd_origin` then waited after the seek, and `interrupt` ended it in 0.1 s.
+That seek asked for symbols because the engine looks for inlined functions where it lands. After `.inline 0`
+it asked for none. A later seek of the same call then did, to walk the stack, and at 20 KB a second
+`interrupt` ended that one within 0.2 s.
 
-**What would close it:** dbgscope seeking with those lookups off and then restoring the setting, and
-`ttd_origin` disassembling each instruction under a deadline that sends a break. `disassemble_bounded` sends
-none. It checks the time between instructions, because it was not known whether a break reaches a
-`Disassemble` that waits for symbols. A download that has all but stopped would still hold the session until
-`end_session`.
+**What would close it:** dbgscope seeking with those lookups off and then restoring the setting, and both
+the seek and the `disassemble` of each instruction under a deadline that sends a break. `ttd_seek` has no
+deadline. `disassemble_bounded` checks the time between instructions, because it was not known whether a
+break reaches a `Disassemble` that waits for symbols. A download that has all but stopped would still hold
+the session until `end_session`.
 
-**Why deferred:** what else turning the lookups off changes was not looked at, and symbols that are already
-downloaded are not affected.
+**Why deferred:** symbols that are already downloaded are not affected. What else turning the lookups off
+changes was not looked at, nor whether a break can end the process in a seek, as it can in item 162.
 
 **Where it picks up:** `ttd_seek` in dbgscope's `src/dbgeng/ttd.rs`, `disassemble_bounded` in its
-`src/dbgeng.rs`, and `instruction_at` in `src/ttd_analysis.rs`. Items 56 and 88 are about other calls
-without a clock.
+`src/dbgeng.rs`, and `instruction_at` in `src/ttd_analysis.rs`. Item 56 is about another call without a
+clock. Item 88 covers this one too: it is about answers that come after the caller has gone.
 
 ## 165. [windbg-mcp] `session_status` calls a session ready while a call still holds it
 
