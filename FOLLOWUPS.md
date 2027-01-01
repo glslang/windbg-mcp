@@ -2581,8 +2581,8 @@ ARM64, and this entry is narrowed to it.
 
 A call that an exception leaves has no return. TTD ends a call where its thread next comes to the return
 address, so where the same place makes another call, the first one is given the return of that.
-`EndCheck` in dbgscope's `src/dbgeng/ttd.rs` tells the two apart by where the unwinder went, or by which run
-of the call instruction put the return address that was returned to. Both go by the place on the stack where
+`EndCheck` in dbgscope's `src/dbgeng/ttd.rs` tells the two apart by where the unwinder went, or by where the
+return read its address from and which call had put it there. Both go by the place on the stack where
 the call instruction put it. An ARM64 `bl` leaves it in a register, and the function saves that, or does
 not. So `unwinder` names no function for ARM64, and each call there has the end TTD gives it.
 
