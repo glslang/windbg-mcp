@@ -25655,11 +25655,14 @@ fn calls_lists_the_calls_to_every_function_a_name_has(built: Built) {
 /// `FOLLOWUPS.md` item 154: a value of a type that is no unsigned integer is read by its type, one
 /// TTD does not give reliably is missing, and neither costs the listing any other call.
 ///
-/// Four of the fixture's functions are asked for at once. Any of the first three alone used to
+/// Five of the fixture's functions are asked for at once. Any of the first three alone used to
 /// fail the query, or end the session: one takes a `double`, a negative number and a `bool`, one a
 /// structure with numbers on both sides, and one takes and returns a 16-byte integer. The fourth
 /// calls itself, and TTD finds no return for two of its four calls and gives 0 as what they
-/// returned. A call to a known API with no return is listed the same way, its arguments decoded
+/// returned. A panic leaves two of the four calls to the last, and TTD gives each of those the
+/// return of the one after it (`FOLLOWUPS.md` item 159).
+///
+/// A call to a known API with no return is listed the same way, its arguments decoded
 /// and its outputs not, and the calls after it are decoded: the first one like it used to stop the
 /// decoding.
 #[test]
@@ -25685,6 +25688,7 @@ fn calls_gives_each_value_by_its_type_and_says_which_are_missing(built: Built) {
         "around_a_slice",
         "wide_number",
         "calls_itself",
+        "returns_or_panics",
     ];
     let listing = server.tool_data(
         "ttd_calls",
@@ -25697,7 +25701,7 @@ fn calls_gives_each_value_by_its_type_and_says_which_are_missing(built: Built) {
         TARGET_STEP,
     );
     println!("{listing:#}");
-    assert_eq!(listing["total"], 7, "{listing}");
+    assert_eq!(listing["total"], 11, "{listing}");
     assert_eq!(listing["complete"], true, "{listing}");
     let word = |value: u64| json!(format!("{value:#018x}"));
     // What each call of `name` was passed, what it returned, whether that is given, and whether
@@ -25758,6 +25762,16 @@ fn calls_gives_each_value_by_its_type_and_says_which_are_missing(built: Built) {
         ],
         "the outermost and the innermost: {listing}"
     );
+    let left = |n| (json!([word(n)]), Value::Null, false, false);
+    let returned = |n| (json!([word(n)]), word(10 * n), false, true);
+    // On ARM64 the listing passes on what TTD gives the two that were left.
+    if built == Built::ForX86 || cfg!(target_arch = "x86_64") {
+        assert_eq!(
+            values("returns_or_panics"),
+            [left(1), returned(2), left(3), returned(4)],
+            "{listing}"
+        );
+    }
 
     // The write that never returned is not the last, and those after it are decoded as well.
     let writes = decoded_calls(&mut server, &session, "kernelbase!WriteFile");

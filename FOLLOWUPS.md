@@ -94,13 +94,14 @@ reopen it). An unmarked line is simply open.
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
-- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return) — [dbgscope] A call that an exception left is given the next call's return
+- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--only-arm64-is-left) — [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left — **half landed**
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
 - [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
 - [Item 165](#165-windbg-mcp-session_status-calls-a-session-ready-while-a-call-still-holds-it) — [windbg-mcp] `session_status` calls a session ready while a call still holds it
+- [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2549,31 +2550,41 @@ debugger's `x`, and so could this.
 
 **Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`.
 
-## 159. [dbgscope] A call that an exception left is given the next call's return
+## 159. [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left
 
 **Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs whose functions
 throw.
 
-A call that an exception leaves has no return. Where the same place then calls the function again, TTD gives
-the first call the return of the second, and `ttd_calls` passes it on: a function that threw is said to have
-returned what the next call did. It was so for every such pair on x64 and x86, and with `longjmp` as with
-`throw`. Where no later call comes from that place, the call has no `end`, which is right.
+**Half landed, 2027-01-01: `ttd_calls` takes such a return back for x64 and x86 programs.** What is left is
+ARM64, and this entry is narrowed to it.
 
-That two calls have one `end` does not settle it. Functions that end in a jump to one another do too, and
-there each call did return.
+A call that an exception leaves has no return. TTD ends a call where its thread next comes to the return
+address, so where the same place makes another call, the first one is given the return of that.
+`EndCheck` in dbgscope's `src/dbgeng/ttd.rs` tells the two apart by where the unwinder went, or by where the
+return read its address from and which call had put it there. Both go by the place on the stack where
+the call instruction put it. An ARM64 `bl` leaves it in a register, and the function saves that, or does
+not. So `unwinder` names no function for ARM64, and each call there has the end TTD gives it.
 
-**What would close it:** no `end` and no `return_value` for a call that an exception left. The call
-instruction before the return address runs again when the same place calls again, and does not when the
-first call jumped to the second. Asked for the executions of the byte before the return address,
-`ttd_memory` showed one between the two starts for each of 8 pairs of the first kind, and none for 10 of
-the second.
+**Some calls in x64 and x86 recordings can still keep such a return, and that is to stay as it is.**
+`docs/limitations.md` says which. A call is looked at when Windows' own unwinder ran during it, or when
+another call of the function has the same end. One that was left by a switch of fibers, or in a 32-bit program
+by a `longjmp` with no handler on its way, can be neither. To find those, every call would need a query, which
+takes 6 to 40 ms. The check also gives up where it cannot tell whose return it was, as for a function that
+another was called for and then jumped to. There the stack pointer at the start of the call would tell, but
+reading it takes a seek, and with that the session loses the exception it is stopped at (item 166).
 
-**Why deferred:** it takes a query of its own for each pair with one `end`, and where `limit` has cut the
-listing, the second call may not be in it.
+**What would close it:** no `end` and no `return_value` on ARM64 for a call that an exception left. A return
+reads the address back from where the function saved it, so the store that put it there should say which
+run of the `bl` it belongs to. A function that saves nothing has to be told in another way. None of this
+has been tried, nor has such a call been recorded there, to see whether TTD treats it as it does on x64.
 
-**Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`. `ttd_console` does not wait for it:
-`outermost` in `src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of
-which ends in a jump to itself.
+**Why deferred:** TTD records an ARM64 program only on an ARM64 host, and this was done on an x64 one.
+
+**Where it picks up:** `unwinder` and `EndCheck` in dbgscope, its `examples/ttd_ends_probe.rs`, which can be
+recorded there as it is, and `returns_or_panics` in `tests/fixtures/ttd/analysis_fixture.rs`, which the TTD
+tier does not ask about on ARM64. `ttd_console` does not wait for it: `outermost` in
+`src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of which ends in a
+jump to itself.
 
 ## 160. [windbg-mcp] The tests leave a copy of every symbol file they build
 
@@ -2721,6 +2732,29 @@ keeps its unanswered calls, which `Session::busy` reads, but not when each was s
 **Where it picks up:** `Sessions::snapshot` in `src/engine.rs`, and `describe_session` and
 `sessions_report` in `src/server.rs`.
 
+## 166. [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint
+
+**Repo:** both. **Origin:** work on item 159, 2027-01-01.
+
+Where `go` in a recording stops at an access violation, `exception_triage` says `0xc0000005`, and that the
+target tried to read `0x0`. Come to the same place by `goto_position`, it says `0x80000003`, *"a breakpoint
+(int3)"*. `ttd_events` lists an exception there, but not its code. It was so for a C++ exception too, and on
+x64 and x86.
+
+A session that did stop at the exception loses it as well, by `handles`, `virtual_memory`, `ttd_console` or a
+`ttd_calls` that decodes arguments. Those move the replay and put it back, and `.lastevent` and `.exr -1` say
+breakpoint from then on. The chosen frame is lost in the same way: after `.frame 2` and `handles` it is 0.
+`step_back` and then `go` brought the exception back.
+
+**What would close it:** `exception_triage` naming the exception at the replay's position, however the replay
+came there. TTD's own events have its code, its address and its flags. They do not have its parameters, which
+say what an access violation tried to reach, so those have to be found in another way or said to be missing.
+
+**Why deferred:** it came up during other work.
+
+**Where it picks up:** `choose_exception_event` in `src/worker.rs`, and `TtdEventKind::Exception` in
+dbgscope's `src/dbgeng/ttd.rs`. That has no fields, because no recording it was measured on had an exception.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2766,6 +2800,8 @@ ASCII were listed, and such listings were stopped at random moments.
 
 Items 164 and 165 came from the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593) on
 2026-12-31: a symbol download that stalled in one of them, and what the same did to a `ttd_origin` call.
+
+Item 166 came from work on item 159 on 2027-01-01, when it was measured what a session loses by a seek.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
