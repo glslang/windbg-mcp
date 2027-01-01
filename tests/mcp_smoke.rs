@@ -8748,16 +8748,21 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
         "{refused}"
     );
 
-    // A command with text that is not ASCII, and then one that prints the program's command line.
+    // Text that is not ASCII, on its way to the debugger and back: how many characters it was given,
+    // which ones, and then some that it was not given, from the program's command line.
     let text = server.tool_text(
         "execute",
         json!({
             "session_id": &matching,
-            "command": r#"? $spat("größe жук", "gr??e ???"); .printf "%mu\n", poi(poi(@$peb+20)+78)"#
+            "command": r#"? $spat("größe жук", "gr??e ???"); .echo größe жук; .printf "%mu\n", poi(poi(@$peb+20)+78)"#
         }),
         TARGET_STEP,
     );
     assert!(text.contains(": 1 ="), "the debugger was given {text}");
+    assert!(
+        text.lines().any(|line| line == "größe жук"),
+        "the debugger was given {text}"
+    );
     assert!(
         text.contains("w2fixture.exe\" größe жук"),
         "the debugger printed {text}"
