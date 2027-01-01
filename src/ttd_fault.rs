@@ -4,10 +4,13 @@
 //! jump, and where. **In a recording both can be wrong**, because TTD's recorder runs the program's
 //! instructions itself and makes that record. What it was seen to have:
 //!
-//! * as a read: a jump to what cannot be executed, and a write to what cannot be read either, but
-//!   not one by an instruction that exchanges a value;
-//! * most addresses rounded down to 32 bytes, of one that is no address at all only 48 bits, and
-//!   on x64 all ones for one of the kernel's.
+//! * as a read: a jump to what cannot be executed, and a write to what cannot be read either;
+//! * most addresses rounded down to 32 bytes;
+//! * of an x64 address only the low 48 bits, or all ones where the highest of those is set, as it is
+//!   in the kernel's addresses and in the `0xdddddddddddddddd` of freed memory.
+//!
+//! Of an instruction that exchanges a value it has what the processor says, which for what is no
+//! address is all ones as well.
 //!
 //! The instruction and its registers are right, and say everything that it does with memory. So
 //! this takes those, and of the record only which of them it can be about.
@@ -67,7 +70,8 @@ impl Stopped<'_> {
             InstructionSet::Amd64 => (64, (1 << 48) - 1),
             _ => return Vec::new(),
         };
-        let kernel = |address: u64| bits == 64 && address >> 47 == 0x1_ffff;
+        // No address of the program's: one of the kernel's, or none at all.
+        let outside = |address: u64| address >> 47 != 0;
         let mut decoder = Decoder::with_ip(bits, self.code, self.ip, DecoderOptions::NONE);
         let instruction = decoder.decode();
         let length = match instruction.is_invalid() {
@@ -76,12 +80,13 @@ impl Stopped<'_> {
         };
 
         // What can be executed can be read. So where a read failed in the instruction's own page or
-        // in its own bytes, it was the instruction that could not be.
+        // in its own bytes, it was the instruction that could not be. Nor does a read fail where only
+        // the low 48 bits of its address are such a place, since the recorder goes by those.
         let ip = self.ip & kept;
         let page_end = (ip | (PAGE - 1)) + 1;
         let own = page_end - PAGE..page_end.max(ip + length);
-        if how != 1 && (own.contains(&at) || kernel(self.ip)) {
-            let runs_on = !kernel(self.ip) && at >= page_end;
+        if how != 1 && (own.contains(&at) || outside(self.ip)) {
+            let runs_on = !outside(self.ip) && at >= page_end;
             return vec![Access {
                 operation: "execute",
                 address: if runs_on { at } else { self.ip },
@@ -90,11 +95,9 @@ impl Stopped<'_> {
         }
 
         let means = |address: u64, size: u64| {
-            if kernel(address) {
-                return at == u64::MAX;
-            }
-            let address = address & kept;
-            at == address & !(BLOCK - 1) || (address..address + size.max(1)).contains(&at)
+            let is =
+                |first: u64| at == first & !(BLOCK - 1) || at.wrapping_sub(first) < size.max(1);
+            is(address) || is(address & kept) || (at == u64::MAX && outside(address))
         };
         let mut found = Vec::new();
         for used in InstructionInfoFactory::new()
@@ -115,6 +118,8 @@ impl Stopped<'_> {
             let (Some(address), Some(past)) = (address, past) else {
                 continue;
             };
+            // Where an operand's address has fewer bits than the code's, a processor goes round the
+            // end of those. The recorder does not, and it is what ran this.
             let address = address.wrapping_add(past) & (u64::MAX >> (64 - bits));
             // What a repeated instruction does with memory has no size here. Each time has one.
             let size = match used.memory_size().size() {
@@ -178,7 +183,8 @@ mod tests {
     use super::*;
 
     /// What the recorder put down for some accesses, and what the processor refused when the same
-    /// program ran without it.
+    /// program ran without it. Of what is no address that says nothing, and it is what the register
+    /// had.
     ///
     /// Of each: the instruction, its bytes, its registers, what the recording has, and what it was.
     #[test]
@@ -367,6 +373,41 @@ mod tests {
                 (0, u64::MAX),
                 ("write", 0xffff_f780_0010_0010, 4),
             ),
+            (
+                "xchg [rcx],eax of the kernel's",
+                &[0x87, 0x01],
+                &[("rcx", 0xffff_f780_0010_0010)],
+                (1, 0xffff_f780_0010_0010),
+                ("write", 0xffff_f780_0010_0010, 4),
+            ),
+            (
+                "xchg [rcx],eax of what is no address",
+                &[0x87, 0x01],
+                &[("rcx", 0x4141_4141_4141_4141)],
+                (0, u64::MAX),
+                ("write", 0x4141_4141_4141_4141, 4),
+            ),
+            (
+                "mov eax,[rcx] of what is no address by one bit",
+                &[0x8b, 0x01],
+                &[("rcx", 0x8000_2000_0010)],
+                (0, u64::MAX),
+                ("read", 0x8000_2000_0010, 4),
+            ),
+            (
+                "mov [rcx+18h],rax with what freed memory is filled with",
+                &[0x48, 0x89, 0x41, 0x18],
+                &[("rcx", 0xdddd_dddd_dddd_dddd)],
+                (0, u64::MAX),
+                ("write", 0xdddd_dddd_dddd_ddf5, 8),
+            ),
+            (
+                "call [rcx] with the same, which also writes the stack",
+                &[0xff, 0x11],
+                &[("rcx", 0xdddd_dddd_dddd_dddd), ("rsp", 0x70_ff00)],
+                (0, u64::MAX),
+                ("read", 0xdddd_dddd_dddd_dddd, 8),
+            ),
         ];
         for (what, code, registers, (how, at), (operation, address, size)) in rows {
             let stopped = Stopped {
@@ -412,8 +453,15 @@ mod tests {
         assert_eq!(at(free, &[0x90]).attempted(0, 0x4000_001c), execute(free));
         let none = 0x4141_4141_4141_4141;
         assert_eq!(at(none, &[]).attempted(0, 0x4141_4141_4141), execute(none));
-        let kernel = 0xffff_f780_0010_0010;
-        assert_eq!(at(kernel, &[]).attempted(0, u64::MAX), execute(kernel));
+        // The last is where a `ret` is, in all but its highest bit.
+        let freed = 0xdddd_dddd_dddd_dddd;
+        for (ip, code) in [
+            (0xffff_f780_0010_0010, &[][..]),
+            (freed, &[]),
+            (0x8000_0000_2000_0100, &[0xc3]),
+        ] {
+            assert_eq!(at(ip, code).attempted(0, u64::MAX), execute(ip));
+        }
 
         // `mov rax,imm64` that runs on into a page that cannot be executed: all of it, and what is
         // in front of that page, where no more can be read.
@@ -474,8 +522,16 @@ mod tests {
         };
         assert_eq!(round.attempted(0, 0x3000_1060)[0].address, 0x3000_1060);
         // `bt [ecx],edx` of bit -9, in the four bytes in front.
-        let bit = stopped(Amd64, &[0x67, 0x0f, 0xa3, 0x11]).attempted(0, 0x3000_1040);
-        assert_eq!(bit[0].address, 0x3000_105c);
+        let bit = [0x67, 0x0f, 0xa3, 0x11];
+        let found = stopped(Amd64, &bit).attempted(0, 0x3000_1040);
+        assert_eq!(found[0].address, 0x3000_105c);
+        // And of a null pointer, for which a processor would go round the end of 32 bits.
+        let null = Stopped {
+            register: &|name| Some(if name == "rdx" { 0xffff_fff7 } else { 0 }),
+            ..stopped(Amd64, &bit)
+        };
+        let found = null.attempted(0, u64::MAX);
+        assert_eq!(found[0].address, 0xffff_ffff_ffff_fffc);
     }
 
     #[test]
@@ -509,12 +565,29 @@ mod tests {
             ..stopped(&[0xa6])
         };
         assert_eq!(itself.attempted(0, 0x3000_1040), [either[0]]);
+        // `movsb` to what is no address, for which the recording would have all ones.
+        let half = Stopped {
+            set: InstructionSet::Amd64,
+            register: &|name| match name {
+                "rsi" => Some(0x3000_1044),
+                _ => Some(0xdddd_dddd_dddd_dddd),
+            },
+            ..stopped(&[0xa4])
+        };
+        assert_eq!(half.attempted(0, 0x3000_1040), [either[0]]);
         // `bt [ecx],edx` and `mov eax,[eax]` with a register that could not be read, `int 20h`, and
         // no instruction at all.
         assert_eq!(stopped(&[0x0f, 0xa3, 0x11]).attempted(0, 0x3000_0fc0), []);
         assert_eq!(stopped(&[0x8b, 0x00]).attempted(0, 0x3000_1000), []);
         assert_eq!(stopped(&[0xcd, 0x20]).attempted(0, 0xffff_ffff), []);
         assert_eq!(stopped(&[]).attempted(0, 0x3000_1000), []);
+        // `mov eax,[rcx]` of an address that a program can have, where the recording has none.
+        let known = Stopped {
+            set: InstructionSet::Amd64,
+            register: &|_| Some(0x3000_1044),
+            ..stopped(&[0x8b, 0x01])
+        };
+        assert_eq!(known.attempted(0, u64::MAX), []);
         // The same `movsb`, in code that it is no instruction of.
         let other = Stopped {
             set: InstructionSet::Arm64,

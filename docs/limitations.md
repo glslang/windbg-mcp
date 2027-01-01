@@ -540,10 +540,16 @@
   is what to go by. TTD's recorder makes that record itself, and the program's own handler was given
   the same one. It has most writes and jumps as reads, and most addresses rounded down: a write to
   `0x1234` was recorded as a read of `0x1220`. The instruction and the registers are right, so
-  `attempted` is worked out from those, and the summary goes by it. It has several entries where the
-  trace does not say which of them failed, as for a `movs` between two places in the same 32 bytes. A
-  guard page and a stack overflow are the same. An ARM64 trace was not measured: there is no
-  `attempted` there, and the summary says so.
+  `attempted` is worked out from those, and the summary goes by it. It also has the value of a
+  pointer that is no address, such as freed memory's `0xdddddddddddddddd`, for which the parameters
+  are all ones, as they are outside of a trace. It has several entries where the trace does not say
+  which of them failed, as for a `movs` between two places in the same 32 bytes. A guard page and a
+  stack overflow are the same. An ARM64 trace was not measured: there is no `attempted` there, and the
+  summary says so.
+- **A TTD trace can lack an access violation that the program has outside of one.** The recorder goes
+  by the low 48 bits of an x64 address. So where those are memory that the program can use, a read or
+  a write through a pointer that is no address went through in a trace. So did a `movaps` of an address
+  that is not aligned.
 - **TTD's list has no parameters for any exception.** They are read where the program has them, and
   where that fails `parameters_missing` is set. A `__fastfail` is in the list as `0xc0000025` at address
   0. `exception_triage` has it as `0xc0000409` with its subcode, and `ttd_events` as TTD has it.

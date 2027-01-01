@@ -13142,6 +13142,10 @@ with 1.11.617.0. The same programs also ran without the recorder, x64 and x86 on
   read of `0x1220` in it, and a jump to an address with nothing there is a read. The program's own handler
   was given the same record. A write to memory that can be read was recorded as it was, and so was an
   `xchg`. The instruction and the registers were right each time.
+- **A pointer that is no address is all ones in the record** where its bit 47 is set, as in
+  `0xdddddddddddddddd`, or where an `xchg` used it, and otherwise its low 48 bits. The first version of
+  `attempted` knew of all ones only for the kernel's addresses, and had no answer for 75 of 102 faults by
+  wild pointers. A review's finding led to measuring it.
 - **TTD's list does not have each exception once.** One that the program raises is listed where
   `ntdll!RtlRaiseException` begins, and in a 32-bit program again at the address it has. A `__fastfail` is
   listed as `0xc0000025` at address 0. One raised by `NtRaiseException` was not listed at all.
@@ -13149,8 +13153,8 @@ with 1.11.617.0. The same programs also ran without the recorder, x64 and x86 on
   taken for the replay's, and no exception found. The engine does know which thread the replay is on
   (`GetEventThread`).
 
-**How it was checked.** Each of 56 parts of this server's half was broken on purpose, one at a time, and a
-test failed for 55. The one left is where the selected thread is read, and `docs/smoke-test.md` has why it
+**How it was checked.** Each of 62 parts of this server's half was broken on purpose, one at a time, and a
+test failed for 61. The one left is where the selected thread is read, and `docs/smoke-test.md` has why it
 stays. The tests' recordings are of an x64 and an x86 program that prints what its handler was given and what
 it had been doing. dbgscope's own check finds every record that its program's handler was given, 55 of 55 on
 both.

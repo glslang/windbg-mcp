@@ -7389,11 +7389,10 @@ fn exception_here(
     e: &DebugEngine,
     budget_ms: Option<u32>,
 ) -> Result<(TtdExceptionHere, TtdException), Failed> {
-    let refused = |why: String| Failed::categorised(structured::ErrorCategory::Debugger, why);
     let Some(budget_ms) = budget_ms else {
-        return Err(refused(
-            "the time this call had ran out before the recording was asked for its exceptions"
-                .to_string(),
+        return Err(Failed::categorised(
+            structured::ErrorCategory::Timeout,
+            "no time was left to read the recording's exceptions",
         ));
     };
     let here = e
@@ -7401,18 +7400,37 @@ fn exception_here(
         .map_err(ttd_analysis::ttd_failed)?;
     match here.exception {
         Some(listed) => Ok((here, listed)),
-        None => Err(refused(no_exception_here(&here))),
+        None => Err(no_exception_here(&here)),
     }
 }
 
-/// What a caller is told of a replay that is at no exception.
-fn no_exception_here(here: &TtdExceptionHere) -> String {
+/// The failure for a replay at which no exception was found.
+fn no_exception_here(here: &TtdExceptionHere) -> Failed {
     let named = |at: &TtdExceptionAt| format!("{:#010x} at {}", at.exception.code, at.position);
-    // TTD lists them in order, so what was not read comes after what was.
-    let none = match here.cut_short {
-        Some(_) => "none was found in the part of TTD's list that there was time to read",
-        None => "there is none",
-    };
+    // TTD lists them in order. So where only a part was read, and none of it is after the replay,
+    // the rest can have one where the replay is, or one nearer to it.
+    if let (Some(why), None) = (here.cut_short, &here.after) {
+        let last = match &here.before {
+            Some(before) => format!("the last one that was read is {}", named(before)),
+            None => "none was read".to_string(),
+        };
+        let more = match why {
+            Interruption::Deadline { .. } => {
+                " Raise the server's call timeout (WINDBG_MCP_CALL_TIMEOUT_SECS) to have more read."
+            }
+            // [`cut_short`] tells of that one, and gives it its category.
+            Interruption::OnRequest => "",
+        };
+        return Failed::categorised(
+            structured::ErrorCategory::Timeout,
+            format!(
+                "whether there is an exception where the replay is, at {}, is not known: the \
+                 reading of TTD's list of them was stopped before it came that far, and {last}.\
+                 {more}",
+                here.position
+            ),
+        );
+    }
     let nearest = match (&here.before, &here.after) {
         (Some(before), Some(after)) => format!(
             "The last one before it is {}, and the first one after it is {}. Move the replay to \
@@ -7422,19 +7440,22 @@ fn no_exception_here(here: &TtdExceptionHere) -> String {
         ),
         (Some(before), None) => format!(
             "The last one before it is {}: move the replay there to have it described. After it, \
-             {none}.",
+             there is none.",
             named(before)
         ),
         (None, Some(after)) => format!(
             "The first one after it is {}: move the replay there to have it described. Before it, \
-             {none}.",
+             there is none.",
             named(after)
         ),
-        (None, None) => format!("Anywhere else, {none}."),
+        (None, None) => "Anywhere else, there is none.".to_string(),
     };
-    format!(
-        "there is no exception where the replay is, at {}. {nearest}",
-        here.position
+    Failed::categorised(
+        structured::ErrorCategory::Debugger,
+        format!(
+            "there is no exception where the replay is, at {}. {nearest}",
+            here.position
+        ),
     )
 }
 
@@ -25641,7 +25662,7 @@ mod tests {
             },
         };
         let (first, last) = (one(0xc000_0005, 0x3a), one(0xe06d_7363, 0x94));
-        let told = |before, after, cut_short| {
+        let failed = |before, after, cut_short| {
             no_exception_here(&TtdExceptionHere {
                 position: at(0x4c, 0x1f),
                 thread: 0,
@@ -25652,9 +25673,13 @@ mod tests {
                 cut_short,
             })
         };
-        let cut = Some(Interruption::Deadline { after_ms: 1000 });
+        let told = |before, after| {
+            let failed = failed(before, after, None);
+            assert_eq!(failed.category, Some(structured::ErrorCategory::Debugger));
+            failed.message
+        };
 
-        let between = told(Some(first), Some(last), None);
+        let between = told(Some(first), Some(last));
         assert!(
             between.starts_with("there is no exception where the replay is, at 4C:1F. "),
             "{between}"
@@ -25664,26 +25689,48 @@ mod tests {
                 && between.contains("after it is 0xe06d7363 at 94:0"),
             "{between}"
         );
-        let behind = told(Some(first), None, None);
+        let behind = told(Some(first), None);
         assert!(
             behind.contains("before it is 0xc0000005 at 3A:0")
                 && behind.ends_with("After it, there is none."),
             "{behind}"
         );
-        let ahead = told(None, Some(last), None);
+        let ahead = told(None, Some(last));
         assert!(
             ahead.contains("after it is 0xe06d7363 at 94:0")
                 && ahead.ends_with("Before it, there is none."),
             "{ahead}"
         );
-        let none = told(None, None, None);
+        let none = told(None, None);
         assert!(none.ends_with("Anywhere else, there is none."), "{none}");
 
-        // With only a part of the list read, "none" is not known.
-        for partly in [told(Some(first), None, cut), told(None, None, cut)] {
-            assert!(!partly.contains("there is none"), "{partly}");
-            assert!(partly.contains("the part of TTD's list"), "{partly}");
+        // Of a list that was not read as far as the replay, nothing is known there.
+        let late = Interruption::Deadline { after_ms: 1000 };
+        for (why, before, last) in [
+            (
+                late,
+                Some(first),
+                "the last one that was read is 0xc0000005 at 3A:0.",
+            ),
+            (late, None, "none was read."),
+            (Interruption::OnRequest, None, "none was read."),
+        ] {
+            let partly = failed(before, None, Some(why));
+            assert_eq!(partly.category, Some(structured::ErrorCategory::Timeout));
+            let partly = partly.message;
+            assert!(
+                partly.starts_with(
+                    "whether there is an exception where the replay is, at 4C:1F, is not known"
+                ) && partly.contains(last)
+                    && !partly.contains("there is no"),
+                "{partly}"
+            );
+            let of_time = partly.contains("WINDBG_MCP_CALL_TIMEOUT_SECS");
+            assert_eq!(of_time, why != Interruption::OnRequest, "{partly}");
         }
+        // One that was read past the replay is as good there as all of it.
+        let past = failed(Some(first), Some(last), Some(late));
+        assert_eq!(past.message, between);
     }
 
     /// Only the instruction that raises a `__fastfail`, where TTD lists one, says it is one: it
