@@ -617,6 +617,15 @@
   one to run again with a longer bound, and no breakpoint is skipped. If the travel back fails, the
   field says `rewound: false` with both positions, and a breakpoint between them may have been passed
   without a hit: `reverse_go` finds it. `FOLLOWUPS.md` item 125.
+- **Nothing stops TTD while it searches a recording.** `ttd_calls`, `ttd_memory`, `ttd_events` and the
+  tools built on them look for an `interrupt` and at their time limit between two records. The search
+  before the first record runs to its end, so a call can outlast both by that long.
+- **An `interrupt` or the time limit can end the session during a `dx` that asks for `TTD.Calls`**, or a
+  raw command that does. One that comes while TTD looks for the functions becomes an exception that
+  nothing catches. That is the first part of the query, and it takes longest for a wildcard in a module
+  with its own PDB: with limits at random moments, 25 of 54 runs of `TTD.Calls("mix!*").Count()` on a
+  test program `mix` ended so, and none of 76 for one function's name. `ttd_calls` lets neither through.
+  `FOLLOWUPS.md` item 162.
 - **A raw `execute` of an execution-control command works, and is not the same as the typed tool.**
   `g`, `p`, `t`, `bp X; g` and anything else that reaches execution moves the target: the server
   asks the engine whether a command left it running and pumps it if so, under the same 60s bound.

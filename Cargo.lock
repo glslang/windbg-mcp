@@ -208,7 +208,7 @@ dependencies = [
 [[package]]
 name = "dbgscope"
 version = "0.3.0"
-source = "git+https://github.com/glslang/dbgscope?rev=b5fef1b9abcc38637a3502e24d6987c67cc023ec#b5fef1b9abcc38637a3502e24d6987c67cc023ec"
+source = "git+https://github.com/glslang/dbgscope?rev=e169c8d97f11a33f9de8f99178e289c761436199#e169c8d97f11a33f9de8f99178e289c761436199"
 dependencies = [
  "hex",
  "iced-x86",

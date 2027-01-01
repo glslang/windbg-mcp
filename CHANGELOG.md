@@ -93,6 +93,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`evaluate` gave the wrong reason for refusing an expression with more text after it.** It called
+  `1 2` a command string with a NUL in it. The error now has what is left over: `"2" is left over after
+  "1"`.
+- **Text that is not ASCII was lost on its way to the debugger and back**
+  ([dbgscope#225](https://github.com/glslang/dbgscope/pull/225)). A command reached the debugger with
+  other characters in its place. What a command printed was dropped where it had some, and by the piece:
+  an `execute` of `x` could come back without a single name because one of them had an `ö` in it. Symbol
+  paths and some names are still misread (`FOLLOWUPS.md` item 161).
+- **An `interrupt`, or the time limit, could end the session during `ttd_calls`.** One that came while
+  TTD looked for the functions a pattern names became an exception that nothing caught. The tools that
+  ask TTD for a listing let neither through to it now, and stop between two records. During a `dx` that
+  asks for `TTD.Calls` either can still end the session (`FOLLOWUPS.md` item 162). The `dbgscope` pin
+  moves to a revision with these three fixes.
 - **A line break in a tool's parameter was refused as if it would start a second command.** The
   debugger reads one as white space, so it starts none. The refusal now asks for the operand on one
   line, and says that commands given to `execute` need a `;` between them.
