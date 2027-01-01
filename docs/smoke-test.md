@@ -1198,7 +1198,17 @@ processes, so they need real ones:
   functions that have it, and `other_symbols` has to give the other's address, which the test knows
   from a second name that only that one has. `named_twice+0x4` is answered the same. A name the
   debugger finds ambiguous leaves the breakpoint deferred, with both addresses listed. A name with one
-  symbol, and an address, add nothing.
+  symbol, and an address, add nothing. Neither does `poi(@$csp-0x100)`, which the test points into a
+  module whose symbols are still deferred, and they have to stay so.
+- *A tool given a name says where every symbol of it is.* `FOLLOWUPS.md` item 157. The same fixture, run
+  to its end. Asked for the exact name, `symbols` has to list both functions called `named_twice`, the one
+  the debugger takes first, with the module's name and without. `disassemble` and `evaluate` answer for
+  the first and give the other's address in `other_symbols`, and the same for `named_twice+0x4`. An
+  address, and a name with one symbol, add nothing. Of the name the debugger finds ambiguous, `symbols`
+  lists both, `evaluate` has no value and both in `other_symbols`, and `run_to_address` and `disassemble`
+  fail with both addresses in the message. A batch's `run_to` step reaches the first `named_twice` and
+  gives the other's address in its text. From there `run_to_address` is asked for it again, and the
+  program calls only the other and exits: the verdict is `target_gone`, and `other_symbols` is still there.
 
 - *A run started asynchronously is waited for, broken in, and read twice.*
   [#83](https://github.com/glslang/windbg-mcp/issues/83), the whole lifecycle in one test against a

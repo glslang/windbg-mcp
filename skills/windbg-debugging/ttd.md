@@ -64,7 +64,8 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   Where the function's symbols give its types, as a program's own PDB does, an argument or a return
   value is its type's own bits: a `double` its eight bytes, a negative `int` in 32. Where TTD cannot
   be relied on for the value, the argument is `null`, or `return_unread` is set: for a structure or
-  anything else over 8 bytes, for every argument after one or of a function that returns one, and for
+  anything else over 8 bytes, for every argument after one or of a function that returns one, for a
+  `float` or `double` and every argument after it where an ARM64 function takes a `...` as well, and for
   a `float` or `double` that 32-bit code returned. Go to the call's `start` or `end` and read those
   yourself. A call with no `end` is one whose return was not found: it was still running when the
   recording ended, an exception left it, or it was made again from the same place before it returned,

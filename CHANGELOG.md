@@ -119,8 +119,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   program's own PDB does, TTD hands over its arguments and return value as those types, and all of
   them were read as unsigned integers. A number is now its type's own bits. A value TTD cannot be
   relied on for is missing: an argument is `null` for a structure or anything else over 8 bytes, and
-  where TTD may have taken it from the wrong place because of one, and `return_unread` says that what
-  a call returned is not given. A function that takes or returns a 128-bit integer is listed too,
+  where TTD may have taken it from the wrong place, and `return_unread` says that what a call returned
+  is not given. A function that takes or returns a 128-bit integer is listed too,
   where asking about one could end the session.
 - **A call that had not returned was said to have returned 0.** TTD gives such a call an end that no
   replay can go to. So `ttd_calls` stopped decoding there, and `handles` and `virtual_memory` stopped
@@ -136,6 +136,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   had called `RegOpenKeyExW` twice, `ttd_calls` answered that it never had. It now asks for every
   function of the name. `set_breakpoint` and `ioctl_trace` still set the breakpoint where the debugger
   puts it, and `other_symbols` says where else the name is.
+- **A run to such a name passed the calls to the other function without a word, and `disassemble`,
+  `evaluate` and `symbols` answered as if it had one** (`FOLLOWUPS.md` item 157). `run_to_address`,
+  `disassemble` and `evaluate` still go to the one the debugger takes, and `other_symbols` says where the
+  others are, as the text of a batch's `run_to` step does. `symbols` with an exact name lists them all,
+  where it had called a name `ambiguous` without saying what its other addresses are. Where the debugger
+  takes none of them, `run_to_address` and `disassemble` still fail and `evaluate` still has no value, and
+  all three now say where they are.
 - **The pool and heap tools missed blocks at the end of an LFH subsegment**
   ([dbgscope#214](https://github.com/glslang/dbgscope/issues/214)). `nt` withholds the slots that
   would lie across a page boundary and leaves them out of the count the walk took for the number of

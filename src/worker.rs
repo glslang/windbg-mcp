@@ -4554,9 +4554,7 @@ fn execute(
             address.as_deref(),
             count as usize,
             source,
-            source
-                .then(|| symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()))
-                .flatten(),
+            symbol_deadline(Duration::from_millis(u64::from(patience_ms)), spent()),
         ),
         EngineOp::SetBreakpoint {
             coordinate,
@@ -4697,7 +4695,7 @@ fn execute(
             timeout_ms,
         } => {
             let address = resolve_coordinate(e, coordinate.as_deref(), address, 1)?;
-            run_to_address(e, &address, timeout_ms)
+            run_to_address(e, &address, timeout_ms, u32::MAX)
         }
         EngineOp::IoctlMap {
             dispatch,
@@ -8531,18 +8529,20 @@ fn plain_addresses(text: &str) -> String {
 /// `address` is an expression rather than a number because that is what a caller has — a symbol,
 /// `module+0x1c`, a register — and only the debugger can evaluate one. `None` disassembles at the
 /// current instruction pointer, which is what a bare `u` does.
+///
+/// `deadline` is when the looking up of names and source lines has to end, or `None` where the
+/// caller's clock had no time left for any.
 fn disassemble(
     e: &DebugEngine,
     job: u64,
     address: Option<&str>,
     count: usize,
     source: bool,
-    source_deadline: Option<Instant>,
+    deadline: Option<Instant>,
 ) -> Result<Output, Failed> {
+    let names_until = deadline.unwrap_or_else(Instant::now);
     let start = match address {
-        Some(expr) => {
-            resolve(e, expr).ok_or_else(|| format!("could not resolve address `{expr}`"))?
-        }
+        Some(expr) => resolve(e, expr).ok_or_else(|| unresolved(e, expr, names_until))?,
         // The scalar query is cheap and remains the ordinary path. Managed KD exposes one DbgEng
         // edge where it refuses that query after restoring a hit breakpoint while the typed bank
         // still carries the exact `rip`; use that value, not a guessed or cached address.
@@ -8555,6 +8555,9 @@ fn disassemble(
                 .ok_or_else(|| failed(ip_error))?,
         },
     };
+    let other_symbols = address.and_then(|expr| {
+        others_of(e, expr, Some(start), names_until).unwrap_or(Some(symname::NOT_KNOWN))
+    });
     let decoded = e.disassemble(start, count).map_err(failed)?;
 
     // **Asked once per image, not once per instruction.** A disassembly is a contiguous range, so
@@ -8595,7 +8598,7 @@ fn disassemble(
             rva: named
                 .map(|module| triage::offset(instruction.address.saturating_sub(module.base))),
             attribution_failed,
-            source: source.then(|| source_at_for_job(e, job, instruction.address, source_deadline)),
+            source: source.then(|| source_at_for_job(e, job, instruction.address, deadline)),
             bytes: instruction.bytes.clone(),
             text: plain_addresses(&instruction.text),
         });
@@ -8603,6 +8606,7 @@ fn disassemble(
 
     let disassembly = structured::Disassembly {
         start: structured::addr(start),
+        other_symbols,
         instructions,
         stopped_early: decoded.len() < count,
     };
@@ -8615,13 +8619,18 @@ fn disassemble(
 /// values and in the heading, because printing it on every row costs a screen's width to repeat
 /// what the module base plus the offset already says.
 fn render_disassembly(disassembly: &structured::Disassembly) -> String {
+    let others = disassembly.other_symbols.as_ref().map(|others| {
+        let but = "This is the code of none of them: to see one, give its address.";
+        told_others(others, true, but)
+    });
     if disassembly.instructions.is_empty() {
-        return format!(
+        let nothing = format!(
             "No instructions: the engine disassembled nothing at {}. That address is readable as \
              a number and not as code — unmapped, paged out, or past the end of what this target \
              holds.",
             disassembly.start
         );
+        return appended(nothing, others);
     }
     let mut listing = String::new();
     for instruction in &disassembly.instructions {
@@ -8690,6 +8699,7 @@ fn render_disassembly(disassembly: &structured::Disassembly) -> String {
              ran out. Asking again with a larger count returns the same instructions.\n",
         );
     }
+    out.push_str(&others.unwrap_or_default());
     out
 }
 
@@ -8942,7 +8952,8 @@ fn set_breakpoint(
             &|| walk_budget_ms(deadline, Instant::now()),
             expression,
             done.breakpoint.address,
-        ),
+        )
+        .unwrap_or(Some(symname::NOT_KNOWN)),
     };
     // Best-effort and deliberately not a `?`: the breakpoint is set, and a session whose list
     // cannot be read must not have that reported as the set having failed.
@@ -9079,32 +9090,54 @@ fn render_breakpoints(set: &structured::BreakpointSet) -> String {
     out
 }
 
+/// How many symbols these are and where, as `1 other symbol, at 0x…`. `taken` is whether the
+/// debugger took another one for the name.
+fn symbols_at(others: &structured::OtherSymbols, taken: bool) -> String {
+    let count = others.addresses.len();
+    format!(
+        "{}{count} {}symbol{}{}, at {}",
+        if others.complete { "" } else { "at least " },
+        if taken { "other " } else { "" },
+        if count == 1 { "" } else { "s" },
+        if taken { "" } else { " in a loaded module" },
+        others.addresses.join(", "),
+    )
+}
+
 /// The sentence for the symbols of a breakpoint's name that it is not on.
 fn told_other_symbols(others: &structured::OtherSymbols, deferred: bool) -> String {
-    let count = others.addresses.len();
-    if count == 0 {
+    if others.addresses.is_empty() {
         return "Whether its name has other symbols is not known: that lookup did not finish.\n"
             .to_string();
     }
-    let count = format!(
-        "{}{count} {}symbol{}",
-        if others.complete { "" } else { "at least " },
-        if deferred { "" } else { "other " },
-        if count == 1 { "" } else { "s" },
-    );
-    let at = others.addresses.join(", ");
+    let symbols = symbols_at(others, !deferred);
     match deferred {
         false => format!(
-            "Its name has {count}, at {at}. This breakpoint is on none of them: to stop there, \
-             give that address.\n"
+            "Its name has {symbols}. This breakpoint is on none of them: to stop there, give that \
+             address.\n"
         ),
         true => format!(
-            "Its name has {count} in a loaded module, at {at}, and the debugger took none of them. \
-             This breakpoint will not fire, and a resume can fail while it is set: clear it, and \
-             give the address you mean.\n"
+            "Its name has {symbols}, and the debugger took none of them. This breakpoint will not \
+             fire, and a resume can fail while it is set: clear it, and give the address you \
+             mean.\n"
         ),
     }
 }
+
+/// The sentence for the symbols of the name a tool was given that its answer is not about, and
+/// `but`, which says so. `taken` is as for [`symbols_at`].
+fn told_others(others: &structured::OtherSymbols, taken: bool, but: &str) -> String {
+    if others.addresses.is_empty() {
+        return "Whether the name given has other symbols is not known: that lookup did not \
+                finish.\n"
+            .to_string();
+    }
+    format!("The name given has {}. {but}\n", symbols_at(others, taken))
+}
+
+/// What a run says of them. It has no word of a verdict in it, since a batch step's `contains` looks
+/// for those in the same text.
+const NOT_RUN_TO: &str = "This run was to none of them: to run to one, give its address.";
 
 /// The table of breakpoints, one row each, with `marked` starred.
 ///
@@ -9691,6 +9724,10 @@ fn evaluate(
             ),
         },
     };
+    let other_symbols = match state {
+        structured::LookupState::Stopped => None,
+        _ => others_of(e, &expression, value, deadline).unwrap_or(Some(symname::NOT_KNOWN)),
+    };
     let restoration = guard
         .as_ref()
         .map(|guard| restore_context(e, guard, kernel))
@@ -9702,6 +9739,7 @@ fn evaluate(
         value: value.map(structured::addr),
         unsigned: value.map(|value| value.to_string()),
         signed: value.map(|value| (value as i64).to_string()),
+        other_symbols,
         error,
         stopped,
         context,
@@ -9726,6 +9764,13 @@ fn evaluate(
                 .unwrap_or_default(),
         ),
     };
+    if let Some(others) = &report.other_symbols {
+        let but = match value {
+            Some(_) => "This value is from none of them.",
+            None => "The debugger took none of them.",
+        };
+        text.push_str(&told_others(others, value.is_some(), but));
+    }
     render_restoration(&mut text, &report.restoration);
     Ok(Output::typed(text, report))
 }
@@ -9751,22 +9796,46 @@ fn symbol_record(
     }
 }
 
-fn exact_query_outcome(
-    requested: &str,
-    symbol: dbgscope::dbgeng::ExactSymbol,
-) -> (structured::LookupState, bool, Option<String>) {
-    if symbol.ambiguous {
-        (
-            structured::LookupState::Unavailable,
-            false,
-            Some(format!(
-                "exact symbol name `{requested}` is ambiguous; qualify it with a module or use a \
-                 pattern query"
-            )),
-        )
-    } else {
-        (structured::LookupState::Resolved, true, None)
+/// The addresses an exact name has, and whether the name is ambiguous. What the answer says besides
+/// its rows goes into `result`.
+///
+/// `found` is the debugger's answer, which is one address and does not always say that the name has
+/// more (`symname`). It comes first, and the others of `named`, every symbol of the name, after it.
+fn exact_addresses(
+    result: &mut structured::SymbolQueryResult,
+    found: dbgscope::dbgeng::ExactSymbol,
+    named: Result<Option<symname::Named>, symname::Unknown>,
+) -> (Vec<u64>, bool) {
+    let mut addresses = vec![found.offset];
+    match named {
+        Ok(named) => {
+            if let Some(named) = named {
+                result.truncated = !named.complete;
+                let others = named.addresses.into_iter();
+                addresses.extend(others.filter(|address| *address != found.offset));
+            }
+            if found.ambiguous && addresses.len() == 1 && !result.truncated {
+                result.error = Some(format!(
+                    "exact symbol name `{}` is ambiguous, and its other symbols were not found; \
+                     use a pattern query",
+                    result.requested
+                ));
+            }
+        }
+        Err(symname::Unknown::Stopped(why)) => result.stopped = Some(why),
+        Err(symname::Unknown::Failed(error)) => {
+            result.error = Some(format!(
+                "whether `{}` has other symbols is not known: {error}",
+                result.requested
+            ));
+        }
     }
+    if result.error.is_some() {
+        result.state = structured::LookupState::Unavailable;
+    }
+    result.complete = !result.truncated && result.stopped.is_none() && result.error.is_none();
+    let ambiguous = found.ambiguous || result.truncated || addresses.len() > 1;
+    (addresses, ambiguous)
 }
 
 fn nearest_symbol_start(address: u64, displacement: u64) -> Result<u64, String> {
@@ -9811,18 +9880,21 @@ fn symbols(
             match e.symbol_offset_bounded(&name, budget) {
                 Ok(read) => {
                     result.stopped = read.cut_short.map(halt_of);
-                    if let Some(symbol) = read.value {
-                        let (state, complete, error) = exact_query_outcome(&name, symbol);
-                        result.state = state;
-                        result.complete = complete;
-                        result.error = error;
-                        result.symbols.push(symbol_record(
-                            e,
-                            name,
-                            symbol.offset,
-                            None,
-                            symbol.ambiguous,
-                        ));
+                    if let Some(found) = read.value {
+                        let named = match result.stopped {
+                            Some(why) => Err(symname::Unknown::Stopped(why)),
+                            None => symname::symbols_of(
+                                e,
+                                &|| symbol_budget(deadline),
+                                &name,
+                                Some(found.offset),
+                            ),
+                        };
+                        let (addresses, ambiguous) = exact_addresses(&mut result, found, named);
+                        result.symbols = addresses
+                            .into_iter()
+                            .map(|at| symbol_record(e, name.clone(), at, None, ambiguous))
+                            .collect();
                     }
                     if result.stopped.is_some() {
                         result.state = structured::LookupState::Stopped;
@@ -14329,10 +14401,10 @@ impl Debuggee for BatchEngine<'_> {
         held_now(self.e, &self.started_on)
     }
 
-    fn run_to(&mut self, address: &str, timeout_ms: u32) -> Result<Ran, Failed> {
+    fn run_to(&mut self, address: &str, timeout_ms: u32, budget_ms: u32) -> Result<Ran, Failed> {
         // The typed half is dropped here, deliberately: a batch's product is its own report,
         // which renders every step into one narrative, and a step does not answer separately.
-        let output = run_to_address(self.e, address, timeout_ms)?;
+        let output = run_to_address(self.e, address, timeout_ms, budget_ms)?;
         Ok(Ran {
             output: output.text,
             interrupted: self.broken(),
@@ -16064,12 +16136,81 @@ fn cut_short_failure(why: Interruption, what: &str) -> Failed {
     }
 }
 
-fn run_to_address(e: &DebugEngine, address: &str, wait: u32) -> Result<Output, Failed> {
+/// How long the debugger may look for a name's other symbols before it is told to stop.
+///
+/// It took 0.2 s in `kernelbase` and 0.7 s in a symbol file of 260 MB. Told to stop, it still went
+/// through that file to its end, so a limit that a large file can reach saves no time and loses the
+/// answer.
+const NAME_LOOKUP: Duration = Duration::from_secs(30);
+
+/// [`symname::others_at`], told to stop at `deadline` or after [`NAME_LOOKUP`].
+fn others_of(
+    e: &DebugEngine,
+    location: &str,
+    address: Option<u64>,
+    deadline: Instant,
+) -> Result<Option<structured::OtherSymbols>, symname::Unknown> {
+    let deadline = deadline.min(Instant::now() + NAME_LOOKUP);
+    symname::others_at(e, &|| symbol_budget(deadline), location, address)
+}
+
+/// The failure for an address [`resolve`] could not read. Where it is the name of symbols that the
+/// debugger took none of, it says where they are.
+fn unresolved(e: &DebugEngine, address: &str, deadline: Instant) -> Failed {
+    let others = others_of(e, address, None, deadline).ok().flatten();
+    Failed::from(told_unresolved(address, others.as_ref()))
+}
+
+fn told_unresolved(address: &str, others: Option<&structured::OtherSymbols>) -> String {
+    let mut out = format!("could not resolve address `{address}`");
+    if let Some(others) = others {
+        out.push_str(&format!(
+            ": its name has {}, and the debugger took none of them. Give the address of the one \
+             you mean.",
+            symbols_at(others, false)
+        ));
+    }
+    out
+}
+
+/// What a run says of the other symbols of its name, as the lookup of them went. An interrupt of
+/// that lookup was meant for the run, which is then not begun.
+fn others_for_a_run(
+    found: Result<Option<structured::OtherSymbols>, symname::Unknown>,
+) -> Result<Option<structured::OtherSymbols>, Failed> {
+    match found {
+        Ok(others) => Ok(others),
+        Err(symname::Unknown::Stopped(structured::WalkHalt::Interrupted)) => {
+            Err(Failed::categorised(
+                structured::ErrorCategory::Interrupted,
+                "interrupted before the run began, so the target has not moved",
+            ))
+        }
+        Err(_) => Ok(Some(symname::NOT_KNOWN)),
+    }
+}
+
+/// Runs the target until it gets to `address`, for at most `wait` ms.
+///
+/// `within`, also in ms, is what the run and the lookup of the other symbols `address` names have
+/// together: a step of a batch has to end by then. The lookup is told to stop at half of it, and the
+/// run gets what is left.
+fn run_to_address(
+    e: &DebugEngine,
+    address: &str,
+    wait: u32,
+    within: u32,
+) -> Result<Output, Failed> {
+    let within = Duration::from_millis(u64::from(within));
     let target = address
         .strip_prefix("0x")
         .and_then(|hex| u64::from_str_radix(hex, 16).ok())
         .or_else(|| resolve(e, address))
-        .ok_or_else(|| format!("could not resolve address `{address}`"))?;
+        .ok_or_else(|| unresolved(e, address, Instant::now() + within / 2))?;
+    // Before the run, because a target that ends takes its modules with it.
+    let began = Instant::now();
+    let other_symbols = others_for_a_run(others_of(e, address, Some(target), began + within / 2))?;
+    let wait = wait.min(walk_budget_ms(began + within, Instant::now()).unwrap_or(1));
     let res = e.run_to_address(target, wait).map_err(engine_failed)?;
     query::invalidate_allocator_snapshots();
     let mut msg = match res.outcome {
@@ -16113,6 +16254,9 @@ fn run_to_address(e: &DebugEngine, address: &str, wait: u32) -> Result<Output, F
         msg = appended(msg, Some(replay_note(why, landing)));
         msg.push('\n');
     }
+    if let Some(others) = &other_symbols {
+        msg.push_str(&told_others(others, true, NOT_RUN_TO));
+    }
     if !res.output.trim().is_empty() {
         msg.push_str("---- debugger output ----\n");
         msg.push_str(&res.output);
@@ -16136,6 +16280,7 @@ fn run_to_address(e: &DebugEngine, address: &str, wait: u32) -> Result<Output, F
             target: structured::addr(target),
             stopped_at: stopped_at.map(structured::addr),
             timeout_ms: wait,
+            other_symbols,
             replay: res.replay.map(structured::ReplayLanding::from),
             output: res.output,
         },
@@ -27734,6 +27879,71 @@ mod tests {
         assert!(!out.contains("symbol"), "nothing to say: {out}");
     }
 
+    /// A run to a name that other symbols have says where those are, and that it was not to them. A
+    /// batch looks for the verdict in the same text and ignores case, so none of its words are used.
+    #[test]
+    fn a_run_to_a_name_with_other_symbols_says_where_they_are() {
+        let told = |addresses: &[&str], complete| {
+            let others = structured::OtherSymbols {
+                addresses: addresses.iter().map(|at| at.to_string()).collect(),
+                complete,
+            };
+            let out = told_others(&others, true, NOT_RUN_TO);
+            for word in ["verdict", "hit", "stopped", "timeout", "gone"] {
+                assert!(!out.to_lowercase().contains(word), "{word}: {out}");
+            }
+            out
+        };
+        let out = told(&["0x1000"], true);
+        assert!(out.contains("1 other symbol, at 0x1000."), "{out}");
+        assert!(out.contains("to none of them"), "{out}");
+        let out = told(&["0x1000", "0x2000"], false);
+        assert!(
+            out.contains("at least 2 other symbols, at 0x1000, 0x2000."),
+            "{out}"
+        );
+        assert!(told(&[], false).contains("not known"));
+    }
+
+    /// An interrupt while a run's name is looked up is to stop the run, so there is none. A lookup
+    /// that ran out of time, or failed, is no reason not to run: the answer says it is not known.
+    #[test]
+    fn a_run_whose_lookup_was_interrupted_is_not_begun() {
+        let halted = |why| others_for_a_run(Err(symname::Unknown::Stopped(why)));
+        let failed = halted(structured::WalkHalt::Interrupted).expect_err("no run");
+        assert_eq!(
+            failed.category,
+            Some(structured::ErrorCategory::Interrupted)
+        );
+        for not_known in [
+            halted(structured::WalkHalt::Deadline),
+            others_for_a_run(Err(symname::Unknown::Failed(DbgEngError::InvalidCommand))),
+        ] {
+            let told = not_known.ok().flatten().expect("says that it is not known");
+            assert!(told.addresses.is_empty() && !told.complete, "{told:?}");
+        }
+        assert!(others_for_a_run(Ok(None)).is_ok_and(|others| others.is_none()));
+    }
+
+    /// The debugger resolves no name it finds at several addresses, and says nothing of the reason.
+    #[test]
+    fn a_name_that_did_not_resolve_says_where_its_symbols_are() {
+        assert_eq!(
+            told_unresolved("nosuch!name", None),
+            "could not resolve address `nosuch!name`"
+        );
+        let several = structured::OtherSymbols {
+            addresses: vec!["0x1000".into(), "0x2000".into()],
+            complete: true,
+        };
+        let out = told_unresolved("fixture!local", Some(&several));
+        assert!(
+            out.contains("2 symbols in a loaded module, at 0x1000, 0x2000,"),
+            "{out}"
+        );
+        assert!(out.contains("took none of them"), "{out}");
+    }
+
     /// Cut short and **resolved**: the location got an address, so the only thing to say is not to
     /// ask again.
     ///
@@ -29324,29 +29534,111 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_ambiguous_exact_symbol_is_a_row_but_not_a_complete_answer() {
-        let (state, complete, error) = exact_query_outcome(
-            "SharedName",
-            dbgscope::dbgeng::ExactSymbol {
-                offset: 0x1234,
-                ambiguous: true,
-            },
-        );
-        assert_eq!(state, structured::LookupState::Unavailable);
-        assert!(!complete);
-        assert!(error.is_some_and(|error| error.contains("ambiguous") && error.contains("module")));
+    /// An exact symbol query before it has an answer.
+    fn exact_query(name: &str) -> structured::SymbolQueryResult {
+        structured::SymbolQueryResult {
+            query: structured::SymbolQueryKind::Exact,
+            requested: name.into(),
+            state: structured::LookupState::Resolved,
+            symbols: Vec::new(),
+            truncated: false,
+            complete: true,
+            error: None,
+            stopped: None,
+            context: test_context(),
+            restoration: test_restoration(),
+        }
+    }
 
-        let (state, complete, error) = exact_query_outcome(
-            "fixture!UniqueName",
-            dbgscope::dbgeng::ExactSymbol {
-                offset: 0x5678,
-                ambiguous: false,
-            },
+    /// Every symbol of the name is answered with, the one the debugger found first. It can find one
+    /// and not say that there are more, as with the stub `kernelbase!RegOpenKeyExW` names.
+    #[test]
+    fn an_exact_name_is_answered_with_every_symbol_it_has() {
+        for (ambiguous, named, complete, expected) in [
+            (false, vec![0x2000], true, (vec![0x2000], false)),
+            (
+                false,
+                vec![0x1000, 0x2000],
+                true,
+                (vec![0x2000, 0x1000], true),
+            ),
+            (
+                true,
+                vec![0x1000, 0x2000, 0x3000],
+                true,
+                (vec![0x2000, 0x1000, 0x3000], true),
+            ),
+            // The list does not have the debugger's own, which is still one of its symbols.
+            (false, vec![0x1000], true, (vec![0x2000, 0x1000], true)),
+            // Cut, so there may be others even where all that was read is at one address.
+            (false, vec![0x2000], false, (vec![0x2000], true)),
+        ] {
+            let found = dbgscope::dbgeng::ExactSymbol {
+                offset: 0x2000,
+                ambiguous,
+            };
+            let mut result = exact_query("fixture!Shared");
+            let all = symname::Named {
+                pattern: "fixture![S]hared".into(),
+                addresses: named.clone(),
+                complete,
+            };
+            let answered = exact_addresses(&mut result, found, Ok(Some(all)));
+            assert_eq!(answered, expected, "{named:x?}");
+            assert_eq!(result.state, structured::LookupState::Resolved);
+            assert_eq!(
+                (result.complete, result.truncated),
+                (complete, !complete),
+                "{named:x?}"
+            );
+            assert!(result.error.is_none(), "{:?}", result.error);
+        }
+    }
+
+    /// The debugger's own answer is kept whatever becomes of the lookup of the others, and the
+    /// answer is not called complete where that did not tell.
+    #[test]
+    fn an_exact_name_whose_other_symbols_are_not_known_is_not_a_complete_answer() {
+        let answered = |ambiguous, named| {
+            let mut result = exact_query("fixture!Shared");
+            let found = dbgscope::dbgeng::ExactSymbol {
+                offset: 0x2000,
+                ambiguous,
+            };
+            let rows = exact_addresses(&mut result, found, named);
+            assert_eq!(rows, (vec![0x2000], ambiguous));
+            result
+        };
+
+        // No such name to the lookup that lists them, and one symbol is all the debugger found.
+        let result = answered(false, Ok(None));
+        assert!(result.complete && result.error.is_none());
+        assert_eq!(result.state, structured::LookupState::Resolved);
+
+        // Here it found several.
+        let result = answered(true, Ok(None));
+        assert_eq!(result.state, structured::LookupState::Unavailable);
+        assert!(!result.complete);
+        let error = result.error.expect("says why");
+        assert!(
+            error.contains("ambiguous") && error.contains("pattern"),
+            "{error}"
         );
-        assert_eq!(state, structured::LookupState::Resolved);
-        assert!(complete);
-        assert!(error.is_none());
+
+        let stopped = symname::Unknown::Stopped(structured::WalkHalt::Deadline);
+        let result = answered(false, Err(stopped));
+        assert_eq!(result.stopped, Some(structured::WalkHalt::Deadline));
+        assert!(!result.complete && result.error.is_none());
+
+        let failed = symname::Unknown::Failed(DbgEngError::InvalidCommand);
+        let result = answered(false, Err(failed));
+        assert_eq!(result.state, structured::LookupState::Unavailable);
+        assert!(!result.complete);
+        assert!(
+            result
+                .error
+                .is_some_and(|error| error.contains("not known"))
+        );
     }
 
     #[test]
@@ -29409,8 +29701,6 @@ mod tests {
     fn symbol_text_carries_the_resolved_rows() {
         let report = structured::SymbolQueryResult {
             query: structured::SymbolQueryKind::Nearest,
-            requested: "driver!Dispatch+4".into(),
-            state: structured::LookupState::Resolved,
             symbols: vec![structured::SymbolRecord {
                 name: "driver!Dispatch".into(),
                 address: "0xfffff80100001230".into(),
@@ -29419,12 +29709,7 @@ mod tests {
                 coordinate: None,
                 attribution_error: None,
             }],
-            truncated: false,
-            complete: true,
-            error: None,
-            stopped: None,
-            context: test_context(),
-            restoration: test_restoration(),
+            ..exact_query("driver!Dispatch+4")
         };
 
         let text = render_symbol_query(&report);
@@ -29520,8 +29805,33 @@ mod tests {
     ) -> structured::Disassembly {
         structured::Disassembly {
             start: "0xfffff8013c65bca8".to_string(),
+            other_symbols: None,
             instructions,
             stopped_early,
+        }
+    }
+
+    /// Code found by a name that another function has too may not be the code that was meant. That is
+    /// said whether or not anything could be disassembled there.
+    #[test]
+    fn a_listing_says_where_the_other_symbols_of_its_name_are() {
+        let row = instruction("0xfffff8013c65bca8", Some("0x25bca8"), "ret");
+        for instructions in [vec![row], Vec::new()] {
+            let mut listed = disassembly(instructions, false);
+            let text = render_disassembly(&listed);
+            assert!(!text.contains("symbol"), "nothing to say: {text}");
+            listed.other_symbols = Some(structured::OtherSymbols {
+                addresses: vec!["0xfffff8013c700000".to_string()],
+                complete: true,
+            });
+            let text = render_disassembly(&listed);
+            assert!(
+                text.ends_with(
+                    "\nThe name given has 1 other symbol, at 0xfffff8013c700000. This is the code \
+                     of none of them: to see one, give its address.\n"
+                ),
+                "{text}"
+            );
         }
     }
 

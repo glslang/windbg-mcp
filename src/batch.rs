@@ -878,8 +878,9 @@ pub trait Debuggee {
     fn command(&mut self, command: &str, budget_ms: u32) -> Result<Ran, Failed>;
     /// Run a command that moves the target, waiting up to `timeout_ms` for the next stop.
     fn resume(&mut self, command: &str, timeout_ms: u32) -> Result<Ran, Failed>;
-    /// Run to `address` and report a verdict.
-    fn run_to(&mut self, address: &str, timeout_ms: u32) -> Result<Ran, Failed>;
+    /// Run to `address` and report a verdict, waiting up to `timeout_ms` for the run and taking no
+    /// more than `budget_ms` for that and for looking up the name it was given.
+    fn run_to(&mut self, address: &str, timeout_ms: u32, budget_ms: u32) -> Result<Ran, Failed>;
     /// Hex-dump `size` bytes at `address`, self-aborting after `budget_ms`.
     ///
     /// `budget_ms` bounds *a read*, not a command, and it is passed for the reason
@@ -1771,7 +1772,7 @@ fn run_step(
         StepAction::RunTo {
             address,
             timeout_ms,
-        } => d.run_to(address, wait_ms(*timeout_ms)),
+        } => d.run_to(address, wait_ms(*timeout_ms), budget_ms),
         StepAction::Eval { expr } => d.command(&format!("? {expr}"), budget_ms),
         StepAction::ReadMemory { address, size } => d.read_memory(address, *size, budget_ms),
         // Through the same constructors the pool *tools* use, so a step and a tool cannot drift
@@ -2761,8 +2762,15 @@ mod tests {
         fn resume(&mut self, command: &str, _timeout_ms: u32) -> Result<Ran, Failed> {
             self.answer_run(command)
         }
-        fn run_to(&mut self, address: &str, _timeout_ms: u32) -> Result<Ran, Failed> {
-            self.answer_run(&format!("run to {address}"))
+        fn run_to(
+            &mut self,
+            address: &str,
+            timeout_ms: u32,
+            budget_ms: u32,
+        ) -> Result<Ran, Failed> {
+            self.answer_run(&format!(
+                "run to {address} for {timeout_ms}ms within {budget_ms}ms"
+            ))
         }
         fn read_memory(&mut self, address: &str, size: u32, budget_ms: u32) -> Result<Ran, Failed> {
             // The budget is in the call text for the reason `pool`'s is: a read is bounded now
@@ -4947,6 +4955,32 @@ mod tests {
              link is the one step that can outrun the bound a teardown is waiting on: {:?}",
             d.calls
         );
+    }
+
+    /// A run step has what the *batch* has left for all it does, and not for the run alone: it looks
+    /// up the other symbols of the name it was given first.
+    #[test]
+    fn a_run_step_is_given_what_the_batch_has_left_beside_its_own_wait() {
+        let mut d = stopped()
+            .slow("first", Ok(""), Duration::from_secs(25))
+            .on("run to ", Ok("VERDICT: HIT"));
+        let run_to = |timeout_ms| {
+            step(StepAction::RunTo {
+                address: "nt!NtCreateFile".to_string(),
+                timeout_ms,
+            })
+        };
+        let batch = op(
+            vec![cmd("first step"), run_to(Some(2_000)), run_to(None)],
+            vec![],
+        );
+
+        // 60s budget, 30s reserved → the steps have 30s, and the first one spends 25 of them.
+        let report = run(&mut d, &batch, BUDGET);
+
+        assert!(report.committed(), "{}", render(&report));
+        assert!(d.ran("for 2000ms within 5000ms"), "{:?}", d.calls);
+        assert!(d.ran("for 5000ms within 5000ms"), "{:?}", d.calls);
     }
 
     /// A `{{name}}` is resolved in a pool tag as well as in an address — no field of a step is a

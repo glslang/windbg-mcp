@@ -93,7 +93,6 @@ reopen it). An unmarked line is simply open.
 - [Item 147](#147-windbg-mcp-edits-to-an-untracked-file-do-not-move-the-build-identity) — [windbg-mcp] Edits to an untracked file do not move the build identity
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
-- [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols) — [windbg-mcp] Other tools still take a name for one of its symbols
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
 - [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--only-arm64-is-left) — [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left — **half landed**
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
@@ -2533,27 +2532,6 @@ taken for one that lacks the name.
 
 **Where it picks up:** `set_breakpoint` in `src/worker.rs`, where `symname::others_at` is asked.
 
-## 157. [windbg-mcp] Other tools still take a name for one of its symbols
-
-**Repo:** `windbg-mcp`. **Origin:** closing item 149, 2026-12-31, which covered `ttd_calls` and the two
-tools that set a breakpoint.
-
-Asked about `kernelbase!RegOpenKeyExW` on a recording that calls it twice, on Windows 11 build 26300:
-
-- `run_to_address` ran past both calls to the end of the recording, and answered `stopped_elsewhere`.
-  Given the function's address it stopped at the first.
-- `symbols` with an exact name gave the stub's address with `ambiguous: false`. `evaluate` gave that
-  address too, and `disassemble` showed the stub.
-- `dx` with `@$cursession.TTD.Calls("kernelbase!RegOpenKeyExW").Count()` counted none.
-
-**What would close it:** `run_to_address` saying in its answer where the name's other symbols are, as
-`set_breakpoint` does in `other_symbols`, and `symbols` listing every symbol of an exact name, since
-it is what a caller asks when an answer looks wrong. `symname::symbols_of` finds them. The expression
-given to `dx` is the caller's own, and the shipped TTD skill says to write a pattern there.
-
-**Where it picks up:** `run_to_address` in `src/worker.rs`, which the `run_to` step of `debug_batch` calls
-too.
-
 ## 158. [dbgscope] Asking for a 32-bit function's calls can end the session
 
 **Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs built to pass
@@ -2780,8 +2758,8 @@ they were held to. Item 153 — now in [`DONE.md`](./DONE.md) — came from clos
 recording check leaves `unresolved` was counted.
 
 Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_calls` hands to TTD and
-reads back, and two things that stay as they were for a name with several symbols or with none. Items 154
-and 155 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
+reads back, and two things that stay as they were for a name with several symbols or with none. Items 154,
+155 and 157 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
 the programs built to measure what TTD gives of a call ended the session, a function that threw was said to
 have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left.
 
