@@ -579,9 +579,7 @@
   `return_value`. Calls that end in a jump to one another share those as well, and they did return.
   `FOLLOWUPS.md` item 159.
 - **In a recording of a 32-bit x86 program, asking for the calls to a function that takes long
-  structures by value can end the session**, then or later, through `ttd_calls` and `dx` alike: TTD
-  writes past the memory it keeps such a call in. One structure of 32 bytes is enough, and so are two
-  of 16. `FOLLOWUPS.md` item 158.
+  structures by value can end the session**, through `ttd_calls` and `dx` alike. `FOLLOWUPS.md` item 158.
 - **One command at a time per session.** Sessions run concurrently, but each one is a single engine
   processing operations serially, so a call against a busy session waits its turn. Issue tool calls
   for a given session **sequentially — await each result before sending the next**: the server does
