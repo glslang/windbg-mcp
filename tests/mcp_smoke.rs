@@ -8683,7 +8683,7 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
     let mut server = Server::started();
     let matching = server.open_session(
         "launch",
-        json!({ "command_line": format!("\"{}\"", fixtures.with_pdb.display()) }),
+        json!({ "command_line": format!("\"{}\" größe жук", fixtures.with_pdb.display()) }),
         TARGET_STEP,
     );
     let (trace, frame) = w2_fixture_frame(&mut server, &matching, true);
@@ -8737,6 +8737,31 @@ fn symbolic_inspection_degrades_explicitly_without_a_private_pdb() {
             "{evaluated}"
         );
     }
+    let refused = server.tool_data(
+        "evaluate",
+        json!({ "session_id": &matching, "expression": "1 2" }),
+        TARGET_STEP,
+    );
+    assert_eq!(refused["state"], "unavailable", "{refused}");
+    assert_eq!(
+        refused["error"], r#"invalid expression: "2" is left over after "1""#,
+        "{refused}"
+    );
+
+    // A command with text that is not ASCII, and then one that prints the program's command line.
+    let text = server.tool_text(
+        "execute",
+        json!({
+            "session_id": &matching,
+            "command": r#"? $spat("größe жук", "gr??e ???"); .printf "%mu\n", poi(poi(@$peb+20)+78)"#
+        }),
+        TARGET_STEP,
+    );
+    assert!(text.contains(": 1 ="), "the debugger was given {text}");
+    assert!(
+        text.contains("w2fixture.exe\" größe жук"),
+        "the debugger printed {text}"
+    );
 
     let exact = server.tool_data(
         "symbols",

@@ -97,6 +97,9 @@ reopen it). An unmarked line is simply open.
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
 - [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return) — [dbgscope] A call that an exception left is given the next call's return
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
+- [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
+- [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
+- [Item 163](#163-dbgscope-the-breakpoint-tools-fail-on-a-recording-after-a-seek) — [dbgscope] The breakpoint tools fail on a recording after a seek
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2630,6 +2633,73 @@ with it, and passed both times.
 **Where it picks up:** `Server::spawn_with_args` in `tests/mcp_smoke.rs`, which starts the servers of these
 tests.
 
+## 161. [dbgscope] Names and paths that are not ASCII are still misread
+
+**Repo:** `dbgscope`. **Origin:** moving commands and what they print to the debugger's wide calls,
+2027-01-01 ([dbgscope#225](https://github.com/glslang/dbgscope/pull/225)).
+
+dbgscope still hands some of its text to narrow DbgEng calls as UTF-8, and they read it in the system's
+code page. What others give back in that code page it reads as UTF-8. Measured on a recording of a program
+with functions called `größe_40` and `жук_40`:
+
+- `backtrace` gave the frame as `high!gr��e_40`. `symbols` asks through wide calls, and had the name right.
+- With the program's symbols in a folder called `größe`, the symbol path was set to `grÃ¶ÃŸe`, and they
+  were not found.
+
+These are narrow too: `.reload`, the name of a module, a type or a field, a breakpoint's expression and
+command, disassembly, and the path of a module's symbol file.
+
+**What would close it:** the wide variant of each call. DbgEng has one for every one of these.
+
+**Why deferred:** each loses its own text and no other, where what a command printed was lost by the piece,
+and there are about twenty of them.
+
+**Where it picks up:** the users of `CString::new`, `read_engine_string` and `nul_terminated` in dbgscope's
+`src/dbgeng.rs`.
+
+## 162. [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
+
+**Repo:** `windbg-mcp` and `dbgscope`. **Origin:** keeping breaks from TTD in `ttd_calls`, 2027-01-01
+([dbgscope#225](https://github.com/glslang/dbgscope/pull/225)).
+
+`dx` and `execute` run under a time limit, at which the debugger is sent a break, as it is for an
+`interrupt`. One that comes while TTD looks for the functions of `@$cursession.TTD.Calls("mix!*")` ends
+the engine's process with `0xC0000409`. TTD throws an exception where it reads the symbols that a wildcard
+matches, in `SymbolAddressCache::LookupFailureValue`, and nothing catches it.
+
+With TTD 1.11.617.0 and limits at random moments up to 0.7 s, 25 of 54 runs ended so for a test program
+`mix` with its PDB beside it, and the latest limit to do it was 0.53 s. For `ntdll!*` none of 54 did, and
+for one function's name none of 76. Nor did any of 54 that asked for `TTD.Memory`.
+
+`ttd_calls` and the tools built on it let no break through to TTD.
+
+**What would close it:** a `dx` for calls that outlives an interrupt at any moment. Holding breaks back for
+the whole expression would do it, and then nothing could stop one that runs for minutes. So would TTD
+catching its own exception, which is for Microsoft to fix.
+
+**Why deferred:** `ttd_calls` is the tool for calls, and a break has to come early in a `dx` to do this.
+
+**Where it picks up:** `execute_command_bounded_inner` in dbgscope's `src/dbgeng.rs`, which sends the break
+at the limit, and `hold_breaks` beside it.
+
+## 163. [dbgscope] The breakpoint tools fail on a recording after a seek
+
+**Repo:** `dbgscope`. **Origin:** trying a breakpoint on a name that is not ASCII, 2027-01-01.
+
+After `goto_position` in a recording, `breakpoints` answers *"reading breakpoint at index 0 failed: No such
+interface supported (0x80004002)"*. With one breakpoint set it says so of index 1, and does not list it.
+`clear_breakpoints` fails in the same way, and clears nothing. `set_breakpoint` sets its breakpoint and says
+that the list could not be read. `bl` works all along, and the tools do after the next `go`. It was so on
+x64 and x86, and with an older build as well.
+
+After a seek the engine counts one breakpoint more than `bl` lists, and does not hand it out.
+
+**What would close it:** passing over an index that the engine answers with `E_NOINTERFACE`.
+
+**Why deferred:** it came up during other work.
+
+**Where it picks up:** `DebugEngine::breakpoints` in dbgscope's `src/dbgeng.rs`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2669,6 +2739,9 @@ reads back, and two things that stay as they were for a name with several symbol
 and 155 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
 the programs built to measure what TTD gives of a call ended the session, a function that threw was said to
 have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left.
+
+Items 161-163 came from work on item 158 on 2027-01-01, when calls to functions with names that are not
+ASCII were listed, and such listings were stopped at random moments.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

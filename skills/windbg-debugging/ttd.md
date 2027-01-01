@@ -76,7 +76,8 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   `dx` gives every value as TTD has it, right or wrong, and 0 for what a call with no return
   returned. Reading a 128-bit integer there, through `Parameters` or `ReturnValue`, can end the
   session. In a recording of a 32-bit program, so can listing the calls to a function that takes long
-  structures by value, from `ttd_calls` as well as from `dx`.
+  structures by value, from `ttd_calls` as well as from `dx`. And during a `dx` for the calls to a
+  wildcard, so can an `interrupt` or the time limit, which `ttd_calls` is safe from.
   Two functions of a module can have one name. `ttd_calls` finds the calls to both, and `dx` only to
   the one the debugger picks, so there put the first letter in brackets:
   `kernelbase![R]egOpenKeyExW`.
