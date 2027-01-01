@@ -218,6 +218,7 @@ reads — so the entry records the split as it was measured.
 - [Item 154](#154-dbgscope-one-call-with-a-double-argument-fails-the-whole-ttd_calls-query--done-2026-12-31-dbgscope222) — [dbgscope] One call with a `double` argument fails the whole `ttd_calls` query — done (2026-12-31, dbgscope#222)
 - [Item 155](#155-dbgscope-a-pattern-given-to-ttd_calls-can-run-a-debugger-command--done-2027-01-01-dbgscope224) — [dbgscope] A pattern given to `ttd_calls` can run a debugger command — done (2027-01-01, dbgscope#224)
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols--done-2027-01-01) — [windbg-mcp] Other tools still take a name for one of its symbols — done (2027-01-01)
+- [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build--done-2027-01-01) — [windbg-mcp] The tests leave a copy of every symbol file they build — done (2027-01-01)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -13059,3 +13060,49 @@ batch's step with too little time for the lookup still ran, and said that the ot
 a name still answers for that one and does not mention the others. Those are `xrefs_to`,
 `reachable_from_dispatch`, `ioctl_map`, `walk_memory`, `inspect_type`, `symbols` asked for the nearest, and
 the `eval` step of `debug_batch`. So does a name inside a `dx` expression. `docs/limitations.md` says so.
+
+## 160. [windbg-mcp] The tests leave a copy of every symbol file they build — **done** (2027-01-01)
+
+**What it was filed for.** Some of the smoke tests build a small program to debug, and delete its folder at
+the end. By then the debugger had copied the program's PDB into its symbol store, and nothing deleted the
+copy. One run with the dump and TTD tiers on left 20 of them, 49.6 MB, and the x64 bench had collected 441,
+0.99 GB.
+
+**Why it happened.** With no symbol path the debugger uses `srv*`, which it expands to
+`cache*;SRV*https://msdl.microsoft.com/download/symbols`. That `cache*` is the `sym` folder beside the
+server. With a `cache*` in the path the debugger copies the PDB of every program it is given there, and
+reads the copy. With a path that names a store, or only a server, it reads the PDB where it is.
+
+**What landed:**
+
+- **The tests' servers start with the symbol path the tests already had for a kernel's symbols**
+  (`server_command` and `symbol_path` in `tests/mcp_smoke.rs`). It keeps what it downloads in
+  `target\release\sym`, where a release build does too. The entry had proposed `target\debug\sym`, and the
+  tests would have gone on with two stores. A shell that has an `_NT_SYMBOL_PATH` keeps it, and whether
+  copies are made is then up to that path.
+- **`a_program_a_test_builds_leaves_no_copy_of_its_symbols`** holds them to it: the debugger has to read the
+  PDB in the folder the test built it in. It fails without the change.
+- **What the comments and `docs/smoke-test.md` said of a `cache*` without a folder is corrected.** It is not
+  skipped, and what is downloaded goes there.
+
+**How it was checked**, 2027-01-01, on ARM64 Windows 11 with engine 10.0.29617.1000 and no symbol path set.
+All the smoke tests, with the dump and TTD tiers on, left 14 of these copies before the change, 44.8 MB, and
+none after it. They passed both times. The new test also ran with engine files as CI has them on ARM64:
+Windows' own `dbgeng.dll`, and the `dbghelp.dll` and `symsrv.dll` of the Debugging Tools. With those too it
+failed without the change.
+
+**What measuring found:**
+
+- **The 32-bit worker had a store of its own**, `target\debug\x86\sym`, and downloaded again what the other
+  store had. A first run kept about 340 MB in the two, with the copies, and keeps about 260 MB in the one.
+- **The retry of a failed download ([#457](https://github.com/glslang/windbg-mcp/issues/457)) does not need
+  a second path.** It appends the tests' path before it asks again, and the server now has that one already.
+  With a local symbol server that was down for the first ask, the second one got the PDB, whether the
+  server had answered 404, 503 or nothing, and with the path as it was before too.
+
+**What was not.** Nothing was run on x64 by hand; CI runs the new test there. The eight TTD tests of 32-bit
+programs need an x64 host and were skipped. They build their program in the same way, and the same servers
+read it.
+
+**Left over:** the tests no longer use a checkout's `target\debug\sym` and `target\debug\x86\sym`, so both
+can be deleted.

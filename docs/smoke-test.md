@@ -24,6 +24,10 @@ connected MCP client holds a lock on (see [`CLAUDE.md`](../.claude/CLAUDE.md)). 
 adding the debugger tier takes it to ~60s, most of it two tests waiting out real timers — a lease
 grace, and a call staying silent long enough to have to report that it is still running.
 
+**What a run downloads from Microsoft's symbol server it keeps in `target\release\sym`**, where a
+release build with no symbol path keeps its own. In a shell that has an `_NT_SYMBOL_PATH` the servers use
+that instead. `WINDBG_MCP_SMOKE_SYMBOLS` replaces the path the tests have of their own.
+
 **The pass count is the same either way**, because each gate is inside its own test: `cargo test
 --test mcp_smoke` reports the same number passed with the tier off as with it on — 159 on
 2026-10-25 (150 on 2026-10-13, 114 on 2026-09-17), against ~7s and ~66s respectively, but it moves whenever a test is
@@ -234,10 +238,10 @@ check red. That is not hypothetical: on 2026-10-05 the **x64** entry, the one do
 having the symbol half, printed exactly one stand-down. `nt` resolved no PDB for one checked-in dump
 while another resolved its own in the same run, and no read-gate stood down at all, so `symsrv.dll`
 was being read the whole time; re-running the job unchanged passed. It blocked a `rmcp` bump. Between
-asks `ensure_kernel_symbols` appends `symbol_path()` — a `srv*` spec naming a downstream directory,
-where the engine's ambient default expands to a `cache*` that names none and is therefore skipped,
-reading as an absent PDB — and forces `.reload /f nt`. The last ask waits `SYMBOL_FETCH_BACKOFF`
-first, and the first refetch does not, not being a repeat of anything.
+asks `ensure_kernel_symbols` appends `symbol_path()` and forces `.reload /f nt`. The reload is what
+asks the store again; the path is for a shell that has an `_NT_SYMBOL_PATH` of its own, since without
+one the server was started with it. The last ask waits `SYMBOL_FETCH_BACKOFF` first, and the first
+refetch does not, one failed request being no sign that the store is down.
 
 **It runs once per session, straight after the open, and the gates stay pure reads** — which is a
 correction to the first version of this, where the retry lived *inside* the gates. A predicate with a
@@ -974,12 +978,11 @@ directory reports every device as **not found**, which is a sentence about the c
 and says nothing about the dump.
 
 So what it checks is the refusal's **category**, and the wording deliberately not. Measured
-2026-09-12: this tier's worker reads the sample with symbol path `srv*` and no cache, so `nt` loads
-with **no symbols** and the walk is turned away before the globals are ever reached -- it cannot
-locate `_OBJECT_DIRECTORY_ENTRY`. A bench whose symbols resolve gets past that and is refused at the
-unreadable globals instead, with different and equally correct prose. Both are `debugger`, which is
-the half that matters: `invalid_argument` is what "that device is not in that directory" would
-carry, and it sends a reader to check a name that was correct.
+2026-09-12, where `nt` had loaded with **no symbols**: the walk is turned away before the globals are
+ever reached -- it cannot locate `_OBJECT_DIRECTORY_ENTRY`. A bench whose symbols resolve gets past
+that and is refused at the unreadable globals instead, with different and equally correct prose. Both
+are `debugger`, which is the half that matters: `invalid_argument` is what "that device is not in that
+directory" would carry, and it sends a reader to check a name that was correct.
 
 That split is *also* pinned as a unit test (`a_namespace_refusal_says_whose_fault_it_is`), because
 this tier cannot reach it -- the walk fails earlier here, and a live kernel answers rather than
@@ -1044,6 +1047,10 @@ processes, so they need real ones:
   stay unchanged, the next open must inherit it, and a session-only override must not replace it.
   Clearing the remembered setting then sends a final open back to its ambient DbgEng path. Empty
   temporary directories prove the routing with no symbol server, matching PDB, or network.
+- *A program that a test builds leaves no copy of its symbols.* `FOLLOWUPS.md` item 160. The debugger
+  has to read the PDB in the folder the test built it in and later deletes. A copy in a symbol store
+  would stay, one more with every run. It prints `SKIPPED` in a shell that has a symbol path of its
+  own, which may ask for copies.
 - *A kernel attach that never connects costs one session.* An `attach_kernel` at a dead port parks
   exactly as a guest that is not in debug mode would; the test then opens a dump **while it is
   parked** (the regression test for [#61](https://github.com/glslang/windbg-mcp/issues/61)) and

@@ -939,6 +939,19 @@ const NATIVE_SAMPLE: KernelSample = KernelSample {
 
 // ---- harness ------------------------------------------------------------------
 
+/// The server under test, with the environment [`Server`] and [`Listener`] start it in.
+fn server_command() -> Command {
+    let mut command = Command::new(EXE);
+    // Deterministic logging regardless of the developer's shell.
+    command.env("RUST_LOG", "info");
+    // The tests' own symbol path, unless the shell has one. With none the debugger would keep a copy
+    // of the PDB of every program a test builds (see [`SYMBOL_CACHE`]).
+    if std::env::var_os(SYMBOL_PATH_ENV).is_none_or(|path| path.is_empty()) {
+        command.env(SYMBOL_PATH_ENV, symbol_path());
+    }
+    command
+}
+
 /// A spawned server plus a line-oriented JSON-RPC client for it.
 struct Server {
     child: Child,
@@ -967,14 +980,12 @@ impl Server {
     /// it: the surface is a startup decision, so the only way to test what a narrowed one serves is
     /// to start one.
     fn spawn_with_args(env: &[(&str, &str)], args: &[&str]) -> Self {
-        let mut command = Command::new(EXE);
-        command.args(args);
+        let mut command = server_command();
         command
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Deterministic logging regardless of the developer's shell.
-            .env("RUST_LOG", "info");
+            .stderr(Stdio::piped());
         for (key, value) in env {
             command.env(key, value);
         }
@@ -6066,7 +6077,7 @@ impl Listener {
         let addr = format!("127.0.0.1:{}", free_port());
         // Distinct per listener, so a token left in a stray process cannot reach this one.
         let token = format!("smoke-{}-{addr}", std::process::id());
-        let mut command = Command::new(EXE);
+        let mut command = server_command();
         command
             .arg("--listen")
             .arg(&addr)
@@ -6074,7 +6085,6 @@ impl Listener {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env("RUST_LOG", "info")
             .env("WINDBG_MCP_LISTEN_TOKEN", &token);
         for (key, value) in env {
             command.env(key, value);
@@ -13718,11 +13728,9 @@ const SYMBOL_FETCH_ATTEMPTS: usize = 3;
 
 /// How long to wait before asking a store that has already refused twice.
 ///
-/// Only the **last** ask waits, and that asymmetry is the point: the first refetch is not a repeat
-/// of anything, since it appends a path the engine did not have (see [`refetch_kernel_symbols`]),
-/// so pausing before it would buy a slower run and nothing else. The one after it is the same
-/// question asked twice, and a store that answered an error immediately will answer it immediately
-/// again.
+/// Only the **last** ask waits. The first refetch follows at once: one request that failed is what it
+/// is for, and the next one is then answered (see [`refetch_kernel_symbols`]). A store that has
+/// refused twice is given a moment.
 const SYMBOL_FETCH_BACKOFF: Duration = Duration::from_secs(3);
 
 /// What a gate does before its `attempt`-th ask of its question.
@@ -13735,13 +13743,12 @@ const SYMBOL_FETCH_BACKOFF: Duration = Duration::from_secs(3);
 /// [`ensure_kernel_symbols`] reads this before asking and nothing follows the ask.
 #[derive(Debug, PartialEq, Eq)]
 enum BeforeAsk {
-    /// Nothing. The first ask runs against whatever symbol path the engine came up with on its own.
+    /// Nothing. The first ask runs against the symbol path the server was started with.
     Ask,
-    /// Refetch, with no pause: [`refetch_kernel_symbols`] appends a path the engine did not have,
-    /// so this is a different configuration rather than the same one tried twice.
+    /// Refetch, with no pause: one request that failed does not say the store is down.
     RefetchThenAsk,
-    /// Wait, then refetch. The question has been answered no twice by now, and the second no was
-    /// against the appended path, so what is left is worth giving a moment.
+    /// Wait, then refetch. The question has been answered no twice by now, so what is left is worth
+    /// giving a moment.
     WaitRefetchThenAsk,
 }
 
@@ -13835,21 +13842,17 @@ fn the_symbol_retry_schedule_refetches_before_every_ask_but_the_first() {
             .filter(|step| **step == BeforeAsk::WaitRefetchThenAsk)
             .count(),
         1,
-        "only the last ask waits: the first refetch changes the path rather than repeating it"
+        "only the last ask waits: one failed request does not say the store is down"
     );
 }
 
-/// Appends this tier's own symbol store and forces `nt`'s symbols to be fetched again.
+/// Appends [`symbol_path`] and forces `nt`'s symbols to be fetched again.
 ///
-/// **The first refetch changes the configuration rather than repeating it**, which is why it is
-/// worth making at all. The gates' first ask runs against whatever symbol path the engine came up
-/// with — on the x64 CI entry that is the ambient default, with `_NT_SYMBOL_PATH` unset — and a
-/// bare `srv*` expands to `cache*;SRV*<msdl>` whose `cache*` names no directory, a store element
-/// that is skipped and reads as an absent PDB (see [`SYMBOL_CACHE`], where four runs of the pool
-/// tier were spent learning that). [`symbol_path`] names a downstream directory, so appending it
-/// gives the fetch somewhere to land that the first attempt may not have had — and it is the same
-/// expression every other symbol-needing test on this bench uses, including the
-/// `WINDBG_MCP_SMOKE_SYMBOLS` override for a host whose store is already curated.
+/// **The reload is what asks again**, and it does so along a path that has just failed. Measured
+/// 2027-01-01 against a local symbol server that was down for the first ask: whether it had answered
+/// 404, 503 or nothing, the next `.reload /f nt` asked it again and got the PDB. The path is for a
+/// shell that has one of its own, which may not lead to this PDB. Without one the server was started
+/// with it ([`server_command`]), and appending it changes nothing.
 ///
 /// `/f nt` rather than an unqualified `.reload /f`: a forced reload discards what the engine had
 /// and fetches again, which is the whole point here, and the kernel is the only module these gates
@@ -16968,11 +16971,10 @@ fn a_driver_survey_against_a_dump_is_refused_rather_than_answered_with_four_empt
 /// the first goes and checks a device name that was perfectly correct.
 ///
 /// **Not the message text, because which refusal comes back depends on the bench.** Measured here
-/// 2026-09-12: this tier's worker reads the sample with symbol path `srv*` and no cache, so `nt`
-/// loads with **no symbols** and the walk is refused before the globals are ever read -- it cannot
-/// locate `_OBJECT_DIRECTORY_ENTRY`. A bench whose symbols resolve gets past that and is refused
-/// at the unreadable globals instead. Both are right, both are `debugger`, and pinning either
-/// wording would make this test a statement about the machine it last ran on.
+/// 2026-09-12, where `nt` had loaded with **no symbols**: the walk is refused before the globals are
+/// ever read -- it cannot locate `_OBJECT_DIRECTORY_ENTRY`. A bench whose symbols resolve gets past
+/// that and is refused at the unreadable globals instead. Both are right, both are `debugger`, and
+/// pinning either wording would make this test a statement about the machine it last ran on.
 #[test]
 fn a_device_query_against_a_dump_is_refused_about_the_target_not_the_name() {
     let Some(sample) = native_sample_tier() else {
@@ -17985,6 +17987,50 @@ fn two_sessions_coexist_and_do_not_disturb_each_other() {
     );
 
     server.tool_text("end_session", json!({ "session_id": first }), TARGET_STEP);
+}
+
+/// `FOLLOWUPS.md` item 160: the debugger reads the PDB of a program a test built where the build put
+/// it, and not a copy in a symbol store, which would stay when the test deletes the program.
+#[test]
+fn a_program_a_test_builds_leaves_no_copy_of_its_symbols() {
+    if !launch_tier() {
+        return;
+    }
+    // A path set in the shell may ask for copies, and then they are its owner's.
+    if [SYMBOL_PATH_ENV, SYMBOLS_ENV]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+    {
+        skip("this shell has a symbol path of its own, which may ask for copies");
+        return;
+    }
+    let dir = W6TempDir::create("symbols");
+    let exe = built_fixture(dir.path(), "analysis_fixture.rs", Built::ForThisHost);
+    let mut server = Server::started();
+    let session = server.open_session(
+        "launch",
+        json!({ "command_line": exe.to_string_lossy() }),
+        TARGET_STEP,
+    );
+    let mut execute = |command: &str| {
+        server.tool_text(
+            "execute",
+            json!({ "session_id": &session, "command": command }),
+            TARGET_STEP,
+        )
+    };
+    execute(".reload /f fixture.exe");
+    let loaded = execute("lm m fixture");
+    let folder = dir.path().file_name().expect("a folder of its own");
+    assert!(
+        loaded.contains("private pdb symbols") && loaded.contains(&*folder.to_string_lossy()),
+        "the symbols were not read from the program's own folder, {folder:?}:\n{loaded}"
+    );
+    server.tool_text(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
 }
 
 /// Issue #66: a caller may make one symbol-path setting the starting point for sessions it opens
@@ -20976,13 +21022,13 @@ const POOL_ROOT_PROBE: &str = "x nt!ExPoolState";
 /// The `lm` that reports what `nt` loaded, kept as one string for the same reason.
 const LOADED_MODULE_PROBE: &str = "lm m nt";
 
-/// Where downloaded PDBs are kept — named explicitly, because the default is not a path.
+/// Where downloaded PDBs are kept.
 ///
-/// `.symfix` and a bare `srv*` both expand to `cache*;SRV*<msdl>`, and that `cache*` names no
-/// directory at all. A symbol *server* element with no usable downstream store is skipped, and a
-/// skipped element looks exactly like an absent PDB: `DBGHELP: ntkrnlmp.pdb - file not found`,
-/// with no `SYMSRV:` line above it because nothing was ever asked. Four runs of this tier were
-/// spent reading that as evidence about the target. `.symfix+ <cache>` is the documented spelling.
+/// Named, because with no symbol path, or a bare `srv*`, the debugger uses `cache*;SRV*<msdl>`. That
+/// `cache*` is the `sym` folder beside the server, and with a `cache*` in the path the debugger also
+/// copies the PDB of every program it is given there, and reads the copy. A test that deletes the
+/// program it built does not delete that (`FOLLOWUPS.md` item 160). Measured 2027-01-01 with the
+/// engine files of 10.0.29617 and of 10.0.26100.
 ///
 /// `target\release\sym` rather than somewhere fresh: this repo's release builds have been caching
 /// there already, so a dev run finds what a release run fetched instead of filling a second store.
@@ -20992,9 +21038,9 @@ const SYMBOL_CACHE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "\\target\\releas
 
 /// Where to look for PDBs: whatever the operator set, else the Microsoft store cached locally.
 ///
-/// Shared by every test that needs symbols, so that "this bench's symbol path" is one answer. Two
-/// of them are about builds *other than this host's*, which is the case a second copy of this
-/// expression would quietly get wrong.
+/// Shared by [`server_command`] and every test that needs symbols, so that "this bench's symbol
+/// path" is one answer. Two of them are about builds *other than this host's*, which is the case a
+/// second copy of this expression would quietly get wrong.
 fn symbol_path() -> String {
     std::env::var(SYMBOLS_ENV)
         .ok()
@@ -21070,6 +21116,9 @@ fn ensure_engine_beside_test_binary() -> String {
 /// proxy, the right build — and one this test is in no position to solve. Where it has already
 /// been solved, this is how to say so.
 const SYMBOLS_ENV: &str = "WINDBG_MCP_SMOKE_SYMBOLS";
+
+/// The symbol path a debugger starts with.
+const SYMBOL_PATH_ENV: &str = "_NT_SYMBOL_PATH";
 
 /// Gets full `nt` type information in front of the walker, and returns the transcript.
 ///

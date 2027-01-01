@@ -95,7 +95,6 @@ reopen it). An unmarked line is simply open.
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
 - [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--only-arm64-is-left) — [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left — **half landed**
-- [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build) — [windbg-mcp] The tests leave a copy of every symbol file they build
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
@@ -2586,34 +2585,6 @@ tier does not ask about on ARM64. `ttd_console` does not wait for it: `outermost
 `src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of which ends in a
 jump to itself.
 
-## 160. [windbg-mcp] The tests leave a copy of every symbol file they build
-
-**Repo:** `windbg-mcp`. **Origin:** closing item 154, 2026-12-31, when the bench's disk ran full.
-
-Some of the smoke tests build a small program to debug, and delete its folder at the end. By then the
-debugger has copied the program's PDB into its symbol store, `target\debug\sym`, and nothing deletes the
-copy. Each build gives its PDB a new identifier, so a later run never uses an old copy, and adds its own.
-
-One run with the dump and TTD tiers on left 20 of them, 49.6 MB: 17 named `fixture.pdb`, and one each of
-`w2fixture.pdb`, `w3fixture.pdb` and `x86stdcall.pdb`. The bench had collected 441, 0.99 GB, and 384 of
-those were from its last two days. They were deleted by hand.
-
-**Why it happens.** With no symbol path set, the debugger uses `srv*`, which it expands to
-`cache*;SRV*https://msdl.microsoft.com/download/symbols`. With a `cache*` in the path, it copies the
-program's own PDB into the cache as well. With a path that only names a store it does not, and it still
-keeps there what it downloads.
-
-**What would close it:** a run of all the tests that adds none of their own PDBs to the store. Starting
-their servers with `_NT_SYMBOL_PATH` set to
-`srv*<repo>\target\debug\sym*https://msdl.microsoft.com/download/symbols` should do that. Measured
-2027-01-01 on five of these tests, with engine 10.0.29661.1004: they left five copies without it and none
-with it, and passed both times.
-
-**Why deferred:** it costs disk space and nothing else, and it came up during other work.
-
-**Where it picks up:** `Server::spawn_with_args` in `tests/mcp_smoke.rs`, which starts the servers of these
-tests.
-
 ## 161. [dbgscope] Names and paths that are not ASCII are still misread
 
 **Repo:** `dbgscope`. **Origin:** moving commands and what they print to the debugger's wide calls,
@@ -2793,7 +2764,8 @@ Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_
 reads back, and two things that stay as they were for a name with several symbols or with none. Items 154,
 155 and 157 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
 the programs built to measure what TTD gives of a call ended the session, a function that threw was said to
-have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left.
+have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left. Item 160
+is now in [`DONE.md`](./DONE.md) too.
 
 Items 161-163 came from work on item 158 on 2027-01-01, when calls to functions with names that are not
 ASCII were listed, and such listings were stopped at random moments.
