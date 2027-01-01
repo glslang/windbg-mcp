@@ -2482,8 +2482,7 @@ pub struct TtdCallRecord {
     /// The argument words by the calling convention: as many as the symbols declare when they
     /// carry types, otherwise TTD's default of four. With types, a number is as its type holds
     /// it — a `double` by its bits, a negative `int` in 32 — and `None` is a structure, anything
-    /// else over 8 bytes, or an argument that TTD may have read from the wrong place because of
-    /// one.
+    /// else over 8 bytes, or an argument that TTD may have read from the wrong place.
     pub parameters: Vec<Option<String>>,
     /// Every argument by the function's declared signature, when the function is one
     /// `ttd_calls` has a signature for and the call was decoded: one per declared parameter,

@@ -12969,9 +12969,18 @@ about them on x64 and x86. `ttd_console` gives what the program with the excepti
 new rules were then broken on purpose in both repositories, and a test failed each time: for 12 of them,
 only one that reads a recording.
 
-**What was not.** ARM64 has not been measured, and what is left out there is what is left out on the other
-two. Two of TTD's faults are left: with long arguments in a recording of a 32-bit program, which is
+**What was left.** Two of TTD's faults: with long arguments in a recording of a 32-bit program, which is
 `FOLLOWUPS.md` item 158, and with a call that an exception left, which is item 159.
+
+**ARM64 had not been measured, and `ttd_calls` ended the session there** (2027-01-01, dbgscope#228), for
+any function of a loaded module. To read a function's types it asks the engine which module has the
+function. The `windows` crate passes the structure in that question in registers, and on ARM64 the engine
+expects its address, which dbgscope now gives it. Measured then, with TTD 1.11.610.0:
+
+- **TTD loses count in one more way there**: at a `float` or `double` in a function that takes a `...` as
+  well. That argument and each one after it are `null`.
+- **The same probe is given 136 values there, all right.** `null` stands for 62 arguments that TTD had
+  right, beside 22 that it had wrong.
 
 ## 155. [dbgscope] A pattern given to `ttd_calls` can run a debugger command — **done** (2027-01-01, dbgscope#224)
 

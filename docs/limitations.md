@@ -578,7 +578,8 @@
   No tool finds the public symbol of a C++ template instance that takes a class by its name. Give
   `symbols` a pattern with a `*` before the class (`vector_nothrow<*change_sequence>`).
 - **TTD gives some of a call's values wrongly, and `ttd_calls` leaves those out.** Where a function's
-  symbols give its types, TTD loses count of the arguments at a structure passed or returned by value.
+  symbols give its types, TTD loses count of the arguments at a structure passed or returned by value,
+  and on ARM64 at a `float` or `double` in a function that takes a `...` as well.
   It gives 0 for a `float` or `double` that x86 code returned, and for what a call returned whose
   return it did not find. `ttd_calls` gives none of these and says so in the call, and some of the
   arguments it leaves out are ones that TTD had right (`FOLLOWUPS.md` item 154). A `dx` expression
