@@ -114,8 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   program's own PDB does, TTD hands over its arguments and return value as those types, and all of
   them were read as unsigned integers. A number is now its type's own bits. A value TTD cannot be
   relied on for is missing: an argument is `null` for a structure or anything else over 8 bytes, and
-  where TTD may have taken it from the wrong place because of one, and `return_unread` says that what
-  a call returned is not given. A function that takes or returns a 128-bit integer is listed too,
+  where TTD may have taken it from the wrong place, and `return_unread` says that what a call returned
+  is not given. A function that takes or returns a 128-bit integer is listed too,
   where asking about one could end the session.
 - **A call that had not returned was said to have returned 0.** TTD gives such a call an end that no
   replay can go to. So `ttd_calls` stopped decoding there, and `handles` and `virtual_memory` stopped
