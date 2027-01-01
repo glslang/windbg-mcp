@@ -100,6 +100,8 @@ reopen it). An unmarked line is simply open.
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
+- [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
+- [Item 165](#165-windbg-mcp-session_status-calls-a-session-ready-while-a-call-still-holds-it) — [windbg-mcp] `session_status` calls a session ready while a call still holds it
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2690,6 +2692,56 @@ After a seek the engine counts one breakpoint more than `bl` lists, and does not
 
 **Where it picks up:** `DebugEngine::breakpoints` in dbgscope's `src/dbgeng.rs`.
 
+## 164. [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
+
+**Repo:** both. **Origin:** the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593),
+2026-12-31, where one download of `combase.pdb` held a recording check for more than ten minutes.
+
+The engine downloads a module's symbols inside the call that first needs them, and `ttd_origin` reads its
+clock between calls. Measured on the ARM64 bench at `5a6bdba9`, with engine 10.0.29617.1000 and a local
+symbol server that began to send a PDB and then slowed or stopped:
+
+- **Nothing more sent:** the engine gave up after about 30 seconds, and `ttd_origin` then gave its whole
+  answer.
+- **20 KB a second:** `interrupt` ended a command in 0.1 s and a `disassemble` in 0.3 s. It did not end a
+  replay seek, which is where `ttd_origin` waited, so that call ran into the server's timeout, 300 seconds
+  by default, and the session stayed held.
+- **A byte every four seconds:** `interrupt` did not end a seek, nor a command's own deadline the command.
+
+Each time the session stayed held, `end_session` freed it, by stopping its worker process after 20 seconds.
+
+A seek asks for symbols because the engine looks for inlined functions where it lands: after `.inline 0`,
+the same seek asked for none. `ttd_origin` then waited after the seek, and `interrupt` ended it in 0.1 s.
+
+**What would close it:** dbgscope seeking with those lookups off and then restoring the setting, and
+`ttd_origin` disassembling each instruction under a deadline that sends a break. `disassemble_bounded` sends
+none. It checks the time between instructions, because it was not known whether a break reaches a
+`Disassemble` that waits for symbols. A download that has all but stopped would still hold the session until
+`end_session`.
+
+**Why deferred:** what else turning the lookups off changes was not looked at, and symbols that are already
+downloaded are not affected.
+
+**Where it picks up:** `ttd_seek` in dbgscope's `src/dbgeng/ttd.rs`, `disassemble_bounded` in its
+`src/dbgeng.rs`, and `instruction_at` in `src/ttd_analysis.rs`. Items 56 and 88 are about other calls
+without a clock.
+
+## 165. [windbg-mcp] `session_status` calls a session ready while a call still holds it
+
+**Repo:** `windbg-mcp`. **Origin:** measuring item 164, 2026-12-31.
+
+A call that outlives the server's timeout gets an error that says the session is still holding the call, and
+that `session_status` reports it. Asked then, `session_status` said *"ready for work"*, and `open` in its
+structured half. The next call waited behind the first until its own timeout.
+
+**What would close it:** both halves saying that a call is still running, and for how long. The session
+keeps its unanswered calls, which `Session::busy` reads, but not when each was sent.
+
+**Why deferred:** it came up during other work.
+
+**Where it picks up:** `Sessions::snapshot` in `src/engine.rs`, and `describe_session` and
+`sessions_report` in `src/server.rs`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2732,6 +2784,9 @@ have returned, and the bench's disk ran full, with 1 GB of it symbol files that 
 
 Items 161-163 came from work on item 158 on 2027-01-01, when calls to functions with names that are not
 ASCII were listed, and such listings were stopped at random moments.
+
+Items 164 and 165 came from the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593) on
+2026-12-31: a symbol download that stalled in one of them, and what the same did to a `ttd_origin` call.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
