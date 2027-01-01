@@ -2565,6 +2565,14 @@ return read its address from and which call had put it there. Both go by the pla
 the call instruction put it. An ARM64 `bl` leaves it in a register, and the function saves that, or does
 not. So `unwinder` names no function for ARM64, and each call there has the end TTD gives it.
 
+**Some calls in x64 and x86 recordings can still keep such a return, and that is to stay as it is.**
+`docs/limitations.md` says which. A call is looked at when Windows' own unwinder ran during it, or when
+another call of the function has the same end. One that was left by a switch of fibers, or in a 32-bit program
+by a `longjmp` with no handler on its way, can be neither. To find those, every call would need a query, which
+takes 6 to 40 ms. The check also gives up where it cannot tell whose return it was, as for a function that
+another was called for and then jumped to. There the stack pointer at the start of the call would tell, but
+reading it takes a seek, and with that the session loses the exception it is stopped at (item 166).
+
 **What would close it:** no `end` and no `return_value` on ARM64 for a call that an exception left. A return
 reads the address back from where the function saved it, so the store that put it there should say which
 run of the `bl` it belongs to. A function that saves nothing has to be told in another way. None of this
