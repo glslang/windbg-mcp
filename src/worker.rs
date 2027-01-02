@@ -6945,28 +6945,29 @@ fn crash_triage(
         }
     };
 
-    // **The scope is saved here and restored when this returns.** `!analyze -v` leaves the
-    // session's scope at the target's *default*, discarding whatever the caller had selected —
+    // **The debugger's context is saved here and restored when this returns.** `!analyze -v` leaves
+    // the session's scope at the target's *default*, discarding whatever the caller had selected —
     // measured on a `0x13A`, a `0xD1`, a `0x9F` and a user-mode AV (glslang/dbgscope#98). Nothing
     // is written to the debuggee, but a `.frame 3` or `.ecxr` a caller set before calling this is
-    // gone afterwards, and that is a change to what every other tool on the session reads. The
+    // gone afterwards, and that is a change to what every other tool on the session reads. So is a
+    // thread or a process that `.thread` or `.process` chose, which are no part of the scope. The
     // guard is what lets this tool be annotated read-only; it restores on every path out,
     // including the interrupt return below.
     //
-    // Best-effort by design: the bug check above already read through this engine, so a scope that
+    // Best-effort by design: the bug check above already read through this engine, so a context that
     // cannot be read here is not a state this can reach — and failing a triage over the bookkeeping
     // around it would trade the whole answer for tidiness.
-    let _scope = e.scope_guard().inspect_err(|why| {
-        tracing::debug!("worker: crash triage could not save the debugger scope: {why}");
+    let _context = e.debugger_context_guard().inspect_err(|why| {
+        tracing::debug!("worker: crash triage could not save the debugger context: {why}");
     });
 
     // **`!analyze` runs before the reads, not after**, and the ordering is load-bearing — though
     // not for the reason it looks like. The analysis *does* go and look at the thread it blames:
     // on the `0x9F` sample its output says `Implicit thread is now …` partway through, naming a
-    // thread that is not the one the dump opens on. But it puts that back before it returns, and
-    // leaves the scope at the default. So running it first *normalises* a session a caller had
-    // navigated (`.frame`, `.cxr`) back to the default before the stack is walked, which is what
-    // makes two triages of one session agree.
+    // thread that is not the one the dump opens on. But it goes back to that one before it returns,
+    // and leaves the scope at the default. So running it first *normalises* a session a caller had
+    // navigated (`.thread`, `.frame`, `.cxr`) back to the default before the stack is walked, which
+    // is what makes two triages of one session agree.
     //
     // **That normalisation is a side effect of the analysis, so it holds exactly when the analysis
     // *completed*.** Two ways it does not. `run_analyze` declines to start when the patience is
@@ -13753,6 +13754,8 @@ fn current_context_identity(e: &DebugEngine, kernel: bool) -> structured::Contex
         thread,
         processor,
         frame,
+        implicit_thread: e.implicit_thread_data_offset().map(structured::addr),
+        implicit_process: e.implicit_process_data_offset().map(structured::addr),
         errors,
     }
 }
@@ -29730,6 +29733,8 @@ mod tests {
             thread: None,
             processor: None,
             frame: Some(0),
+            implicit_thread: None,
+            implicit_process: None,
             errors: Vec::new(),
         }
     }

@@ -4957,11 +4957,12 @@ impl WindbgServer {
             // *select* a faulting context and leave it, as this comment used to claim: it ends
             // with the scope at the target's **default**, discarding whatever the caller had
             // chosen. (Four targets: `0x13A`, `0xD1`, `0x9F`, and a user-mode AV.) The implicit
-            // thread it really does move — visibly, on the `0x9F` — and really does put back.
+            // thread it really does move — visibly, on the `0x9F` — and ends at the default one,
+            // discarding one that the caller had chosen with `.thread` too.
             //
-            // So the scope is what needed a guard, and `crash_triage` now takes one for the whole
-            // call (`worker::crash_triage`): the analysis runs, the reads run at the default
-            // context, and the caller's scope is restored on the way out, including on the
+            // So the debugger's context is what needed a guard, and `crash_triage` now takes one for
+            // the whole call (`worker::crash_triage`): the analysis runs, the reads run at the
+            // default context, and the caller's is restored on the way out, including on the
             // interrupt path. `ioctl_trace` keeps `false` for its own reasons — it is not this.
             read_only_hint = true,
             destructive_hint = false,

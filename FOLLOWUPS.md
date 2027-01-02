@@ -100,7 +100,6 @@ reopen it). An unmarked line is simply open.
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
 - [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
 - [Item 165](#165-windbg-mcp-session_status-calls-a-session-ready-while-a-call-still-holds-it) — [windbg-mcp] `session_status` calls a session ready while a call still holds it
-- [Item 167](#167-dbgscope--windbg-mcp-some-tools-lose-the-thread-or-process-chosen-in-a-kernel-session) — [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2704,34 +2703,6 @@ keeps its unanswered calls, which `Session::busy` reads, but not when each was s
 **Where it picks up:** `Sessions::snapshot` in `src/engine.rs`, and `describe_session` and
 `sessions_report` in `src/server.rs`.
 
-## 167. [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session
-
-**Repo:** both. **Origin:** work on item 166, 2027-01-01, when it was checked what each tool leaves of the
-chosen thread and frame.
-
-In a kernel session `.thread` chooses a thread by its address, and `.process` a process. After `threads`,
-`hang_triage`, `crash_triage`, or a tool that was given a `context`, such as `backtrace` or `evaluate`, both are
-the current processor's again. The registers and the stack are still those of the chosen thread. So `k` is
-about one thread, and `dx @$curthread` and `@$thread` are about another. All of these tools but
-`crash_triage` answer `restoration` with `confirmed`. Choosing again puts it right.
-
-It was measured on `docs/samples/081226-2187-01.dmp`, with this build and with one from 2026-12-31. No live
-kernel was tried, nor what a read at a user-mode address finds afterwards.
-
-`SetCurrentProcessId` makes the engine drop both, even where it is given the process that is current anyway,
-and dbgscope's `set_debugger_context` calls it on the way back. In `crash_triage` it is `!analyze -v` that
-drops them, and the guard around that keeps the registers and the frame only.
-
-**What would close it:** `DebuggerContext` keeping the two as well, and giving them back after the process
-and the thread. DbgEng calls them implicit: `GetImplicitThreadDataOffset`, `GetImplicitProcessDataOffset` and
-their setters. A probe did this on the same dump, and both came back, with the registers and the frame as
-they were. `crash_triage` needs the guard of the whole context then.
-
-**Why deferred:** it came up during other work.
-
-**Where it picks up:** `debugger_context` and `set_debugger_context` in dbgscope's `src/dbgeng.rs`, and the
-`scope_guard` of `crash_triage` in `src/worker.rs`.
-
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2779,8 +2750,8 @@ ASCII were listed, and such listings were stopped at random moments.
 Items 164 and 165 came from the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593) on
 2026-12-31: a symbol download that stalled in one of them, and what the same did to a `ttd_origin` call.
 
-Item 166 — now in [`DONE.md`](./DONE.md) — came from work on item 159 on 2027-01-01, when it was measured
-what a session loses by a seek. Item 167 came from work on that one the same day.
+Items 166 and 167 — now in [`DONE.md`](./DONE.md) — came from work on item 159 on 2027-01-01, when it was
+measured what a session loses by a seek, and then, for the second, what each tool leaves of what was chosen.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
