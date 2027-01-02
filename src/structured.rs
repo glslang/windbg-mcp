@@ -2582,8 +2582,7 @@ pub struct TtdCallList {
     pub total: u64,
     /// Whether the query ran to its end. `calls.len() < total` with `complete` true means the
     /// limit left the rest out; `complete` false means the query itself was stopped, and then
-    /// [`Self::calls`] has only those whose end had been checked, if the program is an x64 or x86
-    /// one. An ARM64 one's are not checked.
+    /// [`Self::calls`] has only those whose end had been checked.
     pub complete: bool,
     /// What stopped it, when something did.
     #[serde(default, skip_serializing_if = "Option::is_none")]

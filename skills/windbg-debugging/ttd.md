@@ -70,8 +70,8 @@ either direction. Jump anywhere with `goto_position { "position": "25:508" }`.
   yourself. A call with no `end` is one whose return was not found: it was still running when the
   recording ended, an exception left it, or it was made again from the same place before it returned,
   as most of a recursion's calls are. TTD itself gives a call that an exception left the return of
-  another from the same place, and `dx` passes that on, as `ttd_calls` does for an ARM64 program. So
-  there, two calls to a function with the same end (`TimeEnd` in `dx`) can mean that the first threw.
+  another from the same place, and `dx` passes that on. So there, two calls to a function with the same
+  `TimeEnd` can mean that the first threw.
   To filter or project, use `dx` LINQ:
   `dx { "expression": "@$cursession.TTD.Calls(\"ntdll!NtCreateFile\").Where(c => c.ReturnValue != 0).Count()" }`
   `dx` gives every value as TTD has it, right or wrong, and 0 for what a call with no return

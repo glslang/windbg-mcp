@@ -1037,7 +1037,8 @@ fn classify_handle(handle: u64, standard: [u64; 3], pointer: u64) -> structured:
 ///
 /// A call with no return holds none. An exception may have left it, and then what its thread wrote
 /// since is its own. When the same place calls the function again, TTD gives the call that the
-/// exception left the later one's return, and on ARM64 the listing passes that on, so it is taken
+/// exception left the later one's return. The listing passes that on where it cannot tell the two
+/// apart, as at the first step of a sequence on x64 and x86 (`FOLLOWUPS.md` item 175), so it is taken
 /// back first. Two calls to one function also end together when the first ends in a jump to the
 /// second, which none of [`CONSOLE_FUNCTIONS`] does.
 fn outermost(mut calls: Vec<TtdCall>) -> Vec<TtdCall> {

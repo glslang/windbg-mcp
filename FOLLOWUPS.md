@@ -94,7 +94,6 @@ reopen it). An unmarked line is simply open.
 - [Item 148](#148-windbg-mcp-the-built-in-provider-can-be-a-newer-build-than-the-worker-that-starts-it) — [windbg-mcp] The built-in provider can be a newer build than the worker that starts it
 - [Item 156](#156-windbg-mcp-a-breakpoint-on-a-name-its-module-does-not-have-stops-every-resume) — [windbg-mcp] A breakpoint on a name its module does not have stops every resume
 - [Item 158](#158-dbgscope-asking-for-a-32-bit-functions-calls-can-end-the-session) — [dbgscope] Asking for a 32-bit function's calls can end the session
-- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--only-arm64-is-left) — [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left — **half landed**
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
@@ -106,6 +105,7 @@ reopen it). An unmarked line is simply open.
 - [Item 172](#172-windbg-mcp--dbgscope-ttd_origin-stops-at-a-breakpoint-that-another-thread-hits) — [windbg-mcp + dbgscope] `ttd_origin` stops at a breakpoint that another thread hits
 - [Item 173](#173-windbg-mcp-a-tool-that-ran-out-of-time-is-reported-as-a-debugger-failure) — [windbg-mcp] A tool that ran out of time is reported as a debugger failure
 - [Item 174](#174-dbgscope-on-a-live-kernel-a-run-from-another-processor-than-the-one-that-stopped-ends-at-once) — [dbgscope] On a live kernel a run from another processor than the one that stopped ends at once
+- [Item 175](#175-dbgscope-on-x64-and-x86-a-call-that-an-exception-left-can-keep-anothers-return-at-a-memory-fence) — [dbgscope] On x64 and x86 a call that an exception left can keep another's return at a memory fence
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2558,43 +2558,6 @@ debugger's `x`, and so could this.
 
 **Where it picks up:** `ttd_calls` in dbgscope's `src/dbgeng/ttd.rs`.
 
-## 159. [dbgscope] A call that an exception left is given the next call's return — only ARM64 is left
-
-**Repo:** `dbgscope`. **Origin:** closing item 154, 2026-12-31, on recordings of programs whose functions
-throw.
-
-**Half landed, 2027-01-01: `ttd_calls` takes such a return back for x64 and x86 programs.** What is left is
-ARM64, and this entry is narrowed to it.
-
-A call that an exception leaves has no return. TTD ends a call where its thread next comes to the return
-address, so where the same place makes another call, the first one is given the return of that.
-`EndCheck` in dbgscope's `src/dbgeng/ttd.rs` tells the two apart by where the unwinder went, or by where the
-return read its address from and which call had put it there. Both go by the place on the stack where
-the call instruction put it. An ARM64 `bl` leaves it in a register, and the function saves that, or does
-not. So `unwinder` names no function for ARM64, and each call there has the end TTD gives it.
-
-**Some calls in x64 and x86 recordings can still keep such a return, and that is to stay as it is.**
-`docs/limitations.md` says which. A call is looked at when Windows' own unwinder ran during it, or when
-another call of the function has the same end. One that was left by a switch of fibers, or in a 32-bit program
-by a `longjmp` with no handler on its way, can be neither. To find those, every call would need a query, which
-takes 6 to 40 ms. The check also gives up where it cannot tell whose return it was, as for a function that
-another was called for and then jumped to. There the stack pointer at the start of the call would tell, but
-reading it takes a seek, and after one `.lastevent` and `.exr -1` no longer have the exception that the
-session is stopped at.
-
-**What would close it:** no `end` and no `return_value` on ARM64 for a call that an exception left. A return
-reads the address back from where the function saved it, so the store that put it there should say which
-run of the `bl` it belongs to. A function that saves nothing has to be told in another way. None of this
-has been tried, nor has such a call been recorded there, to see whether TTD treats it as it does on x64.
-
-**Why deferred:** TTD records an ARM64 program only on an ARM64 host, and this was done on an x64 one.
-
-**Where it picks up:** `unwinder` and `EndCheck` in dbgscope, its `examples/ttd_ends_probe.rs`, which can be
-recorded there as it is, and `returns_or_panics` in `tests/fixtures/ttd/analysis_fixture.rs`, which the TTD
-tier does not ask about on ARM64. `ttd_console` does not wait for it: `outermost` in
-`src/ttd_analysis.rs` takes such a return back for the three functions it lists, none of which ends in a
-jump to itself.
-
 ## 161. [dbgscope] Names and paths that are not ASCII are still misread
 
 **Repo:** `dbgscope`. **Origin:** moving commands and what they print to the debugger's wide calls,
@@ -2821,6 +2784,29 @@ live kernel starts.
 **Where it picks up:** `execute_and_wait`, `run_to_address` and `settle` in dbgscope's `src/dbgeng.rs`. The
 processor has to be noted where the target stops, because `.lastevent` says `<no event>` after the move.
 
+## 175. [dbgscope] On x64 and x86 a call that an exception left can keep another's return at a memory fence
+
+**Repo:** `dbgscope`. **Origin:** closing item 159 on ARM64, 2027-01-02.
+
+TTD gives a call that an exception left the return of another call from the same place, and `ttd_calls` takes
+that back. In a recording of an x64 or x86 program it does not where the call ends at the first step of a
+sequence, because what ran before that is in another one. So the call is said to have returned what a later one
+did.
+
+On ARM64 TTD starts a sequence at an atomic instruction, and at a memory fence while other threads run. In a
+program with a fence right after each of its 438 calls, 159 that were left had another's return until the check
+looked at the thread's last sequence too. Whether x64 and x86 recordings have such ends, and how often, was not
+measured.
+
+**What would close it:** the same on x64 and x86. `last_sequence` gives what the thread ran last, if that
+sequence is short. Where it is not, the stack may tell: a later call from the same place has put its return
+address where this one's was. And it takes a recording of such a program from an x64 host to hold that to.
+
+**Why deferred:** the ARM64 bench can record neither x64 nor x86 programs.
+
+**Where it picks up:** `EndCheck::left` in dbgscope's `src/dbgeng/ttd.rs`, where `end.steps` is 0. After that,
+see whether `outermost` in `src/ttd_analysis.rs` still has to take such returns back for `ttd_console`.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2859,8 +2845,8 @@ Items 154-157 came from closing item 149 on 2026-12-31: two faults in what `ttd_
 reads back, and two things that stay as they were for a name with several symbols or with none. Items 154,
 155 and 157 — now in [`DONE.md`](./DONE.md) — closed by the next day, and items 158-160 came from closing 154:
 the programs built to measure what TTD gives of a call ended the session, a function that threw was said to
-have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left. Item 160
-is now in [`DONE.md`](./DONE.md) too.
+have returned, and the bench's disk ran full, with 1 GB of it symbol files that the tests had left. Items 159
+and 160 are now in [`DONE.md`](./DONE.md) too.
 
 Items 161-163 came from work on item 158 on 2027-01-01, when calls to functions with names that are not
 ASCII were listed, and such listings were stopped at random moments.
@@ -2878,6 +2864,9 @@ Item 173 is how a call is reported that its time limit ended.
 
 Item 174 came from the live kernel test of item 167 on 2027-01-02, when a run that a tool had spoiled was
 compared with one after a move by hand.
+
+Item 175 came from closing item 159 on ARM64 on 2027-01-02. What it asks for was built and measured there, and
+x64 and x86 programs cannot be recorded on that host.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path
