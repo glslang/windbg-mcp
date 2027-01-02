@@ -8472,6 +8472,8 @@ fn scoped_thread_stacks_restore_the_live_and_dumped_context() {
             );
             assert_eq!(trace["context"]["process"]["system_id"], pid, "{trace}");
             assert_eq!(trace["context"]["thread"]["system_id"], tid, "{trace}");
+            assert!(trace["context"]["implicit_thread"].is_null(), "{trace}");
+            assert!(trace["context"]["implicit_process"].is_null(), "{trace}");
             assert_eq!(trace["restoration"]["status"], "confirmed", "{trace}");
             assert!(
                 trace["frames"]
@@ -16444,6 +16446,118 @@ fn assert_driver_crash_names_its_driver(sample: &DriverCrashSample) {
         json!({ "session_id": session_id }),
         TARGET_STEP,
     );
+}
+
+/// The thread, the process and the frame that somebody chose in a kernel session are as they were
+/// after each tool that selects something of its own (`FOLLOWUPS.md` item 167).
+///
+/// DbgEng calls a kernel target's processors its threads. A thread is chosen by its address there,
+/// with `.thread`, and DbgEng drops it when anything else is selected. The registers and frames that
+/// come back with a scope are still the chosen thread's after that, so they do not show whether it
+/// was kept. What the debugger takes for `@$thread` and `@$proc` does, so both are read with them.
+///
+/// Processor 0 is the current one here, and it is asked for by its id in the end. DbgEng does nothing
+/// where the current processor is selected again, and so the chosen thread's stack was shown as that
+/// processor's own.
+///
+/// Only the frame needs symbols: without them this stack is one frame long.
+#[test]
+fn a_thread_chosen_in_a_kernel_session_outlives_the_tools_that_select_another() {
+    if target_tier().is_none() {
+        return;
+    }
+    if !std::path::Path::new(DRIVER_CRASH_DUMP).exists() {
+        skip(&format!("sample dump not found at {DRIVER_CRASH_DUMP}"));
+        return;
+    }
+    // That dump's System process. Processor 0 is in another one.
+    const SYSTEM_PROCESS: &str = "0xffff8784f46a8040";
+    let mut server = Server::started();
+    let session = server.open_session(
+        "open_dump",
+        json!({ "path": DRIVER_CRASH_DUMP }),
+        TARGET_STEP,
+    );
+    ensure_kernel_symbols(&mut server, &session);
+    let frames_are_found = engine_resolves_kernel_symbols(&mut server, &session);
+
+    let call = |server: &mut Server, tool: &str, mut arguments: Value| {
+        arguments["session_id"] = json!(session);
+        server.tool_data(tool, arguments, TARGET_STEP)
+    };
+    let execute = |server: &mut Server, command: &str| {
+        let arguments = json!({ "session_id": session, "command": command });
+        server.tool_text("execute", arguments, TARGET_STEP)
+    };
+    let stack_of = |server: &mut Server, processor: &Value| {
+        let context = json!({ "thread": { "engine_id": processor["engine_id"] } });
+        call(
+            server,
+            "backtrace",
+            json!({ "frames": 4, "context": context }),
+        )
+    };
+    let listed = call(&mut server, "threads", json!({}));
+    let processors = listed["threads"].as_array().expect("rows").clone();
+    assert_eq!(processors.len(), 4, "{listed}");
+    let stacks: Vec<Value> = processors
+        .iter()
+        .map(|processor| stack_of(&mut server, processor)["frames"].clone())
+        .collect();
+    assert_ne!(stacks[0], stacks[3]);
+
+    let thread = processors[3]["data_offset"].as_str().expect("an address");
+    execute(&mut server, "~0s");
+    execute(
+        &mut server,
+        &format!(".thread {thread}; .process {SYSTEM_PROCESS}; .frame 2"),
+    );
+    let state = |server: &mut Server| {
+        let said = execute(server, "? @$thread; ? @$proc; r rip, rsp; .frame");
+        let location = call(server, "current_location", json!({}));
+        (said, location["context"].clone())
+    };
+    let chosen = state(&mut server);
+    let said = chosen.0.replace('`', "");
+    for address in [thread, SYSTEM_PROCESS] {
+        assert!(said.contains(&address[2..]), "{address} is not in {said}");
+    }
+    assert!(
+        !frames_are_found || said.lines().any(|line| line.starts_with("02 ")),
+        "{said}"
+    );
+    assert_eq!(chosen.1["processor"], 0, "{}", chosen.1);
+
+    for (tool, arguments) in [
+        (
+            "evaluate",
+            json!({ "expression": "1", "context": { "frame": 0 } }),
+        ),
+        ("threads", json!({})),
+        ("hang_triage", json!({})),
+        ("crash_triage", json!({})),
+    ] {
+        let answer = call(&mut server, tool, arguments);
+        assert_eq!(state(&mut server), chosen, "after `{tool}`: {answer}");
+    }
+
+    // With no `context` the stack is the chosen thread's, and the answer says so.
+    let shown = call(&mut server, "backtrace", json!({ "frames": 4 }));
+    assert_eq!(shown["frames"], stacks[3], "{shown}");
+    assert_eq!(shown["context"]["implicit_thread"], thread, "{shown}");
+    assert_eq!(
+        shown["context"]["implicit_process"], SYSTEM_PROCESS,
+        "{shown}"
+    );
+    // A processor asked for by its id shows its own.
+    for (processor, stack) in processors.iter().zip(&stacks) {
+        let shown = stack_of(&mut server, processor);
+        assert_eq!(&shown["frames"], stack, "{shown}");
+        assert!(shown["context"]["implicit_thread"].is_null(), "{shown}");
+        assert!(shown["context"]["implicit_process"].is_null(), "{shown}");
+        assert_eq!(state(&mut server), chosen, "after that of {processor}");
+    }
+    call(&mut server, "end_session", json!({}));
 }
 
 /// `ioctl_map` against a **real driver**, whose answer is published rather than mine.

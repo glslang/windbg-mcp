@@ -93,6 +93,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A thread or process chosen with `.thread` or `.process` in a kernel session was lost**
+  (`FOLLOWUPS.md` item 167) by `threads`, `hang_triage` and `crash_triage`, and by any tool that was given
+  a `context`. `k` and `r` were still about the chosen thread after that, and `@$thread` and
+  `dx @$curthread` about the current processor's. Both are kept now. The `dbgscope` pin moves to a
+  revision that puts them back.
+- **With a thread chosen like that, a `context` that named the current processor got the chosen thread's
+  stack and registers**, and the answer said that they were the processor's. It gets the processor's own
+  now. Without a `context` they are still the chosen thread's, and the answer's `context` now has an
+  `implicit_thread` that says which one that is. `implicit_process` does the same for a process.
 - **`exception_triage` took an exception in a recording for a breakpoint** (`FOLLOWUPS.md` item 166),
   wherever `go` had not just stopped at it. In a TTD trace it now describes the exception that the
   replay is at, however it came there, with the stack of the thread it is on. Where there is none it

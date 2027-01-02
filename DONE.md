@@ -220,6 +220,7 @@ reads — so the entry records the split as it was measured.
 - [Item 157](#157-windbg-mcp-other-tools-still-take-a-name-for-one-of-its-symbols--done-2027-01-01) — [windbg-mcp] Other tools still take a name for one of its symbols — done (2027-01-01)
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build--done-2027-01-01) — [windbg-mcp] The tests leave a copy of every symbol file they build — done (2027-01-01)
 - [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint--done-2027-01-01-dbgscope229) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint — done (2027-01-01, dbgscope#229)
+- [Item 167](#167-dbgscope--windbg-mcp-some-tools-lose-the-thread-or-process-chosen-in-a-kernel-session--done-2027-01-02-dbgscope230) — [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session — done (2027-01-02, dbgscope#230)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -13132,8 +13133,8 @@ that decodes arguments. `ttd_events` listed an exception there, but not which.
 - **`ttd_events` gives an exception's code, address and flags**, and the address of a nested record.
 - **What was selected is selected again afterwards**, the frame as well as the thread, and the replay is back
   where it was. That is in dbgscope, for the other tools that move a replay or look at other threads as well.
-  In a kernel session the thread or process chosen with `.thread` or `.process` is still lost, which is
-  item 167.
+  In a kernel session the thread or process chosen with `.thread` or `.process` was still lost until item
+  167.
 - **The search for a thrown C++ object goes on right behind memory that it cannot read.** It had passed 4 KB
   at once, and in a recording such a gap can be a few bytes between two locals.
 
@@ -13166,3 +13167,44 @@ was not worked out. The rest is the same code on ARM64, and was not run there.
 
 **Limits:** `.lastevent` and `.exr -1` are the debugger's own, and still name a breakpoint after a seek.
 `docs/limitations.md` says so.
+
+## 167. [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session — **done** (2027-01-02, dbgscope#230)
+
+**What it was filed for.** In a kernel session `.thread` chooses a thread by its address, and `.process` a
+process. After `threads`, `hang_triage`, `crash_triage`, or a tool that was given a `context`, both were the
+current processor's again. The registers and the stack were still the chosen thread's. So `k` was about one
+thread and `@$thread` about another, and where an answer has a `restoration`, it said `confirmed`.
+
+**What landed:**
+
+- **dbgscope's `DebuggerContext` keeps both**, and puts them back after the process and the thread, and before
+  the scope. That order matters, because a chosen thread brings its own registers and first frame.
+- **`crash_triage` has the guard of the whole context**, where it had that of the scope.
+- **A `context` that names the current processor gets that processor's own stack and registers.** It had got the
+  chosen thread's, and the answer said that they were the processor's. This is not in the item as it was filed.
+  DbgEng does nothing where the current processor is selected again.
+- **`implicit_thread` and `implicit_process` in an answer's `context` say what is chosen.** A call without a
+  `context` shows the chosen thread's stack, but named only the processor's thread beside it.
+
+**What measuring found**, 2027-01-01 and 2027-01-02 on `docs/samples/081226-2187-01.dmp`, with DbgEng
+10.0.29661.1004: `SetCurrentProcessId` drops a chosen thread and process, the registers of a `.cxr`, and the
+frame, even for the process that is current anyway. `SetCurrentThreadId` does so for another processor only.
+
+**What reading found**, 2027-01-02 in the code of Windows' own `dbgeng.dll` 10.0.26100.1, which has public
+symbols. None of it was tried:
+
+- The two calls that choose again go through the same functions as `.thread` and `.process`. For a process
+  these also set the page tables that user-mode addresses are translated with, except in a small dump, which
+  has none. No selection changes what the `/p` of `.process` sets besides.
+- On a live kernel the debugger keeps what it has read, by address alone. `.process` empties that store, and
+  selecting a processor does not, nor do the two calls. So a user-mode address that a tool has read for
+  another process could be answered with those bytes afterwards. That was so before as well.
+
+**How it was checked.** A smoke test chooses a thread, a process and a frame in that dump, calls these tools,
+and compares. Each of seven rules was broken on purpose, four in dbgscope and three here, and it failed each
+time. 30 tools answer on that dump, and after each of them all three were still chosen. In 12 sessions where
+nothing was chosen, no answer said that something was. They were dumps, a PE image, live programs and
+recordings, of x64 and x86, and two of the kernel dumps of ARM64.
+
+**What was not.** No live kernel was tried, and no full dump. Only there does a read at a user-mode address
+show whose page tables are used.

@@ -824,6 +824,15 @@ instruction's operands carry no ``fffff801`3c677ef0`` address form — the eight
 pattern specifically, not every backtick, since MSVC decorates real symbols with them and those are
 deliberately kept.
 
+**What somebody chose by hand is still chosen after a tool has looked elsewhere.**
+`a_thread_chosen_in_a_kernel_session_outlives_the_tools_that_select_another` (`FOLLOWUPS.md` item 167)
+chooses a thread, a process and a frame in the second dump below, and calls each tool that selects
+something of its own. The registers and frames that come back with a scope are the chosen thread's even
+where the debugger has dropped it, so the test also reads what the debugger takes for `@$thread` and
+`@$proc`. At the end it asks for the processor that is current anyway, whose stack used to be the chosen
+thread's. It needs no symbols but for the frame, since a stack is one frame long there without them. No
+live kernel is tried.
+
 **The other half of the coordinate is the identity**, and it has its own premise. `modules` reports
 `timestamp` + `size` — the pair a symbol server is keyed by — and, for a module whose symbols the
 engine has actually resolved, the `pdb` identity: `guid`, `age`, and the `key` those make. The

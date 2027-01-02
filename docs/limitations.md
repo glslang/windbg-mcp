@@ -380,8 +380,9 @@
   cap, which `frames` raises to 128. `analyze: false` skips `!analyze` for a fast answer of
   everything else. **The call leaves the session exactly as it found it**, which running the same
   `!analyze -v` through `execute` does not: the analysis resets the selected scope to the target's
-  default, so a `.frame`/`.cxr` a caller had chosen would be silently discarded — `crash_triage`
-  saves that scope and restores it (`ScopeGuard`, [dbgscope#98](https://github.com/glslang/dbgscope/issues/98)),
+  default, so a `.frame`/`.cxr`/`.thread` a caller had chosen would be silently discarded — `crash_triage`
+  saves that context and restores it (`DebuggerContextGuard`,
+  [dbgscope#98](https://github.com/glslang/dbgscope/issues/98)),
   which is why the tool reports itself read-only. The stack it walks is the **default** context
   (the crash, on a crash dump) whenever the analysis ran to completion — running it is what resets
   the scope there — and whatever the session has selected when it did not: `analyze: false`, no
@@ -515,7 +516,7 @@
 - **`exception_triage`'s stack comes from the stored crash context where the target has one.** That
   is what `.ecxr` adopts, walked without `.ecxr`'s effect on the session, so the caller's selected
   thread and frame are left alone — which is what lets the tool be read-only where `crash_triage`
-  needed a scope guard. A kernel session is **refused** — a kernel crash dump carries no stored
+  needed a guard. A kernel session is **refused** — a kernel crash dump carries no stored
   event at all, measured, and its bug check is `crash_triage`'s.
 - **Two fields, because "not from the stored context" has two causes and they are not the same
   news.** `stored_crash_context` is what the target *had*; `frames_from_stored_context` is what the

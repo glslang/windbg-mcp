@@ -1709,6 +1709,14 @@ pub struct ContextIdentity {
     pub processor: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<u32>,
+    /// The thread that `.thread` chose in place of [`Self::thread`]: its ETHREAD on a kernel target,
+    /// where the registers and the frames are then this one's, and its TEB in user mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implicit_thread: Option<String>,
+    /// The process that `.process` chose in place of the current one: its EPROCESS on a kernel
+    /// target, and its PEB in user mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implicit_process: Option<String>,
     /// Individual identity fields that DbgEng would not answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
