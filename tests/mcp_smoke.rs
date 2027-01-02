@@ -23714,7 +23714,8 @@ fn what_is_chosen_on_a_live_kernel_outlives_a_visit_to_its_processors() {
         let (mut first, mut second) = (None, None);
         for _ in 0..200 {
             let wait = json!({ "address": "nt!NtWaitForWorkViaWorkerFactory" });
-            call(server, "run_to_address", wait);
+            let run = call(server, "run_to_address", wait);
+            assert_eq!(run["verdict"], "hit", "{run}");
             let seen = values(
                 server,
                 "? @$proc; ? poi(@$peb+0x18)+0x10; ? poi(poi(@$peb+0x18)+0x10)",
@@ -23736,11 +23737,10 @@ fn what_is_chosen_on_a_live_kernel_outlives_a_visit_to_its_processors() {
         assert_ne!(pointer, own_pointer, "the two cannot be told apart");
 
         let listed = call(server, "threads", json!({}));
-        let rows = listed["threads"].as_array().expect("rows");
-        if rows.len() < 2 {
-            skip("this target has one processor, so there is no other to visit");
+        if !has_another_processor(&listed) {
             return;
         }
+        let rows = listed["threads"].as_array().expect("rows");
         let here = listed["selected"]["engine_id"].as_u64().expect("an id") as usize;
         let other = (here + 1) % rows.len();
         let on = |processor: usize| json!({ "thread": { "engine_id": processor } });
@@ -23853,6 +23853,10 @@ fn a_live_kernel_runs_on_after_a_visit_to_its_processors() {
             }
             let visited = server.await_id(id, "threads", TARGET_STEP);
             assert_no_error(&visited, "threads");
+            // One that was interrupted may have been cut short.
+            if interrupts == 0 && !has_another_processor(&visited["result"]["structuredContent"]) {
+                return;
+            }
 
             let command = json!({ "session_id": session, "command": ".time" });
             server.tool_text("execute", command, TARGET_STEP);
@@ -23869,6 +23873,16 @@ fn a_live_kernel_runs_on_after_a_visit_to_its_processors() {
             );
         }
     });
+}
+
+/// Whether what `threads` listed of a live kernel has a second processor. Says so where it has not.
+fn has_another_processor(listed: &Value) -> bool {
+    let rows = listed["threads"].as_array().map_or(0, Vec::len);
+    assert_ne!(rows, 0, "no processor was listed: {listed}");
+    if rows == 1 {
+        skip("this target has one processor, so there is no other to visit");
+    }
+    rows > 1
 }
 
 /// Attaches, runs `body` against the session, and **releases the target whatever `body` did**.

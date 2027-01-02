@@ -2808,8 +2808,8 @@ An `interrupt` during such a move ends the next run at once as well, for another
 break on to the target, which is stopped and keeps it. That was so in 12 of 16 runs after three interrupts
 each, and in none of 16 without.
 
-The tools do none of this. They go back to the processor that stopped, and dbgscope holds breaks back while
-they move.
+A tool that looks at other processors leaves nothing like this behind. It goes back to the one that was
+current, and dbgscope holds breaks back while it moves.
 
 **What would close it:** a `go` that starts from the processor that stopped, whichever is current, and a step
 that is answered with its own stop. And a break that is held back while a raw command moves the session, which

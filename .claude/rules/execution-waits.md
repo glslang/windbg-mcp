@@ -149,9 +149,9 @@ the symbols that a `ttd_calls` needs before it holds breaks back.
 **A move to another processor of a live kernel is a wait too, and dbgscope makes it** (`FOLLOWUPS.md` item
 167). Over a KD connection `SetCurrentThreadId` only notes the move and answers success. So go through
 `set_current_thread_engine_id`, which waits until the engine is there, with breaks held back and no deadline:
-an engine that was made to give up on that wait hung, with the guest stopped. And come back to the processor
-that stopped before the target runs on, as a guard of the whole context does. From another one a run or a step
-ends at once with the old stop, which a raw `~1s` still shows (item 174).
+an engine that was made to give up on that wait hung, with the guest stopped. And go back before the target
+runs on, as a guard of the whole context does. From another processor than the one that stopped, a run or a
+step ends at once with the old stop, which a raw `~1s` still shows (item 174).
 
 **And a live target has a lifetime, which is what makes a launch test different from every other
 one here.** A dump does not go away mid-test; a process does. `go` on `cmd.exe /c ping -n 30` runs
