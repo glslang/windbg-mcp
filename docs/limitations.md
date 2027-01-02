@@ -94,11 +94,10 @@
   module's base are where a cold symbol server is reached, and a deadline first consulted inside
   the walk is one the caller can outlive before it starts. So do the typed instruction decodes
   underneath it, which check what is left before each instruction
-  ([dbgscope#149](https://github.com/glslang/dbgscope/issues/149)). What none of them reaches is
-  one instruction already being rendered when the time runs out: rendering resolves the symbols in
-  it, and a render blocked fetching a PDB runs to completion, so a walk can end that one symbol load
-  past its deadline. The IOCTL map decodes its dispatch routine through the same path and carries
-  the same bound.
+  ([dbgscope#149](https://github.com/glslang/dbgscope/issues/149)) and break into one that waits for
+  a PDB when the time runs out. The IOCTL map decodes its dispatch routine through the same path and
+  carries the same bound. Where the engine hears no break while it downloads, a download outlasts all
+  of these: see *A call that waits for a symbol file cannot always be ended*, below.
 - A `NOT REACHABLE` also says when part of the graph it explored **could not be seen**. An
   instruction whose bytes will not read, or whose encoding this build does not decode, stops the
   walk where it is; the report counts those, withholds the claim that the reachable call graph was
@@ -668,6 +667,21 @@
   with its own PDB: with limits at random moments, 25 of 54 runs of `TTD.Calls("mix!*").Count()` on a
   test program `mix` ended so, and none of 76 for one function's name. `ttd_calls` lets neither through.
   `FOLLOWUPS.md` item 162.
+- **A call that waits for a symbol file cannot always be ended.** The debugger downloads a module's
+  symbols inside whichever call first needs them, and that call waits. With WinDbg's engine beside the
+  server, an `interrupt` ends the wait, and the call answers with what it has. So does the call's own time
+  limit, but not in a `disassemble`, nor while a stack is walked, as `backtrace` and the triage tools do
+  (`FOLLOWUPS.md` item 56). The engine of Windows itself and of the SDK hears neither while it downloads.
+  Nor does WinDbg's until the next 4 KB have come, which took 7 seconds at 500 bytes a second. Where
+  nothing more comes, both give up after about half a minute. Until then only `end_session` frees the
+  session. It stops the session's process after 20 seconds, which can take a program that it is attached
+  to with it. All of this was measured on ARM64, with engines 10.0.29617 and 10.0.26100.
+
+  After a wait that was ended, the module is without its symbols, and later calls do not ask for them
+  again. `.reload` with the module's name does. A program that had stopped, and was waiting for them
+  there, can stop once more in `ntdll!DbgBreakPoint` when it is run on, or twice where it was a time
+  limit that ended the wait. On a live kernel none of this was measured (item 168). `FOLLOWUPS.md` item
+  164.
 - **A raw `execute` of an execution-control command works, and is not the same as the typed tool.**
   `g`, `p`, `t`, `bp X; g` and anything else that reaches execution moves the target: the server
   asks the engine whether a command left it running and pumps it if so, under the same 60s bound.

@@ -134,6 +134,18 @@ uses `continue_async`, `run_to_address` or a batch step. And the one time the pr
 was put back, it ignored its bound on a replay outright (151 ms against 1 ms, `S_OK` at the
 breakpoint), so "a finite wait wedges the session" is measured on live targets and not on traces.
 
+**Where a run, a step, a seek or an open lands, the engine looks up symbols, and the break that ends a
+run does not end a wait for a download there** (`FOLLOWUPS.md` item 164). The engine still counts the
+target as running. So dbgscope follows an active break with passive ones: every 200 ms until the
+operation has read a host's request, and beside each one of a deadline's after the first. `pump` consumes
+what is left once the wait is over. Three things for code here. **Only WinDbg's engine hears either while it downloads.**
+10.0.26100, which Windows and the SDK have, hears none in a command either, so a bound round anything that
+needs symbols is not one there, and a test of it asks `SlowSymbols::can_be_ended` first. **An excursion is
+broken into at its deadline**, so what its body reads can be short without an error. Go through
+`ttd_analysis::excursion`, and read through `unless_halted`, which asks `halt` after the work as well as
+before it. And **TTD must not be sent a break while it answers a listing** (item 162), so dbgscope asks for
+the symbols that a `ttd_calls` needs before it holds breaks back.
+
 **And a live target has a lifetime, which is what makes a launch test different from every other
 one here.** A dump does not go away mid-test; a process does. `go` on `cmd.exe /c ping -n 30` runs
 to a breakpoint on ARM64 and to *process exit* on x64 — where `cmd` opens `ping.exe`, hits

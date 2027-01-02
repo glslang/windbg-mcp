@@ -534,9 +534,10 @@ pub enum EngineOp {
     /// are the same records rather than two renderings that agree by inspection.
     ///
     /// **The stack walk remains unbounded; the optional source lookups do not.** Walking frames
-    /// and resolving their ordinary names are direct engine calls for which this repository has
-    /// no measured interruption contract. When `source` is true, however, each additional
-    /// file/line lookup runs through dbgscope's bounded symbol API and shares `patience_ms`.
+    /// and resolving their ordinary names are direct engine calls. An `interrupt` ends one that
+    /// waits for symbols, and no time limit does (`FOLLOWUPS.md` item 56). When `source` is true,
+    /// however, each additional file/line lookup runs through dbgscope's bounded symbol API and
+    /// shares `patience_ms`.
     ///
     /// Which cuts the other way too, and is the half that was missed: a typed op that *does* run a
     /// command carries one. [`Self::SetBreakpoint`] is that case, and

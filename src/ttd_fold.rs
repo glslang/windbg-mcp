@@ -48,7 +48,8 @@ use dbgscope::dbgeng::{
 use crate::proto::Failed;
 use crate::structured::{self, ErrorCategory, WalkHalt, addr};
 use crate::ttd_analysis::{
-    ReplayMachine, SystemCalls, halt_of, next_access, read_value, select_thread, ttd_failed,
+    ReplayMachine, SystemCalls, excursion, halt_of, next_access, read_value, select_thread,
+    ttd_failed, unless_halted,
 };
 use crate::ttd_args::{self, Named, ObjectName};
 
@@ -1590,26 +1591,29 @@ fn at_position<T>(
         let reads = &mut timeline.reads;
         let system_calls = timeline.system_calls.as_ref();
         let modules = &timeline.modules;
-        let excursion = e.ttd_excursion(|e| {
+        let excursion = excursion(e, budget, |e, _| {
             // Reading selects each call's thread; the excursion's rewind confirms the thread it
             // started on as well as the position, so that thread is put back first.
             let home = e.current_thread_system_id().ok();
             let machine = ReplayMachine { e, budget };
             let mut stopped = (None, None);
             while reads.len() < needed {
-                if let Some(why) = halt() {
-                    stopped.0 = Some(why);
-                    break;
-                }
                 let call = &calls[reads.len()];
                 let Some(tracked) = tracked(&call.function) else {
                     reads.push(Read::Changed(Change::Nothing));
                     continue;
                 };
-                match read_call(e, &machine, set, pointer, pc, call, tracked, system_calls) {
-                    Ok(read) => reads.push(with_image(read, modules, call)),
-                    Err(error) => {
+                // These are kept for the next answer too, so one that was cut short may not be.
+                match unless_halted(halt, || {
+                    read_call(e, &machine, set, pointer, pc, call, tracked, system_calls)
+                }) {
+                    Ok(Ok(read)) => reads.push(with_image(read, modules, call)),
+                    Ok(Err(error)) => {
                         stopped.1 = Some(format!("a read failed: {error}"));
+                        break;
+                    }
+                    Err(why) => {
+                        stopped.0 = Some(why);
                         break;
                     }
                 }

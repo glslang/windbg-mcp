@@ -78,8 +78,10 @@ the exception: TTD does not leave an interrupted replay where it had got to but 
 of its own choosing — usually past every breakpoint ahead — so the run is put back where it
 started, and its stop's `replay` field says so (`rewound`, and the position). It is bound to the job that
 was running when it arrived, so it can never land on the one after it; with nothing running it says
-so and does nothing. Two things it cannot reach, both properties of the debugger: an operation that
-never polls for the break, and the parked kernel attach below.
+so and does nothing. Three things it cannot reach, all properties of the debugger: an operation that
+never polls for the break, a symbol download that has all but stopped, or any at all where the
+debugging engine is an older one ([`limitations.md`](limitations.md)), and the parked kernel attach
+below.
 
 A `debug_batch` is the one call that stops *itself*: it checks between steps and, when interrupted,
 runs its `always` block and reports `BATCH: INTERRUPTED` — so no step after the interrupt is applied

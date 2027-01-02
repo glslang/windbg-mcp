@@ -178,7 +178,8 @@ succeeded against the *wrong* program.
 
 **What it covers is the host's architecture, and 32-bit x86 on an x64 one.** TTD records no x64 or
 x86 program on ARM64 and none for ARM64 on x64, so a green run says nothing about the other bench. The
-nine tests that build their own program each have a twin named `ttd_x86_…`, which builds it for 32 bits.
+tests that build their own program, all but the two of a slow symbol download, each have a twin named
+`ttd_x86_…`, which builds it for 32 bits.
 They need `rustup target add i686-pc-windows-msvc` and print `SKIPPED` without it.
 
 **The transport does not have to be KDNET, and the target does not have to be x64.** The variable is

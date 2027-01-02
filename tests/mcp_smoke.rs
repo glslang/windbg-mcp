@@ -18158,6 +18158,75 @@ fn a_program_a_test_builds_leaves_no_copy_of_its_symbols() {
     );
 }
 
+/// `FOLLOWUPS.md` item 164: where a run stops, the engine asks for the module's symbols before the
+/// stop is reported. An `interrupt` and the run's own limit end that wait, as they end the run.
+#[test]
+fn a_run_that_waits_for_symbols_where_it_stops_can_be_ended() {
+    if !launch_tier() || !SlowSymbols::can_be_ended() {
+        return;
+    }
+    let dir = W6TempDir::create("slow-symbols");
+    let exe = built_fixture(dir.path(), "analysis_fixture.rs", Built::ForThisHost);
+    // What is there is read from there.
+    std::fs::remove_file(exe.with_extension("pdb")).expect("remove the fixture's symbols");
+
+    // The second limit leaves time to get to where the run stops.
+    for (ended_by, limit_ms) in [("an interrupt", 60_000), ("its own limit", 5_000)] {
+        let symbols = SlowSymbols::serve("fixture.pdb");
+        let mut server = Server::started_with(&[(SYMBOL_PATH_ENV, &symbols.path(dir.path()))]);
+        let session = server.open_session(
+            "launch",
+            json!({ "command_line": exe.to_string_lossy() }),
+            TARGET_STEP,
+        );
+        let entry = server.tool_text(
+            "execute",
+            json!({ "session_id": &session, "command": "r $exentry" }),
+            TARGET_STEP,
+        );
+        let entry = pseudo_register(&entry, "$exentry").unwrap_or_else(|| panic!("{entry}"));
+
+        let run = server.send_request(
+            "tools/call",
+            json!({
+                "name": "run_to_address",
+                "arguments": {
+                    "session_id": &session,
+                    "address": format!("{entry:#x}"),
+                    "timeout_ms": limit_ms,
+                },
+            }),
+        );
+        symbols.wait_until_asked();
+        if ended_by == "an interrupt" {
+            let asked = server.tool_text("interrupt", json!({ "session_id": &session }), STEP);
+            assert!(asked.contains("Interrupted"), "{asked}");
+        }
+        // The symbols would take four minutes.
+        let run = server.await_id(run, "the run that waits", Duration::from_secs(20));
+        assert_no_error(&run, "the run that waits");
+        assert_eq!(
+            run["result"]["structuredContent"]["verdict"], "hit",
+            "ended by {ended_by}, it was at its address and waited for symbols there: {run}"
+        );
+
+        // And the session goes on. What was left of the break would fail the first read.
+        server.tool_data(
+            "read_memory",
+            json!({ "session_id": &session, "address": format!("{entry:#x}"), "size": 4 }),
+            TARGET_STEP,
+        );
+        let stop = server.tool_data("step_into", json!({ "session_id": &session }), TARGET_STEP);
+        assert_eq!(stop["interrupted"], false, "{stop}");
+        assert!(stop["stopped_at"].is_string(), "{stop}");
+        server.tool_text(
+            "end_session",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+    }
+}
+
 /// Issue #66: a caller may make one symbol-path setting the starting point for sessions it opens
 /// later, without turning independent workers into shared mutable engine state.
 ///
@@ -21174,6 +21243,96 @@ fn symbol_path() -> String {
         .unwrap_or_else(|| {
             format!("srv*{SYMBOL_CACHE}*https://msdl.microsoft.com/download/symbols")
         })
+}
+
+/// A symbol server on this machine that has one file, and sends it so slowly that a debugger waits
+/// for minutes (`FOLLOWUPS.md` item 164).
+struct SlowSymbols {
+    port: u16,
+    /// Told each time the file is asked for.
+    asked: Receiver<()>,
+}
+
+impl SlowSymbols {
+    fn serve(file: &'static str) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a symbol server");
+        let port = listener.local_addr().expect("a bound address").port();
+        let (tell, asked) = channel();
+        std::thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let tell = tell.clone();
+                std::thread::spawn(move || Self::answer(client, file, &tell));
+            }
+        });
+        Self { port, asked }
+    }
+
+    fn answer(mut client: std::net::TcpStream, file: &str, tell: &std::sync::mpsc::Sender<()>) {
+        let mut request = BufReader::new(client.try_clone().expect("a second handle")).lines();
+        let asked = request.next().and_then(Result::ok).unwrap_or_default();
+        // The rest of it, as a connection closed on what nobody read can lose the answer.
+        while request
+            .next()
+            .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
+        {}
+        if !asked.contains(&format!("/{file} ")) {
+            let _ = client.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+        let _ = tell.send(());
+        let _ = client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\n");
+        // Until the debugger gives it up.
+        while client.write_all(&[0; 2048]).is_ok() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The symbol path of a debugger that has only this server, and keeps what it gets in `dir`.
+    fn path(&self, dir: &std::path::Path) -> String {
+        format!(
+            "srv*{}*http://127.0.0.1:{}",
+            dir.join("symbols").display(),
+            self.port
+        )
+    }
+
+    /// Waits until the file is asked for, which is when the debugger begins to wait for it.
+    fn wait_until_asked(&self) {
+        self.asked
+            .recv_timeout(STEP)
+            .expect("the debugger did not ask for the program's symbols");
+    }
+
+    /// Whether this machine's debugger asks a symbol server, and hears a break while it waits for one.
+    ///
+    /// The first takes `symsrv.dll`. The second takes a newer engine than the one Windows has:
+    /// 10.0.29617 heard a break then, and 10.0.26100 heard none, in a command either.
+    fn can_be_ended() -> bool {
+        const HEARS_A_BREAK: u32 = 29617;
+        let used = |dll: &str| {
+            let beside = std::path::Path::new(EXE).with_file_name(dll);
+            let installed = std::path::Path::new(r"C:\Windows\System32").join(dll);
+            [beside, installed].into_iter().find(|file| file.exists())
+        };
+        if used("symsrv.dll").is_none() {
+            skip("this machine has no symsrv.dll, so its debugger asks no symbol server");
+            return false;
+        }
+        let engine = used("dbgeng.dll").expect("a debugging engine");
+        let version = try_read_version_field(&engine.to_string_lossy(), "FileVersion")
+            .unwrap_or_else(|why| panic!("which version {} is: {why}", engine.display()));
+        let build = version.split('.').nth(2).and_then(|n| n.parse().ok());
+        let build: u32 = build.unwrap_or_else(|| panic!("no build in the version {version}"));
+        if build < HEARS_A_BREAK {
+            skip(&format!(
+                "engine {version} hears no break while it downloads symbols"
+            ));
+            return false;
+        }
+        true
+    }
 }
 
 /// The debugging engine a debugger process needs *beside its own exe*.
@@ -26957,6 +27116,201 @@ fn origin_steps(origin: &Value) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// `FOLLOWUPS.md` item 164: a slow symbol download holds neither `ttd_origin`, which waits for it
+/// where a seek lands, nor `ttd_console`, which waits for it before it asks for the calls. An
+/// `interrupt` or the call's own deadline ends the wait, the answer says why it is short, the replay
+/// is put back, and the next call is answered whole.
+#[test]
+fn ttd_origin_and_ttd_console_are_not_held_by_a_slow_symbol_download() {
+    if !ttd_fixture_tier(Built::ForThisHost) || !SlowSymbols::can_be_ended() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) =
+        recorded_fixture(&mut server, "slow-symbols", Built::ForThisHost)
+    else {
+        return;
+    };
+    let calls = server.tool_data(
+        "ttd_calls",
+        json!({ "session_id": &session, "function": "kernelbase!WriteFile" }),
+        TARGET_STEP,
+    );
+    let call = &calls["calls"][2];
+    let origin = json!({
+        "address": call["parameters"][1],
+        "size": 1,
+        "position": call["start"],
+    });
+    let console = json!({});
+    let of = |session: &str, arguments: &Value| {
+        let mut arguments = arguments.clone();
+        arguments["session_id"] = json!(session);
+        arguments
+    };
+    // What an answer holds but for the names, which need the symbols.
+    let held = |answer: &Value| match answer["steps"].as_array() {
+        Some(steps) => steps
+            .iter()
+            .map(|step| json!([step["how"], step["position"], step["location"]]))
+            .collect(),
+        None => answer["writes"].clone(),
+    };
+    let mut whole = BTreeMap::new();
+    for (tool, arguments) in [("ttd_origin", &origin), ("ttd_console", &console)] {
+        let answer = server.tool_data(tool, of(&session, arguments), TARGET_STEP);
+        assert_eq!(answer["complete"], true, "{answer}");
+        whole.insert(tool, held(&answer));
+    }
+    server.tool_text(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+    drop(server);
+    std::fs::remove_file(out_dir.join("fixture.pdb")).expect("remove the fixture's symbols");
+
+    for (tool, arguments, slow, halted) in [
+        ("ttd_origin", &origin, "fixture.pdb", "interrupted"),
+        ("ttd_origin", &origin, "fixture.pdb", "deadline"),
+        ("ttd_console", &console, "kernelbase.pdb", "interrupted"),
+    ] {
+        let symbols = SlowSymbols::serve(slow);
+        // Fifteen seconds of a call's time are kept for the answer.
+        let call_timeout = if halted == "deadline" { "20" } else { "300" };
+        let mut server = Server::started_with(&[
+            (SYMBOL_PATH_ENV, &symbols.path(&out_dir)),
+            ("WINDBG_MCP_CALL_TIMEOUT_SECS", call_timeout),
+        ]);
+        let trace = recorded_trace(&out_dir);
+        let Some(session) = opened_trace(&mut server, &trace, &out_dir) else {
+            return;
+        };
+        let asked = server.send_request(
+            "tools/call",
+            json!({ "name": tool, "arguments": of(&session, arguments) }),
+        );
+        symbols.wait_until_asked();
+        if halted == "interrupted" {
+            let sent = server.tool_text("interrupt", json!({ "session_id": &session }), STEP);
+            assert!(sent.contains("Interrupted"), "{sent}");
+        }
+        // The symbols would take four minutes.
+        let answer = server.await_id(asked, "the halted call", Duration::from_secs(30));
+        assert_no_error(&answer, "the halted call");
+        let report = &answer["result"]["structuredContent"];
+        assert_eq!(report["halted"], halted, "{tool}: {answer}");
+        assert_eq!(report["complete"], false, "{tool}: {answer}");
+        assert_eq!(report["replay"]["rewound"], true, "{tool}: {answer}");
+
+        let next = server.tool_data(tool, of(&session, arguments), TARGET_STEP);
+        assert_eq!(
+            held(&next),
+            whole[tool],
+            "{tool} after one that was {halted}: {next}"
+        );
+        server.tool_text(
+            "end_session",
+            json!({ "session_id": &session }),
+            TARGET_STEP,
+        );
+    }
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// `FOLLOWUPS.md` item 164: nor does one hold `exception_triage`, which looks for an exception's
+/// parameters where the program has them, and waits for `ntdll`'s symbols there. It then fails
+/// instead of saying that there are none, and the next call gives them.
+#[test]
+fn ttd_exception_triage_is_not_held_by_a_slow_symbol_download() {
+    if !ttd_fixture_tier(Built::ForThisHost) || !SlowSymbols::can_be_ended() {
+        return;
+    }
+    let mut server = Server::started();
+    let Some((session, out_dir)) = recorded_fixture_from(
+        &mut server,
+        "slow-exceptions",
+        "exceptions_fixture.rs",
+        Built::ForThisHost,
+    ) else {
+        return;
+    };
+    let events = server.tool_data(
+        "ttd_events",
+        json!({ "session_id": &session, "limit": 1000 }),
+        TARGET_STEP,
+    );
+    server.tool_text(
+        "end_session",
+        json!({ "session_id": &session }),
+        TARGET_STEP,
+    );
+    drop(server);
+
+    // Fifteen seconds of a call's time are kept for the answer.
+    let at_once = out_dir.to_string_lossy();
+    let mut server = Server::started_with(&[
+        (SYMBOL_PATH_ENV, &at_once),
+        ("WINDBG_MCP_CALL_TIMEOUT_SECS", "20"),
+    ]);
+    let Some(session) = opened_trace(&mut server, &recorded_trace(&out_dir), &out_dir) else {
+        return;
+    };
+    let here = json!({ "session_id": &session });
+    // Every module's symbols are asked for anew after this.
+    let symbols_from = |server: &mut Server, path: &str| {
+        let command = format!(".sympath {path}");
+        let arguments = json!({ "session_id": &session, "command": command });
+        server.tool_text("execute", arguments, TARGET_STEP);
+    };
+    let symbols = SlowSymbols::serve("ntdll.pdb");
+    // A write that the program has no access for, and an exception that it raises. The debugger waits
+    // one step on from the first, and where it looks up which function raises the second.
+    for (code, interrupted) in [
+        ("0xc0000005", false),
+        ("0xe0000166", false),
+        ("0xc0000005", true),
+    ] {
+        let mut listed = events["events"].as_array().into_iter().flatten();
+        let at = listed
+            .find(|event| event["exception"]["code"] == code)
+            .unwrap_or_else(|| panic!("no {code}: {events}"));
+        symbols_from(&mut server, &at_once);
+        let place = json!({ "session_id": &session, "position": at["position"] });
+        server.tool_text("goto_position", place, TARGET_STEP);
+        let whole = server.tool_data("exception_triage", here.clone(), TARGET_STEP);
+        let parameters = whole["exception"]["parameters"].as_array();
+        assert!(parameters.is_some_and(|all| all.len() > 1), "{whole}");
+
+        symbols_from(&mut server, &symbols.path(&out_dir));
+        let asked = server.send_request(
+            "tools/call",
+            json!({ "name": "exception_triage", "arguments": here.clone() }),
+        );
+        symbols.wait_until_asked();
+        if interrupted {
+            server.tool_text("interrupt", here.clone(), STEP);
+        }
+        // The symbols would take four minutes, and the call gives up after twenty seconds.
+        let answer = server.await_id(asked, "the halted call", Duration::from_secs(15));
+        assert!(is_tool_error(&answer), "{code}: {answer}");
+        let error = &answer["result"]["structuredContent"]["error"];
+        let why = error["message"].as_str().unwrap_or_default();
+        assert!(
+            why.contains(code) && why.contains("the search for its parameters was stopped"),
+            "{code}: {answer}"
+        );
+        assert_eq!(error["category"] == "interrupted", interrupted, "{answer}");
+
+        let next = server.tool_data("exception_triage", here.clone(), TARGET_STEP);
+        for what in ["exception", "position"] {
+            assert_eq!(next[what], whole[what], "after {why}: {next}");
+        }
+    }
+    server.tool_text("end_session", here, TARGET_STEP);
+    let _ = std::fs::remove_dir_all(&out_dir);
 }
 
 /// `FOLLOWUPS.md` item 142: the printed flag is traced back to the table it was decoded from —

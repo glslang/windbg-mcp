@@ -7396,13 +7396,44 @@ fn exception_here(
             "no time was left to read the recording's exceptions",
         ));
     };
-    let here = e
-        .ttd_exception(budget_ms)
-        .map_err(ttd_analysis::ttd_failed)?;
-    match here.exception {
-        Some(listed) => Ok((here, listed)),
-        None => Err(no_exception_here(&here)),
+    let here = e.ttd_exception(budget_ms);
+    found_exception(here.map_err(ttd_analysis::ttd_failed)?)
+}
+
+/// What was found where a replay is, or the failure where that is not all there is to find.
+fn found_exception(here: TtdExceptionHere) -> Result<(TtdExceptionHere, TtdException), Failed> {
+    match (here.exception, here.record.cut_short) {
+        (Some(listed), Some(why)) if here.record.value.is_none() => {
+            Err(parameters_not_found_yet(&here, &listed, why))
+        }
+        (Some(listed), _) => Ok((here, listed)),
+        (None, _) => Err(no_exception_here(&here)),
     }
+}
+
+/// The failure for an exception whose parameters were still looked for when `why` stopped that. The
+/// debugger can wait there for a symbol server, and could again for the stack, which has no bound.
+fn parameters_not_found_yet(
+    here: &TtdExceptionHere,
+    listed: &TtdException,
+    why: Interruption,
+) -> Failed {
+    let more = match why {
+        Interruption::Deadline { .. } => {
+            " Call this again, or raise the server's call timeout (WINDBG_MCP_CALL_TIMEOUT_SECS) \
+             first."
+        }
+        // As in [`no_exception_here`].
+        Interruption::OnRequest => "",
+    };
+    Failed::categorised(
+        structured::ErrorCategory::Timeout,
+        format!(
+            "the replay is at the exception {:#010x}, at {}, and the search for its parameters was \
+             stopped before they were found.{more}",
+            listed.code, here.position
+        ),
+    )
 }
 
 /// The failure for a replay at which no exception was found.
@@ -7475,7 +7506,7 @@ fn recorded_exception(
         _ => thread,
     };
     let subcode = fail_fast_register(thread.set, listed, thread.code).and_then(thread.register);
-    let record = match (subcode, &here.record) {
+    let record = match (subcode, &here.record.value) {
         // As Windows would have raised it.
         (Some(subcode), _) => ExceptionRecord {
             code: fault::STATUS_STACK_BUFFER_OVERRUN,
@@ -7509,7 +7540,7 @@ fn recorded_exception(
         recorded: Some(fault::Recorded {
             position: here.position.to_string(),
             listed: listed.code,
-            parameters_found: subcode.is_some() || here.record.is_some(),
+            parameters_found: subcode.is_some() || here.record.value.is_some(),
             attempted,
         }),
         record,
@@ -21621,11 +21652,8 @@ fn function_listing(
     // **And each decode carries the deadline itself, as the `uf` does**, because a poll between
     // calls cannot run while one is inside the engine: `disassemble` renders each line, so it
     // resolves symbols, and a module with deferred ones can send it to a symbol server mid-run.
-    // `disassemble_bounded` checks what is left of the clock before every line, so a cold module
-    // costs the walk one line past its deadline rather than a run's worth of them. One line is the
-    // residual, not zero: whether a watchdog's `SetInterrupt` reaches a `Disassemble` already in
-    // progress is unmeasured, which is why
-    // [dbgscope#149](https://github.com/glslang/dbgscope/issues/149) bounded the loop instead.
+    // `disassemble_bounded` checks what is left of the clock before every line, and breaks into the
+    // one that is under way when it runs out.
     // The poll stays in front of each call because the two read different things: a break the
     // host files while no operation is open reaches only the engine's flag, which `expired`
     // reads, and one filed during the decode is that operation's, which only the decode reads.
@@ -25670,7 +25698,7 @@ mod tests {
                 position: at(0x4c, 0x1f),
                 thread: 0,
                 exception: None,
-                record: None,
+                record: no_record(None),
                 before,
                 after,
                 cut_short,
@@ -25736,6 +25764,67 @@ mod tests {
         assert_eq!(past.message, between);
     }
 
+    fn no_record(cut_short: Option<Interruption>) -> dbgscope::dbgeng::Bounded<ExceptionRecord> {
+        dbgscope::dbgeng::Bounded {
+            value: None,
+            cut_short,
+        }
+    }
+
+    /// An exception whose parameters are not there is described without them. One whose parameters
+    /// were not found in time is not, as it would be said that it has none.
+    #[test]
+    fn test_an_exception_whose_parameters_were_not_found_in_time_is_not_described() {
+        let listed = TtdException {
+            code: 0xc000_0005,
+            flags: 0,
+            address: 0x7ff6_a1d9_1000,
+            nested: None,
+        };
+        let found = |record| {
+            found_exception(TtdExceptionHere {
+                position: dbgscope::dbgeng::TtdPosition {
+                    sequence: 0x3a,
+                    steps: 0,
+                },
+                thread: 0,
+                exception: Some(listed),
+                record,
+                before: None,
+                after: None,
+                // The list of them was not read to its end, and that is no matter here.
+                cut_short: Some(Interruption::Deadline { after_ms: 1000 }),
+            })
+        };
+        let late = Interruption::Deadline { after_ms: 1000 };
+        let record = ExceptionRecord {
+            code: listed.code,
+            flags: listed.flags,
+            address: listed.address,
+            parameters: vec![0, 0x1220],
+            nested: None,
+        };
+        let just_in_time = dbgscope::dbgeng::Bounded {
+            value: Some(record),
+            cut_short: Some(late),
+        };
+        for described in [no_record(None), just_in_time] {
+            let (_, told) = found(described).expect("one to describe");
+            assert_eq!(told, listed);
+        }
+        for why in [late, Interruption::OnRequest] {
+            let failed = found(no_record(Some(why))).expect_err("one that was not read whole");
+            assert_eq!(failed.category, Some(structured::ErrorCategory::Timeout));
+            let failed = failed.message;
+            assert!(
+                failed.starts_with("the replay is at the exception 0xc0000005, at 3A:0, and"),
+                "{failed}"
+            );
+            let of_time = failed.contains("WINDBG_MCP_CALL_TIMEOUT_SECS");
+            assert_eq!(of_time, why != Interruption::OnRequest, "{failed}");
+        }
+    }
+
     /// Only the instruction that raises a `__fastfail`, where TTD lists one, says it is one: it
     /// lists a program's own `0xc0000025` with the address that raised it.
     #[test]
@@ -25782,7 +25871,10 @@ mod tests {
                 },
                 thread: 3,
                 exception: Some(listed),
-                record,
+                record: dbgscope::dbgeng::Bounded {
+                    value: record,
+                    cut_short: None,
+                },
                 before: None,
                 after: None,
                 cut_short: None,
