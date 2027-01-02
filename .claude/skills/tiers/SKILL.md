@@ -141,10 +141,10 @@ needs a second copy of the key. Print the profile **name** and the port when rep
 attaching to, never the value; `attach_kernel {}` lists the configured names without disclosing any
 of them. Only ask the user for a raw connection when no profile is configured at all.
 
-`--test-threads=1` is not optional: the filter matches **ten** tests (counted 2026-12-05 by
-`grep -E 'fn [a-z0-9_]*live_kernel' tests/mcp_smoke.rs`, which is quicker than trusting this
-number), and the KD transport is single-owner, so in parallel the second attach fails and can leave
-the target halted.
+`--test-threads=1` is not optional: the filter matches **twelve** tests (counted 2027-01-02 by
+`grep -E 'fn [a-z0-9_]*live_kernel' tests/mcp_smoke.rs`, which also finds two helpers and is
+quicker than trusting this number), and the KD transport is single-owner, so in parallel the second
+attach fails and can leave the target halted.
 
 **One of them reads the guest's pool rather than this server, so a red there needs a control.**
 `a_live_kernel_pool_walk_is_bounded_and_leaves_its_session_usable` puts at least eight allocated

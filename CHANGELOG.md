@@ -109,6 +109,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stack and registers**, and the answer said that they were the processor's. It gets the processor's own
   now. Without a `context` they are still the chosen thread's, and the answer's `context` now has an
   `implicit_thread` that says which one that is. `implicit_process` does the same for a process.
+- **On a live kernel, tools that look at another processor did not get there** (`FOLLOWUPS.md` item 167).
+  `hang_triage` gave one processor's stack for all of them, and `threads` one thread's address with an error
+  beside it. A `context` for another processor was refused. The debugger had only noted the move, and the next
+  command made it, so what had been chosen by hand was lost and the run after that ended at once. Now each
+  processor is reached, and what was chosen is kept, with what `.process /p` and `.effmach` had set.
+- **On a live kernel, a `context` could be answered with another program's memory** once a process had been
+  chosen with `.process`. Such a call did not change the process that memory is read for. It does now, and the
+  debugger no longer gives one process what it had read for another at the same address. The `dbgscope` pin
+  moves to a revision with both fixes.
 - **`exception_triage` took an exception in a recording for a breakpoint** (`FOLLOWUPS.md` item 166),
   wherever `go` had not just stopped at it. In a TTD trace it now describes the exception that the
   replay is at, however it came there, with the stack of the thread it is on. Where there is none it

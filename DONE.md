@@ -13192,14 +13192,32 @@ thread and `@$thread` about another, and where an answer has a `restoration`, it
 frame, even for the process that is current anyway. `SetCurrentThreadId` does so for another processor only.
 
 **What reading found**, 2027-01-02 in the code of Windows' own `dbgeng.dll` 10.0.26100.1, which has public
-symbols. None of it was tried:
+symbols: the two calls that choose again go through the same functions as `.thread` and `.process`. For a
+process these also set the page tables that user-mode addresses are translated with, except in a small dump,
+which has none.
 
-- The two calls that choose again go through the same functions as `.thread` and `.process`. For a process
-  these also set the page tables that user-mode addresses are translated with, except in a small dump, which
-  has none. No selection changes what the `/p` of `.process` sets besides.
-- On a live kernel the debugger keeps what it has read, by address alone. `.process` empties that store, and
-  selecting a processor does not, nor do the two calls. So a user-mode address that a tool has read for
-  another process could be answered with those bytes afterwards. That was so before as well.
+**What a live kernel showed**, 2027-01-02, on an x64 guest of four processors over KDNET, with DbgEng
+10.0.29661.1004. This was tried only after the above had been merged, and there the chosen thread and process
+were still lost. dbgscope#232 is about that:
+
+- **A tool did not get to another processor.** `SetCurrentThreadId` only notes the move there and answers
+  success, and the next command makes it. So `hang_triage` gave one processor's stack for all four, `threads`
+  one thread's address with an error beside it, and a `context` for another processor was refused. The next
+  command then moved the session, after everything had been put back, and all of it was lost. dbgscope now
+  waits until the engine is there, which takes about 2 ms.
+- **A run after that ended at once**, because it began on another processor than the one that had stopped.
+  That one then reports its stop again. A move by hand still does this, which is item 174.
+- **The move drops two settings**: the machine type of `.effmach`, and the address translation that the `/p`
+  of `.process` sets. Both are put back.
+- **One program's bytes were given for another's.** The debugger keeps what it has read of a live kernel, by
+  address alone. With a process chosen by hand, an `evaluate` for the stopped processor was given the chosen
+  one's bytes where those had been read before, and left its own behind for the chosen one where not. dbgscope
+  empties that store where the chosen process changes.
+
+The wait for the move has no time limit, and breaks are held back during it. An engine that was made to give
+up on it hung, and the guest stayed stopped until another attach let it go. A break that reached the engine
+there stayed with the stopped guest: 5 of 16 runs ended at once after three interrupts each, and 0 of 16 since
+they are held back. The page directory that `.context` sets is still lost by any of these tools.
 
 **How it was checked.** A smoke test chooses a thread, a process and a frame in that dump, calls these tools,
 and compares. Each of seven rules was broken on purpose, four in dbgscope and three here, and it failed each
@@ -13207,8 +13225,12 @@ time. 30 tools answer on that dump, and after each of them all three were still 
 nothing was chosen, no answer said that something was. They were dumps, a PE image, live programs and
 recordings, of x64 and x86, and two of the kernel dumps of ARM64.
 
-**What was not.** No live kernel was tried, and no full dump. Only there does a read at a user-mode address
-show whose page tables are used.
+For the live kernel there are two tests in its tier. Both fail with the library before dbgscope#232. Each of
+that one's seven rules was left out on purpose too, and one of the two tests failed each time. For two of the
+rules that took a second change, because a context is put back twice.
+
+**What was not.** No full dump was tried, no live kernel of ARM64, and none over EXDI or of the debugger's own
+machine. By the same code, EXDI moves at once, and a local kernel does not move.
 
 ## 164. [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout — **done** (2027-01-02, dbgscope#231)
 

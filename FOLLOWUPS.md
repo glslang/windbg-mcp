@@ -105,6 +105,7 @@ reopen it). An unmarked line is simply open.
 - [Item 171](#171-dbgscope-a-time-limit-can-leave-a-program-stops-that-nobody-asked-for) — [dbgscope] A time limit can leave a program stops that nobody asked for
 - [Item 172](#172-windbg-mcp--dbgscope-ttd_origin-stops-at-a-breakpoint-that-another-thread-hits) — [windbg-mcp + dbgscope] `ttd_origin` stops at a breakpoint that another thread hits
 - [Item 173](#173-windbg-mcp-a-tool-that-ran-out-of-time-is-reported-as-a-debugger-failure) — [windbg-mcp] A tool that ran out of time is reported as a debugger failure
+- [Item 174](#174-dbgscope-on-a-live-kernel-a-run-from-another-processor-than-the-one-that-stopped-ends-at-once) — [dbgscope] On a live kernel a run from another processor than the one that stopped ends at once
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -2790,6 +2791,36 @@ category that says it. That is `timeout`, with its description covering both, or
 **Where it picks up:** `engine_error` in `src/engine.rs`, `ErrorCategory` in `src/structured.rs`, and *Error
 reporting* in `docs/structured-results.md`.
 
+## 174. [dbgscope] On a live kernel a run from another processor than the one that stopped ends at once
+
+**Repo:** `dbgscope`. **Origin:** the live kernel test of item 167, 2027-01-02.
+
+A raw `~1s` makes another processor the current one. A `go` from there ends at once, and the target has not
+run: the processor that had stopped reports its stop again. The guest's clock stands still meanwhile, and the
+registers are as they were left. The `go` after that one runs on. This was so in 12 of 12 runs on a guest of
+four processors over KDNET, and in none of 12 where the first processor was chosen again before.
+
+A step from there is answered with that old stop too, 8 of 8 times. In 6 of the 8 the next run made the step
+and ended with it, one instruction further on the other processor. In the other two it ended at once with the
+first processor's stop once more.
+
+An `interrupt` during such a move ends the next run at once as well, for another reason. The engine passes the
+break on to the target, which is stopped and keeps it. That was so in 12 of 16 runs after three interrupts
+each, and in none of 16 without.
+
+The tools do none of this. They go back to the processor that stopped, and dbgscope holds breaks back while
+they move.
+
+**What would close it:** a `go` that starts from the processor that stopped, whichever is current, and a step
+that is answered with its own stop. And a break that is held back while a raw command moves the session, which
+dbgscope cannot see from outside.
+
+**Why deferred:** it takes a raw command, and the run after that goes on. It also changes how each run of a
+live kernel starts.
+
+**Where it picks up:** `execute_and_wait`, `run_to_address` and `settle` in dbgscope's `src/dbgeng.rs`. The
+processor has to be noted where the target stops, because `.lastevent` says `<no event>` after the move.
+
 ## Where these items came from
 
 Each cluster above, and what filing it measured. Items named here as *"now in `DONE.md`"* have
@@ -2844,6 +2875,9 @@ measured what a session loses by a seek, and then, for the second, what each too
 Items 168-173 came from closing item 164, that day and the next. Item 168 is the target that nothing was
 measured on, and 169-172 are faults that showed when programs and recordings were broken into at random moments.
 Item 173 is how a call is reported that its time limit ended.
+
+Item 174 came from the live kernel test of item 167 on 2027-01-02, when a run that a tool had spoiled was
+compared with one after a move by hand.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

@@ -23663,6 +23663,214 @@ fn a_device_security_query_on_a_live_kernel_agrees_with_the_debugger() {
     });
 }
 
+/// What was chosen by hand on a live kernel is in force after a tool has visited its processors, and
+/// the tool got to each of them (`FOLLOWUPS.md` item 167).
+///
+/// [`a_thread_chosen_in_a_kernel_session_outlives_the_tools_that_select_another`] asks that of a dump,
+/// where none of the following can go wrong. Over a KD connection the engine only notes a move to
+/// another processor, and the next command makes it. The move drops what `.process /p` and `.effmach`
+/// set. And the engine keeps what it has read by address alone, so one program can be given another's
+/// bytes.
+///
+/// The target is stopped in two programs for that, since a processor at an ordinary break-in is mostly
+/// idle and in no program. The address they share is that of the module list in `ntdll`, which is at one
+/// place in all of them and holds a pointer into each one's own heap.
+#[test]
+#[ignore = "live kernel tier: needs WINDBG_MCP_SMOKE_KERNEL"]
+fn what_is_chosen_on_a_live_kernel_outlives_a_visit_to_its_processors() {
+    let Some(connection) = kernel_tier() else {
+        return;
+    };
+    let mut server = Server::started();
+    with_live_kernel_session(&mut server, &connection, |server, session| {
+        ensure_kernel_symbols(server, session);
+        if !engine_resolves_kernel_symbols(server, session) {
+            skip("no PDB for this target's `nt`, whose types `@$proc` and `@$peb` need");
+            return;
+        }
+        let call = |server: &mut Server, tool: &str, mut arguments: Value| {
+            arguments["session_id"] = json!(session);
+            server.tool_data(tool, arguments, TARGET_STEP)
+        };
+        let execute = |server: &mut Server, command: &str| {
+            let arguments = json!({ "session_id": session, "command": command });
+            server.tool_text("execute", arguments, TARGET_STEP)
+        };
+        // What each `? <expression>` in a command came to.
+        let values = |server: &mut Server, command: &str| -> Vec<u64> {
+            execute(server, command)
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("Evaluate expression: ")?
+                        .split_once(" = ")
+                })
+                .map(|(_, hex)| u64::from_str_radix(&hex.trim().replace('`', ""), 16))
+                .collect::<Result<_, _>>()
+                .expect("addresses")
+        };
+
+        // The first program is chosen by hand later on, and the target stays stopped in the second.
+        // Each is read while it is the processor's own, which needs nothing chosen.
+        let (mut first, mut second) = (None, None);
+        for _ in 0..200 {
+            let wait = json!({ "address": "nt!NtWaitForWorkViaWorkerFactory" });
+            call(server, "run_to_address", wait);
+            let seen = values(
+                server,
+                "? @$proc; ? poi(@$peb+0x18)+0x10; ? poi(poi(@$peb+0x18)+0x10)",
+            );
+            let [process, list, pointer] = seen[..] else {
+                panic!("{seen:x?}");
+            };
+            match first {
+                None => first = Some((process, list, pointer)),
+                Some((other, at, _)) if process != other && list == at => {
+                    second = Some(pointer);
+                    break;
+                }
+                Some(_) => {}
+            }
+        }
+        let (program, list, pointer) = first.expect("no program waited for work");
+        let own_pointer = second.expect("only one program waited for work");
+        assert_ne!(pointer, own_pointer, "the two cannot be told apart");
+
+        let listed = call(server, "threads", json!({}));
+        let rows = listed["threads"].as_array().expect("rows");
+        if rows.len() < 2 {
+            skip("this target has one processor, so there is no other to visit");
+            return;
+        }
+        let here = listed["selected"]["engine_id"].as_u64().expect("an id") as usize;
+        let other = (here + 1) % rows.len();
+        let on = |processor: usize| json!({ "thread": { "engine_id": processor } });
+
+        // Each processor as it is when moved to by hand.
+        const PLACE: &str = "? @$thread; ? @$ip";
+        let by_hand: Vec<Vec<u64>> = (0..rows.len())
+            .map(|processor| {
+                execute(server, &format!("~{processor}s"));
+                values(server, PLACE)
+            })
+            .collect();
+        execute(server, &format!("~{here}s"));
+        for (processor, place) in by_hand.iter().enumerate() {
+            let row = &rows[processor];
+            assert!(row["inspection_error"].is_null(), "{row}");
+            assert_eq!(row["data_offset"], format!("{:#018x}", place[0]), "{row}");
+            let arguments = json!({ "frames": 1, "context": on(processor) });
+            let stack = call(server, "backtrace", arguments);
+            let address = format!("{:#018x}", place[1]);
+            assert_eq!(stack["frames"][0]["address"], address, "{stack}");
+        }
+
+        // What was chosen, what the registers are, and the settings. The rest is left out: a warning that
+        // comes once, and the counts of `.cache`, which move with every read. What cannot be read is
+        // missing from it, and so not the same either.
+        let state = |server: &mut Server| -> Vec<String> {
+            let chosen = "? @$thread; ? @$proc; ? @$ip; ? @$csp; ? @$frame";
+            let mut lines = Vec::new();
+            for command in [chosen, ".effmach", ".cache"] {
+                let arguments = json!({ "session_id": session, "command": command });
+                let answer = server.call_tool("execute", arguments, TARGET_STEP);
+                let said = text_of(&answer["result"]);
+                let starts = ["Evaluate expression: ", "Effective machine: ", "** "];
+                let wanted = |line: &&str| starts.iter().any(|start| line.starts_with(start));
+                lines.extend(said.lines().filter(wanted).map(str::to_string));
+            }
+            lines
+        };
+        let elsewhere = by_hand[other][0];
+        for choice in [
+            format!(".process /p {program:#x}; .frame 1"),
+            format!(".thread {elsewhere:#x}; .process /P {program:#x}"),
+            ".effmach x86".to_string(),
+        ] {
+            for (tool, arguments) in [
+                ("threads", json!({})),
+                ("hang_triage", json!({})),
+                ("backtrace", json!({ "context": on(other) })),
+                ("backtrace", json!({ "context": on(here) })),
+            ] {
+                // `.effmach .` takes no other command after it.
+                execute(server, ".effmach .");
+                execute(server, &format!(".thread; .process /p; {choice}"));
+                let before = state(server);
+                let answer = call(server, tool, arguments.clone());
+                assert_eq!(
+                    state(server),
+                    before,
+                    "`{choice}`, and then `{tool}` with {arguments}: {answer}"
+                );
+            }
+        }
+        // Nothing but the machine was chosen last, so these are the processor's own again.
+        execute(server, ".effmach .");
+        assert_eq!(values(server, PLACE), by_hand[here]);
+
+        // Read for the chosen program, then for the processor's own, then for the chosen one again.
+        let (read, command) = (format!("poi({list:#x})"), format!("? poi({list:#x})"));
+        for processor in [here, other] {
+            execute(server, &format!(".process /p {program:#x}"));
+            assert_eq!(values(server, &command), [pointer]);
+            let arguments = json!({ "expression": read, "context": on(processor) });
+            let inside = call(server, "evaluate", arguments);
+            if processor == here {
+                let value = format!("{own_pointer:#018x}");
+                assert_eq!(inside["value"], value, "not {pointer:#x}: {inside}");
+            }
+            assert_eq!(
+                values(server, &command),
+                [pointer],
+                "after a read for processor {processor}, whose program has {own_pointer:#x}"
+            );
+        }
+    });
+}
+
+/// A live kernel runs on after a tool has visited its processors, and after one that was interrupted
+/// there (`FOLLOWUPS.md` item 167).
+///
+/// Only its own bound ends a run here, so one that ends sooner was ended by what the visit had left
+/// behind. A move that was still ahead did that once a command had made it, since a run from another
+/// processor than the one that stopped ends at once. So did an interrupt that reached the engine during
+/// a move, since the stopped target kept it. Only some land there: without dbgscope's part, 5 runs of
+/// 16 ended at once after three of them each.
+#[test]
+#[ignore = "live kernel tier: needs WINDBG_MCP_SMOKE_KERNEL"]
+fn a_live_kernel_runs_on_after_a_visit_to_its_processors() {
+    let Some(connection) = kernel_tier() else {
+        return;
+    };
+    let mut server = Server::started();
+    with_live_kernel_session(&mut server, &connection, |server, session| {
+        for round in 0..24 {
+            let interrupts = if round < 4 { 0 } else { 3 };
+            let visit = json!({ "name": "threads", "arguments": { "session_id": session } });
+            let id = server.send_request("tools/call", visit);
+            for _ in 0..interrupts {
+                server.tool_text("interrupt", json!({ "session_id": session }), STEP);
+            }
+            let visited = server.await_id(id, "threads", TARGET_STEP);
+            assert_no_error(&visited, "threads");
+
+            let command = json!({ "session_id": session, "command": ".time" });
+            server.tool_text("execute", command, TARGET_STEP);
+            let run = json!({ "session_id": session, "max_run_ms": 300 });
+            let run = server.tool_data("continue_async", run, TARGET_STEP);
+            let stop = server.tool_data(
+                "wait_for_stop",
+                json!({ "session_id": session, "execution": run["execution"] }),
+                TARGET_STEP,
+            );
+            assert_eq!(
+                stop["stop"]["timed_out"], true,
+                "round {round}, {interrupts} interrupts: {stop}"
+            );
+        }
+    });
+}
+
 /// Attaches, runs `body` against the session, and **releases the target whatever `body` did**.
 ///
 /// The ceremony every test in this tier needs and none of them may skip: from the attach onward
