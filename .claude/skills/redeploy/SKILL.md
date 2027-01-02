@@ -1,6 +1,6 @@
 ---
 name: redeploy
-description: Load rebuilt code into the running windbg-mcp server - telling a stdio registration from a Windows service behind `--listen`, checking for live sessions before a stop, building while the old server still runs, restaging the 32-bit worker, and proving which build is answering. Use when a change has to reach the registered server, before any `cargo build --release` in the checkout a running server uses, when updating or restarting the bench's service, or when that build fails with `Access is denied (os error 5)`.
+description: Load rebuilt code into the running windbg-mcp server - telling a stdio registration from a Windows service behind `--listen`, checking for live sessions before a stop, building while the old server still runs, restaging the 32-bit worker, proving which build is answering, and bringing back the ssh tunnel to it. Use when a change has to reach the registered server, before any `cargo build --release` in the checkout a running server uses, when updating or restarting the bench's service, when that build fails with `Access is denied (os error 5)`, or when the registered server answers `ECONNREFUSED`.
 ---
 
 # Loading rebuilt code into the running server
@@ -59,7 +59,8 @@ and a bind address in front are all accepted. A forward can also come from `~/.s
 `ssh -G <host>` prints it as `localforward`. Or it was added to a connection that was already open,
 and then neither shows it: ask whoever set it up. So do not search the process list for `-L` and take
 an empty answer as no forward. An empty answer from `lsof` does not say that either, since it leaves
-out other users' processes. Repeat it with `sudo`, and if it is still empty the tunnel is down.
+out other users' processes. Repeat it with `sudo`, and if it is still empty the tunnel is down
+(*When the tunnel is down*, below).
 
 There is no forward on the client when the URL names another machine, or when the server itself holds
 the port, and then the URL's own port is the one. Once you have the server's port, ask who holds it on
@@ -74,6 +75,37 @@ $remote = 8765                                                           # the f
 The same number twice means it is the service. A mismatch means the endpoint you are talking to is
 *not* that service, and stopping it releases somebody else's targets while changing nothing about
 yours.
+
+## When the tunnel is down
+
+**With the server on another machine, `ECONNREFUSED` at a loopback URL says that nothing holds the port
+on this one.** It says nothing about the server. The tunnel is an `ssh` process that somebody started.
+It ends when either machine restarts, or when the server's has not answered for a few minutes, as while
+it is suspended. Nothing starts it again, and that is on purpose: the server's machine may be off, so the
+tunnel is brought up when it is needed and not at login.
+
+1. **See whether the server's machine is up**, and read the port its service listens on:
+
+   ```console
+   ssh -o ConnectTimeout=10 <user>@<guest> sc.exe query windbg-mcp
+   ssh -o ConnectTimeout=10 <user>@<guest> sc.exe qc windbg-mcp
+   ```
+
+   If `ssh` itself times out, the machine is most likely off or suspended, and no tunnel will help
+   until it is back. A hypervisor on this machine can say which: `prlctl list -a` for Parallels.
+2. **Start the tunnel.** `<local>` is the port in the registered URL, and `<remote>` the one after
+   `--listen`:
+
+   ```console
+   ssh -f -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L <local>:127.0.0.1:<remote> <user>@<guest>
+   ```
+
+   It returns as soon as the port is open. `Address already in use` means that something else has the
+   port, perhaps a tunnel that is up already.
+3. **Check it with `claude mcp list`**, which should say `Connected`. A session that began while the
+   tunnel was down goes on without the server's tools until the user reconnects it: `/mcp`.
+
+These steps brought it back on 2027-01-02.
 
 ## Between the build and the restart
 

@@ -106,7 +106,7 @@ files trip them — read it to pick the one you want.
 | `/live-kernel` | attaching to a kernel target, walking a driver's IOCTL dispatch, or diagnosing a parked attach or unresolved symbols |
 | `/live-hypervisor` | attaching to the Microsoft hypervisor, holding it and an NT session at once, correlating a hypercall across the two, or diagnosing a guest left frozen after a detach |
 | `/eval-bench` | running `tools/local_model_eval.py`, adding or re-grading a task, or writing up a benchmark result |
-| `/redeploy` | loading rebuilt code into the running server, over stdio or as a service, or when a release build fails with `Access is denied` |
+| `/redeploy` | loading rebuilt code into the running server, over stdio or as a service, when a release build fails with `Access is denied`, or when the registered server answers `ECONNREFUSED` |
 | `/handoff` | updating the handoff docs, closing a `FOLLOWUPS.md` item, or writing prose that states a rule about how this code behaves |
 
 Three things about this layout that are easy to get wrong. **`skills/` at the repo root is not
@@ -167,7 +167,8 @@ loopback port are all ordinary. The plugin's own manifest
 `--listen`, as a foreground listener or a service, reached directly or through a forward, and a host
 may register it that way instead of or beside the plugin. Read the registration, match it to a column
 of `/redeploy`'s table, and only then decide what makes a change live: a `/mcp` reconnect, or a
-service restart.
+service restart. **With the server on another machine, `ECONNREFUSED` at a loopback URL means that
+the tunnel to it is down**: `/redeploy` has the steps that bring it back.
 
 What is durable, and worth knowing before you look: the **plugin is a snapshot of the last published
 release**, so a plugin-provided server never runs your working tree however many times you rebuild.
