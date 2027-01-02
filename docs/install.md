@@ -107,6 +107,7 @@ and each needs files that engine does not ship:
 | Crash-dump `!analyze` | `winext\` for the extension, `triage\` for its module attribution |
 | `driver_object` / `device_object` / `irp_stack` | `winxp\kdexts.dll` |
 | `module!name` symbols anywhere | `msdia140.dll` + `symsrv.dll`, plus a symbol path |
+| An `interrupt` that ends a wait for a symbol download | WinDbg's own `dbgeng.dll`: the SDK's hears none while it downloads ([limitations](./limitations.md)) |
 | Structured current-.NET triage/heap/object workflows | a target-compatible `sos.dll`; set `WINDBG_MCP_SOS_PATH` unless it is in the current account's `.dotnet\sos` directory or the server's `winext\sos` / `winext\winext\sos` directories |
 | SOS on a 32-bit .NET target | an `x86\` subdirectory holding a 32-bit engine **and** `x86\windbg-mcp.exe` — an extension loads into the debugger's own process, so only a 32-bit host can load a 32-bit `sos.dll` |
 

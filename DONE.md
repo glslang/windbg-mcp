@@ -221,6 +221,7 @@ reads — so the entry records the split as it was measured.
 - [Item 160](#160-windbg-mcp-the-tests-leave-a-copy-of-every-symbol-file-they-build--done-2027-01-01) — [windbg-mcp] The tests leave a copy of every symbol file they build — done (2027-01-01)
 - [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint--done-2027-01-01-dbgscope229) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint — done (2027-01-01, dbgscope#229)
 - [Item 167](#167-dbgscope--windbg-mcp-some-tools-lose-the-thread-or-process-chosen-in-a-kernel-session--done-2027-01-02-dbgscope230) — [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session — done (2027-01-02, dbgscope#230)
+- [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout--done-2027-01-02-dbgscope231) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout — done (2027-01-02, dbgscope#231)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -13208,3 +13209,65 @@ recordings, of x64 and x86, and two of the kernel dumps of ARM64.
 
 **What was not.** No live kernel was tried, and no full dump. Only there does a read at a user-mode address
 show whose page tables are used.
+
+## 164. [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout — **done** (2027-01-02, dbgscope#231)
+
+**What it was filed for.** A `ttd_origin` waited for symbols that a server sent slowly, and neither an
+`interrupt` nor its time limit ended that. It reads its clock between calls into the engine, and the engine
+downloads a module's symbols inside the call that first needs them. The session stayed held until
+`end_session` stopped its process.
+
+**Why a break did not end it.** A seek runs the recording. Where it lands, the engine looks for the symbols of
+that place while it still counts the target as running, and waits there for a download. `SetInterrupt` has
+more than one kind of break. dbgscope sent only the active one, which stops a running target and does not reach
+that wait. A passive one ends the wait, but alone it stops no run of a recording. A step, a run, a launch and an
+opened trace wait in the same way where they land, so they were held too, on recordings and on programs that
+run here.
+
+**What landed:**
+
+- **dbgscope sends a passive break where an active one has ended nothing after 200 ms**, for an `interrupt` and
+  for a time limit (`InterruptHandle::issue` and `ask_again`). A live kernel still gets active ones only.
+- **`ttd_excursion` takes a bound, and `disassemble_bounded` breaks into the line it is at.** The tools that
+  travel through a recording give them what is left of their time. `exception_triage` does too, and fails where
+  that ended the search for an exception's parameters: without the failure it would say that there are none.
+- **What was read while a break came is dropped.** Such a read can come back short without an error. So
+  `ttd_origin` and the tools that read at each of a listing's calls ask whether to stop after a read as well as
+  before it (`unless_halted`).
+- **`ttd_calls` asks for the symbols its patterns need before it asks TTD**, and so do the tools built on it.
+  No break may reach TTD while it answers (item 162), so nothing could end a download in there.
+- **What is left of a break is taken back in one place**, dbgscope's `pump`. It could fail the first call after
+  a run.
+
+**What the entry proposed and was not built.** With `.inline 0` a seek asks for no symbols where it lands. But it
+also leaves another frame chosen: `.frame`, `r` and `u @$ip` answered differently at 64 of 121 places of an
+optimised program.
+
+**How it was checked**, 2027-01-01, on ARM64 Windows 11 with engine 10.0.29617.1000 and TTD 1.11.610.0, and a
+local symbol server that sent 20 KB a second. An `interrupt` ended `ttd_origin`, `ttd_console`, `ttd_calls`,
+`ttd_written_code`, `disassemble` and `open_trace` in 0.1 to 0.3 s. A time limit of 5 seconds ended those that
+have one after 5.1 to 5.4. The recording was then where it had been, and the next call gave its whole answer.
+`exception_triage`, measured the next day, did the same. Three new smoke tests hold this,
+`a_run_that_waits_for_symbols_where_it_stops_can_be_ended`,
+`ttd_origin_and_ttd_console_are_not_held_by_a_slow_symbol_download` and
+`ttd_exception_triage_is_not_held_by_a_slow_symbol_download`. Each rule above was broken in turn, and a test
+failed each time, but for the break into a line of `disassemble_bounded`, which only a probe with a slow server
+shows.
+
+The entry asked whether a break can end the process in a seek, as in item 162. 2,244 of them, at random moments
+of seeks that did not wait for symbols, ended none, and each replay could be read afterwards.
+
+**What measuring found:**
+
+- **Engine 10.0.26100 hears no break while it downloads symbols**, in a command either. Windows and the SDK have
+  it. CI uses Windows' own, so these tests stand down there. `docs/limitations.md` says what it means for a
+  caller.
+- **A break near a stop can end a live session or spoil a recording's**, and the active kind alone does too
+  (items 169 and 170). A time limit's breaks can leave a program stops that nobody asked for (item 171).
+- **A breakpoint that another thread hits ends `ttd_origin`** (item 172).
+- **Where a stack is walked, or in `disassemble`, a time limit still does not end the wait** (item 56). An
+  `interrupt` does.
+- **A call that its time limit ended is reported as the debugger's failure** (item 173), in every tool.
+
+**What was not.** Nothing was measured on a live kernel (item 168) or run on x64. Where a download has all but
+stopped, a break is still not heard, and `end_session` is what frees the session.

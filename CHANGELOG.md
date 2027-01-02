@@ -93,6 +93,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A slow symbol download could hold a call past an `interrupt` and its own time limit**
+  (`FOLLOWUPS.md` item 164). The debugger looks for symbols where a run, a step, a seek or an opened
+  trace lands, and the break that stops a run did not end a download there. `ttd_origin` and
+  `ttd_console` waited so, and so did `go` and `run_to_address`, on recordings and on programs that run
+  here. Both end it now. That takes WinDbg's engine beside the server, 10.0.29617 when this was
+  measured: the one that Windows and the SDK have hears no break while it downloads. A live kernel is as
+  it was. The `dbgscope` pin moves to a revision with the fix.
 - **A thread or process chosen with `.thread` or `.process` in a kernel session was lost**
   (`FOLLOWUPS.md` item 167) by `threads`, `hang_triage` and `crash_triage`, and by any tool that was given
   a `context`. `k` and `r` were still about the chosen thread after that, and `@$thread` and

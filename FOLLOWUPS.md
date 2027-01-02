@@ -98,8 +98,13 @@ reopen it). An unmarked line is simply open.
 - [Item 161](#161-dbgscope-names-and-paths-that-are-not-ascii-are-still-misread) — [dbgscope] Names and paths that are not ASCII are still misread
 - [Item 162](#162-windbg-mcp--dbgscope-an-interrupt-or-the-time-limit-can-end-the-session-during-a-dx-for-calls) — [windbg-mcp + dbgscope] An interrupt or the time limit can end the session during a `dx` for calls
 - [Item 163](#163-dbgscope-breakpoints-cannot-be-listed-on-a-recording-after-a-seek) — [dbgscope] Breakpoints cannot be listed on a recording after a seek
-- [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
 - [Item 165](#165-windbg-mcp-session_status-calls-a-session-ready-while-a-call-still-holds-it) — [windbg-mcp] `session_status` calls a session ready while a call still holds it
+- [Item 168](#168-dbgscope-whether-a-symbol-download-can-hold-a-live-kernel-session-is-not-known) — [dbgscope] Whether a symbol download can hold a live kernel session is not known
+- [Item 169](#169-dbgscope-a-break-near-a-live-programs-stop-can-end-the-session) — [dbgscope] A break near a live program's stop can end the session
+- [Item 170](#170-dbgscope-a-break-at-the-start-of-a-step-can-leave-a-recording-without-registers) — [dbgscope] A break at the start of a step can leave a recording without registers
+- [Item 171](#171-dbgscope-a-time-limit-can-leave-a-program-stops-that-nobody-asked-for) — [dbgscope] A time limit can leave a program stops that nobody asked for
+- [Item 172](#172-windbg-mcp--dbgscope-ttd_origin-stops-at-a-breakpoint-that-another-thread-hits) — [windbg-mcp + dbgscope] `ttd_origin` stops at a breakpoint that another thread hits
+- [Item 173](#173-windbg-mcp-a-tool-that-ran-out-of-time-is-reported-as-a-debugger-failure) — [windbg-mcp] A tool that ran out of time is reported as a debugger failure
 
 ## 3. [windbg-mcp + dbgscope] State-injection confirmation path (DECISIONS.md D4)
 
@@ -748,11 +753,15 @@ its op is its own; this one is not, for the reason below.
   `disassemble_bounded`, which the walk's `function_listing` already spends its deadline on. A
   `patience_ms` threaded only into `resolve` would bound the address and leave the listing
   unbounded, and the allowlist above counts `Execute` call sites, so it cannot see a typed call.
-- **Note the hazard is not fully closable by a watchdog anyway.** `backtrace` resolves a symbol per
-  frame through direct engine calls, with no `Execute` for a watchdog to break, so a cold symbol
-  server can block that too — see `EngineOp::Backtrace`. This item is worth doing because a
-  *command* is bounded cheaply and there is no reason to leave one that is not; it is not worth
-  doing as a claim that the symbol-server hazard is gone.
+  Since item 164 that form also breaks into the line it is at.
+- **`backtrace` waits for symbols with no bound either**, and can have one. It resolves a symbol per
+  frame through direct engine calls (`EngineOp::Backtrace`), and this entry said that no watchdog could
+  end those. Measured 2027-01-01 on engine 10.0.29617, with a symbol server that sent `kernelbase.pdb`
+  slowly: an `interrupt` ended the call in 0.2 s, and a call limit of 20 seconds left it holding the
+  session until the download was over. `disassemble` did the same, and so did the stack of an
+  `exception_triage`. That and the other tools that walk one share `walk_attributed_from`.
+- **Engine 10.0.26100, which Windows and the SDK have, hears no break while it downloads symbols**
+  (item 164), so this item does not end the symbol-server hazard there.
 
 ## 61. [windbg-mcp] Attribute the CVE-2026-83498 fix independently of similarity scores
 
@@ -2652,41 +2661,6 @@ After a seek the engine counts one breakpoint more than `bl` lists, and does not
 
 **Where it picks up:** `DebugEngine::breakpoints` in dbgscope's `src/dbgeng.rs`.
 
-## 164. [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout
-
-**Repo:** both. **Origin:** the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593),
-2026-12-31, where one download of `combase.pdb` held a recording check for more than ten minutes.
-
-The engine downloads a module's symbols inside the call that first needs them, and `ttd_origin` reads its
-clock between calls. Measured on the ARM64 bench at `5a6bdba9`, with engine 10.0.29617.1000 and a local
-symbol server that began to send a PDB and then slowed or stopped:
-
-- **Nothing more sent:** the engine gave up after about 30 seconds, and `ttd_origin` then gave its whole
-  answer.
-- **20 KB a second:** `interrupt` ended a command in 0.1 s and a `disassemble` in 0.3 s. It did not end the
-  replay seek that `ttd_origin` waited in, so that call ran into the server's timeout, 300 seconds by
-  default, and the session stayed held.
-- **A byte every four seconds:** `interrupt` did not end a seek, nor a command's own deadline the command.
-
-Each time the session stayed held, `end_session` freed it, by stopping its worker process after 20 seconds.
-
-That seek asked for symbols because the engine looks for inlined functions where it lands. After `.inline 0`
-it asked for none. A later seek of the same call then did, to walk the stack, and at 20 KB a second
-`interrupt` ended that one within 0.2 s.
-
-**What would close it:** dbgscope seeking with those lookups off and then restoring the setting, and both
-the seek and the `disassemble` of each instruction under a deadline that sends a break. `ttd_seek` has no
-deadline. `disassemble_bounded` checks the time between instructions, because it was not known whether a
-break reaches a `Disassemble` that waits for symbols. A download that has all but stopped would still hold
-the session until `end_session`.
-
-**Why deferred:** symbols that are already downloaded are not affected. What else turning the lookups off
-changes was not looked at, nor whether a break can end the process in a seek, as it can in item 162.
-
-**Where it picks up:** `ttd_seek` in dbgscope's `src/dbgeng/ttd.rs`, `disassemble_bounded` in its
-`src/dbgeng.rs`, and `instruction_at` in `src/ttd_analysis.rs`. Item 56 is about another call without a
-clock. Item 88 covers this one too: it is about answers that come after the caller has gone.
-
 ## 165. [windbg-mcp] `session_status` calls a session ready while a call still holds it
 
 **Repo:** `windbg-mcp`. **Origin:** measuring item 164, 2026-12-31.
@@ -2702,6 +2676,119 @@ keeps its unanswered calls, which `Session::busy` reads, but not when each was s
 
 **Where it picks up:** `Sessions::snapshot` in `src/engine.rs`, and `describe_session` and
 `sessions_report` in `src/server.rs`.
+
+## 168. [dbgscope] Whether a symbol download can hold a live kernel session is not known
+
+**Repo:** `dbgscope`. **Origin:** closing item 164, 2027-01-01.
+
+An `interrupt` and a time limit end a wait for a symbol download with a passive break, which follows the
+active one. dbgscope sends none to a live kernel, because what it does there was not measured. Nor was
+whether a kernel session waits in the same way where its target stops. If it does, neither ends that wait.
+
+**What would close it:** item 164's measurement on a live kernel: a breakpoint in a driver whose PDB a local
+server sends slowly, each kind of break while the debugger waits there, and then whether the target runs on
+and can be detached from.
+
+**Why deferred:** it takes a kernel target that may be left halted.
+
+**Where it picks up:** `begin_operation`, which sets `passive`, and `InterruptHandle::issue`, both in
+dbgscope's `src/dbgeng.rs`.
+
+## 169. [dbgscope] A break near a live program's stop can end the session
+
+**Repo:** `dbgscope`. **Origin:** breaking into a live program at random moments for item 164, 2027-01-01.
+
+A test program was run to a breakpoint again and again, with one break in the first 1.8 ms of each run. Of
+285,586 such runs, 7 ended the debugger's process with an access violation in `dbgeng.dll`. Another 5 left
+the session half dead: `g` failed with `0x80004005`, and every call after it with `0x80040205`. These were
+active breaks, the only kind that dbgscope sent until item 164. With a passive one beside each it was 6 and 8
+of 286,592.
+
+That was on ARM64 with engine 10.0.29617.1000. The faults are at `dbgeng+0x289460` and `dbgeng+0x2c51ac`.
+
+**What would close it:** finding the moment at which it happens, and sending no break then. A session that is
+half dead could at least say so, and that it has to be ended.
+
+**Why deferred:** it is one in about 24,000 of the breaks that come within two milliseconds of a stop. An
+`interrupt` and a time limit are for runs that take long.
+
+**Where it picks up:** `InterruptHandle::issue` and `DebugEngine::pump` in dbgscope's `src/dbgeng.rs`.
+
+## 170. [dbgscope] A break at the start of a step can leave a recording without registers
+
+**Repo:** `dbgscope`. **Origin:** breaking into the steps of a recording at random moments for item 164,
+2027-01-01.
+
+Of 149,292 steps with `t` and `p` that were broken into once each, 12 left the session without registers.
+Reading them fails with `0x8000FFFF` or `0x80040205`, and so does every later step, until the recording is
+opened again. Each time the break had come 0.04 to 0.16 ms after the step began. These too were active
+breaks. With a passive one beside each it was 20 of 127,559, and where the two were compared directly there
+was no difference.
+
+**What would close it:** the same as for item 169. dbgscope could also notice it, since it reads the position
+after a run that was cut short, and say that the recording has to be opened again.
+
+**Why deferred:** it takes a break in the first 0.2 ms of a step.
+
+**Where it picks up:** `rewind_replay` and `InterruptHandle::issue` in dbgscope's `src/dbgeng.rs`.
+
+## 171. [dbgscope] A time limit can leave a program stops that nobody asked for
+
+**Repo:** `dbgscope`. **Origin:** closing item 164, 2027-01-01.
+
+An active break starts a thread in a live program, and that thread stops it. A time limit sends one every
+200 ms until the run is over. A program that is slow to stop, because it gets little processor time, then
+owes a stop for each. One that took 4.8 s stopped 22 times more in `ntdll!DbgBreakPoint` when it was run on.
+An `interrupt` left it none. That sends one active break, and only passive ones after it.
+
+A program that has already stopped, and waits there for a symbol download, owes one stop after an `interrupt`
+and two after a time limit.
+
+**What would close it:** one active break for each wait. A limit sends it again because the first can have
+come before the wait had begun and be lost. Whether that happens was not measured.
+
+**Why deferred:** nothing is lost by such a stop, and the next `go` runs on.
+
+**Where it picks up:** `break_in_only` and `WATCHDOG_REPEAT` in dbgscope's `src/dbgeng.rs`.
+
+## 172. [windbg-mcp + dbgscope] `ttd_origin` stops at a breakpoint that another thread hits
+
+**Repo:** both. **Origin:** measuring item 164, 2027-01-01.
+
+`ttd_origin` follows a thread back over what other threads ran in between. A breakpoint that one of those
+hits there stops the step back, and dbgscope finds the replay on the other thread: *"stepping the replay back
+from 1670:0 failed: it came to 15BE:0, which is not an earlier position of its thread"*. With a breakpoint at
+`ntdll!NtDeviceIoControlFile+4`, all of 18 questions about registers, at three positions of the TTD tier's
+fixture, ended so, as `unresolved`. Without it 12 of them came to an answer.
+
+**What would close it:** a step back that no breakpoint stops, for instance with all of them disabled
+meanwhile. After `bd *` each of the 18 answers was the one without the breakpoint. dbgscope would have to know
+which to enable again, and after a seek the engine does not list them (item 163).
+
+**Why deferred:** the note says where the replay stopped, and a `bd *` avoids it.
+
+**Where it picks up:** `ttd_step_back` in dbgscope's `src/dbgeng/ttd.rs`, and `Replay::previous` in
+`src/ttd_analysis.rs`.
+
+## 173. [windbg-mcp] A tool that ran out of time is reported as a debugger failure
+
+**Repo:** `windbg-mcp`. **Origin:** closing item 164, 2027-01-02.
+
+Where a worker stops its own work at the call's time limit and has no answer, it gives the failure the
+category `timeout`. The caller is told `debugger`, which stands for something to change in what was asked. An
+`exception_triage` whose limit ended it during a slow symbol download came back so. Its message says what to do.
+
+`engine_error` has no arm for that category, so it takes the default. An arm that makes it an
+`EngineError::Timeout` would say too much: a caller reads that as work that may still be running, and here the
+session is free.
+
+**What would close it:** a failure of its own for a limit that the worker kept, as `Interrupted` has one, and a
+category that says it. That is `timeout`, with its description covering both, or a new one.
+
+**Why deferred:** it came up during other work, and it is so for every tool that gives this category.
+
+**Where it picks up:** `engine_error` in `src/engine.rs`, `ErrorCategory` in `src/structured.rs`, and *Error
+reporting* in `docs/structured-results.md`.
 
 ## Where these items came from
 
@@ -2747,11 +2834,16 @@ is now in [`DONE.md`](./DONE.md) too.
 Items 161-163 came from work on item 158 on 2027-01-01, when calls to functions with names that are not
 ASCII were listed, and such listings were stopped at random moments.
 
-Items 164 and 165 came from the checks of [#593](https://github.com/glslang/windbg-mcp/pull/593) on
-2026-12-31: a symbol download that stalled in one of them, and what the same did to a `ttd_origin` call.
+Items 164 — now in [`DONE.md`](./DONE.md) — and 165 came from the checks of
+[#593](https://github.com/glslang/windbg-mcp/pull/593) on 2026-12-31: a symbol download that stalled in one of
+them, and what the same did to a `ttd_origin` call.
 
 Items 166 and 167 — now in [`DONE.md`](./DONE.md) — came from work on item 159 on 2027-01-01, when it was
 measured what a session loses by a seek, and then, for the second, what each tool leaves of what was chosen.
+
+Items 168-173 came from closing item 164, that day and the next. Item 168 is the target that nothing was
+measured on, and 169-172 are faults that showed when programs and recordings were broken into at random moments.
+Item 173 is how a call is reported that its time limit ended.
 
 Grouped by origin: items 2–6 — item 4 now in [`DONE.md`](./DONE.md) — come from the
 reachability-confirmation effort (path

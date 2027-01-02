@@ -75,6 +75,34 @@ fn excursion_failed(error: DbgEngError, landing: ReplayLanding) -> Failed {
     failed
 }
 
+/// Runs `body`, which is given the replay's position and moves it, and puts the replay back. What
+/// `body` has under way when the time is up is broken into.
+///
+/// A millisecond late, as `budget` rounds down and a break may not come before `halt` says why it
+/// did. With no time left there is no break, and `body` stops at its first [`unless_halted`].
+pub(crate) fn excursion<R>(
+    e: &DebugEngine,
+    budget: &dyn Fn() -> Option<u32>,
+    body: impl FnOnce(&DebugEngine, TtdPosition) -> R,
+) -> Result<(R, ReplayLanding), DbgEngError> {
+    e.ttd_excursion(budget().map_or(0, |left| left.saturating_add(1)), body)
+}
+
+/// What `work` gives, or why it was halted.
+///
+/// That is asked after the work as well as before it, because a break ends a symbol download and
+/// fails a read: what `work` gives then can be less than is there, or an error, and is dropped.
+pub(crate) fn unless_halted<T>(
+    halt: &dyn Fn() -> Option<WalkHalt>,
+    work: impl FnOnce() -> T,
+) -> Result<T, WalkHalt> {
+    if let Some(why) = halt() {
+        return Err(why);
+    }
+    let given = work();
+    halt().map_or(Ok(given), Err)
+}
+
 pub(crate) fn halt_of(interruption: Interruption) -> WalkHalt {
     match interruption {
         Interruption::Deadline { .. } => WalkHalt::Deadline,
@@ -226,7 +254,7 @@ fn decode_calls(
     if known.is_empty() {
         return Ok(None);
     }
-    let excursion = e.ttd_excursion(|e| {
+    let excursion = excursion(e, budget, |e, _| {
         // Decoding selects each call's thread; the excursion's rewind confirms the thread it
         // started on as well as the position, so that thread is put back first.
         let home = e.current_thread_system_id().ok();
@@ -235,25 +263,27 @@ fn decode_calls(
         let mut decoded = Vec::new();
         let mut stopped = (None, None);
         for (index, signature) in &known {
-            if let Some(why) = halt() {
-                stopped = (Some(why), None);
-                break;
-            }
             let call = &calls[*index];
-            match decode_call(
-                e,
-                &machine,
-                set,
-                pointer,
-                pc,
-                call,
-                &mut system_calls,
-                signature,
-            ) {
-                Ok(Some(call)) => decoded.push((*index, call)),
-                Ok(None) => {}
-                Err(error) => {
+            match unless_halted(halt, || {
+                decode_call(
+                    e,
+                    &machine,
+                    set,
+                    pointer,
+                    pc,
+                    call,
+                    &mut system_calls,
+                    signature,
+                )
+            }) {
+                Ok(Ok(Some(call))) => decoded.push((*index, call)),
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
                     stopped = (None, Some(format!("a read failed: {error}")));
+                    break;
+                }
+                Err(why) => {
+                    stopped = (Some(why), None);
                     break;
                 }
             }
@@ -1048,6 +1078,61 @@ fn decode_text(bytes: &[u8], wide: bool) -> String {
     }
 }
 
+/// The words a write call was given: where to, from where, and how much.
+struct Written {
+    handle: u64,
+    buffer: u64,
+    length: u64,
+}
+
+/// What `call` wrote, read where it starts. `None` when it was to no standard stream, unless
+/// `all_handles` are asked for.
+fn console_write(
+    e: &DebugEngine,
+    pointer: u64,
+    call: &TtdCall,
+    written: Written,
+    all_handles: bool,
+) -> Result<Option<structured::ConsoleWrite>, DbgEngError> {
+    let Written {
+        handle,
+        buffer,
+        length,
+    } = written;
+    e.ttd_seek(call.start)?;
+    let standard = standard_handles(e, pointer)?;
+    let stream = classify_handle(handle, standard, pointer);
+    if stream == structured::ConsoleStream::Other && !all_handles {
+        return Ok(None);
+    }
+    let wide = call.function.ends_with("WriteConsoleW");
+    // A `DWORD` in all three: the upper half of the register carrying it is left unspecified by
+    // both 64-bit calling conventions. A console call counts characters, a file write bytes.
+    let length = length & u64::from(u32::MAX);
+    let bytes = if wide {
+        length.saturating_mul(2)
+    } else {
+        length
+    };
+    let wanted = bytes.min(WRITE_CAP);
+    let (text, unreadable) = match e.read_memory(buffer, wanted as usize) {
+        Ok(read) => (decode_text(&read, wide), None),
+        Err(error) => (String::new(), Some(error.to_string())),
+    };
+    Ok(Some(structured::ConsoleWrite {
+        position: call.start.to_string(),
+        thread_id: call.thread_id,
+        stream,
+        handle: addr(handle),
+        function: call.function.clone(),
+        length: bytes,
+        text,
+        truncated: wanted < bytes,
+        succeeded: call.return_value.map(|value| value as u32 != 0),
+        unreadable,
+    }))
+}
+
 /// `ttd_console`: what the recorded program wrote to its standard streams, read from the write
 /// calls' own buffers at the moment of each call.
 pub(crate) fn console(
@@ -1078,58 +1163,36 @@ pub(crate) fn console(
     let calls_found = listing.total;
     let calls = outermost(listing.records);
 
-    let (read, landing) = e
-        .ttd_excursion(|e| {
-            let mut writes = Vec::new();
-            let mut other = 0u64;
-            let mut stopped = None;
-            for call in &calls {
-                if let Some(why) = halt() {
+    let (read, landing) = excursion(e, budget, |e, _| {
+        let mut writes = Vec::new();
+        let mut other = 0u64;
+        let mut stopped = None;
+        for call in &calls {
+            let word = |index: usize| call.parameters.get(index).copied().flatten();
+            let (Some(handle), Some(buffer), Some(length)) = (word(0), word(1), word(2)) else {
+                continue;
+            };
+            match unless_halted(halt, || {
+                let written = Written {
+                    handle,
+                    buffer,
+                    length,
+                };
+                console_write(e, pointer, call, written, all_handles)
+            }) {
+                Ok(write) => match write? {
+                    Some(write) => writes.push(write),
+                    None => other += 1,
+                },
+                Err(why) => {
                     stopped = Some(why);
                     break;
                 }
-                let word = |index: usize| call.parameters.get(index).copied().flatten();
-                let (Some(handle), Some(buffer), Some(length)) = (word(0), word(1), word(2)) else {
-                    continue;
-                };
-                e.ttd_seek(call.start)?;
-                let standard = standard_handles(e, pointer)?;
-                let stream = classify_handle(handle, standard, pointer);
-                if stream == structured::ConsoleStream::Other && !all_handles {
-                    other += 1;
-                    continue;
-                }
-                let wide = call.function.ends_with("WriteConsoleW");
-                // A `DWORD` in all three: the upper half of the register carrying it is left
-                // unspecified by both 64-bit calling conventions. A console call counts
-                // characters, a file write bytes.
-                let length = length & u64::from(u32::MAX);
-                let bytes = if wide {
-                    length.saturating_mul(2)
-                } else {
-                    length
-                };
-                let wanted = bytes.min(WRITE_CAP);
-                let (text, unreadable) = match e.read_memory(buffer, wanted as usize) {
-                    Ok(read) => (decode_text(&read, wide), None),
-                    Err(error) => (String::new(), Some(error.to_string())),
-                };
-                writes.push(structured::ConsoleWrite {
-                    position: call.start.to_string(),
-                    thread_id: call.thread_id,
-                    stream,
-                    handle: addr(handle),
-                    function: call.function.clone(),
-                    length: bytes,
-                    text,
-                    truncated: wanted < bytes,
-                    succeeded: call.return_value.map(|value| value as u32 != 0),
-                    unreadable,
-                });
             }
-            Ok((writes, other, stopped))
-        })
-        .map_err(ttd_failed)?;
+        }
+        Ok((writes, other, stopped))
+    })
+    .map_err(ttd_failed)?;
     let (writes, other_handles, stopped) = match read {
         Ok(read) => read,
         Err(error) => return Err(excursion_failed(error, landing)),
@@ -3437,97 +3500,94 @@ pub(crate) fn origin(
             }
         }
     };
-    let (traced, landing) = e
-        .ttd_excursion(|e| -> Result<_, DbgEngError> {
-            let start = match at {
-                Some(at) => {
-                    let position = TtdPosition {
-                        sequence: at.sequence,
-                        steps: at.steps,
-                    };
-                    e.ttd_seek(position)?;
-                    position
+    let (traced, landing) = excursion(e, budget, |e, here| -> Result<_, DbgEngError> {
+        let start = match at {
+            Some(at) => {
+                let position = TtdPosition {
+                    sequence: at.sequence,
+                    steps: at.steps,
+                };
+                match unless_halted(halt, || e.ttd_seek(position)) {
+                    Ok(sought) => sought?,
+                    Err(why) => return Ok((position, Vec::new(), Some(why), 1)),
                 }
-                None => e.ttd_position()?.ok_or(DbgEngError::NotAReplay)?,
+                position
+            }
+            None => here,
+        };
+        let mut steps: Vec<structured::OriginStep> = Vec::new();
+        let mut stack = vec![Pending {
+            loc: root.clone(),
+            before: start,
+            parent: None,
+        }];
+        let mut halted = None;
+        while let Some(pending) = stack.pop() {
+            if steps.len() >= max_steps {
+                stack.push(pending);
+                break;
+            }
+            let index = steps.len();
+            let mut step = structured::OriginStep {
+                parent: pending.parent,
+                location: pending.loc.structured(set),
+                before: pending.before.to_string(),
+                how: structured::OriginHow::Unresolved,
+                position: None,
+                instruction_address: None,
+                instruction: None,
+                symbol: None,
+                value: None,
+                note: None,
             };
-            let mut steps: Vec<structured::OriginStep> = Vec::new();
-            let mut stack = vec![Pending {
-                loc: root.clone(),
-                before: start,
-                parent: None,
-            }];
-            let mut halted = None;
-            while let Some(pending) = stack.pop() {
-                if steps.len() >= max_steps {
-                    stack.push(pending);
-                    break;
-                }
-                if let Some(why) = halt() {
+            match unless_halted(halt, || trace_one(e, set, budget, halt, &pending)) {
+                Err(why) | Ok(Err(Stop::Halted(why))) => {
                     halted = Some(why);
                     stack.push(pending);
                     break;
                 }
-                let index = steps.len();
-                let mut step = structured::OriginStep {
-                    parent: pending.parent,
-                    location: pending.loc.structured(set),
-                    before: pending.before.to_string(),
-                    how: structured::OriginHow::Unresolved,
-                    position: None,
-                    instruction_address: None,
-                    instruction: None,
-                    symbol: None,
-                    value: None,
-                    note: None,
-                };
-                match trace_one(e, set, budget, halt, &pending) {
-                    Err(Stop::Halted(why)) => {
-                        halted = Some(why);
-                        stack.push(pending);
-                        break;
+                Ok(Err(Stop::Failed(why))) => step.note = Some(why),
+                Ok(Ok(Traced { writer, value, hop })) => {
+                    step.how = hop.how;
+                    step.note = hop.note;
+                    step.value = value.map(addr);
+                    match &writer {
+                        Some((position, instruction)) => {
+                            step.position = Some(position.to_string());
+                            step.instruction_address = Some(addr(instruction.address));
+                            step.instruction = Some(instruction.text.clone());
+                            step.symbol = symbol_text(e, budget, instruction.address);
+                        }
+                        None => {
+                            if let Loc::Memory { address, .. } = &pending.loc {
+                                step.symbol = symbol_text(e, budget, *address);
+                            }
+                        }
                     }
-                    Err(Stop::Failed(why)) => step.note = Some(why),
-                    Ok(Traced { writer, value, hop }) => {
-                        step.how = hop.how;
-                        step.note = hop.note;
-                        step.value = value.map(addr);
-                        match &writer {
-                            Some((position, instruction)) => {
-                                step.position = Some(position.to_string());
-                                step.instruction_address = Some(addr(instruction.address));
-                                step.instruction = Some(instruction.text.clone());
-                                step.symbol = symbol_text(e, budget, instruction.address);
-                            }
-                            None => {
-                                if let Loc::Memory { address, .. } = &pending.loc {
-                                    step.symbol = symbol_text(e, budget, *address);
-                                }
-                            }
-                        }
-                        let from = writer.map_or(pending.before, |(position, _)| position);
-                        // Pushed in reverse so the first input is followed first, which keeps
-                        // one value's chain contiguous in the steps.
-                        for loc in hop.rest.into_iter().rev() {
-                            stack.push(Pending {
-                                loc,
-                                before: from,
-                                parent: pending.parent,
-                            });
-                        }
-                        for loc in hop.inputs.into_iter().rev() {
-                            stack.push(Pending {
-                                loc,
-                                before: from,
-                                parent: Some(index),
-                            });
-                        }
+                    let from = writer.map_or(pending.before, |(position, _)| position);
+                    // Pushed in reverse so the first input is followed first, which keeps
+                    // one value's chain contiguous in the steps.
+                    for loc in hop.rest.into_iter().rev() {
+                        stack.push(Pending {
+                            loc,
+                            before: from,
+                            parent: pending.parent,
+                        });
+                    }
+                    for loc in hop.inputs.into_iter().rev() {
+                        stack.push(Pending {
+                            loc,
+                            before: from,
+                            parent: Some(index),
+                        });
                     }
                 }
-                steps.push(step);
             }
-            Ok((start, steps, halted, stack.len() as u64))
-        })
-        .map_err(ttd_failed)?;
+            steps.push(step);
+        }
+        Ok((start, steps, halted, stack.len() as u64))
+    })
+    .map_err(ttd_failed)?;
     let (start, steps, halted, unexplored) = match traced {
         Ok(traced) => traced,
         Err(error) => return Err(excursion_failed(error, landing)),
@@ -5815,6 +5875,28 @@ mod tests {
             "a system call in the return's own sequence"
         );
         assert!(next_read_windows(at(0x10, 1), Some(at(0x10, 1))).is_empty());
+    }
+
+    /// A break while `work` runs can leave it with less than is there and no sign of it, so what it
+    /// gave is dropped. And no work is begun once there is a reason to stop.
+    #[test]
+    fn what_was_read_while_a_halt_came_is_dropped() {
+        let (halted, done) = (std::cell::Cell::new(None), std::cell::Cell::new(0));
+        let halt = || halted.get();
+        let work = |meanwhile: Option<WalkHalt>| {
+            unless_halted(&halt, || {
+                done.set(done.get() + 1);
+                halted.set(meanwhile);
+                done.get()
+            })
+        };
+        assert_eq!(work(None), Ok(1));
+        assert_eq!(
+            work(Some(WalkHalt::Interrupted)),
+            Err(WalkHalt::Interrupted)
+        );
+        assert_eq!(work(None), Err(WalkHalt::Interrupted));
+        assert_eq!(done.get(), 2, "the third was not begun");
     }
 
     #[test]
