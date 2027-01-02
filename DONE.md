@@ -13132,6 +13132,8 @@ that decodes arguments. `ttd_events` listed an exception there, but not which.
 - **`ttd_events` gives an exception's code, address and flags**, and the address of a nested record.
 - **What was selected is selected again afterwards**, the frame as well as the thread, and the replay is back
   where it was. That is in dbgscope, for the other tools that move a replay or look at other threads as well.
+  In a kernel session the thread or process chosen with `.thread` or `.process` is still lost, which is
+  item 167.
 - **The search for a thrown C++ object goes on right behind memory that it cannot read.** It had passed 4 KB
   at once, and in a recording such a gap can be a few bytes between two locals.
 
