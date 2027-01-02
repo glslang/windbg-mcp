@@ -10,7 +10,7 @@ repository = "https://github.com/glslang/windbg-mcp"
 license = "MIT"
 
 [dependencies]
-dbgscope = { git = "https://github.com/glslang/dbgscope", rev = "7edba6f33ee0044b432fb3098d1d9eeffd316c0b" }
+dbgscope = { git = "https://github.com/glslang/dbgscope", rev = "f921b97b2a08b398cb040e24e410a73bc70af785" }
 # 3.5.1 is a floor, not a preference, and by now for four unrelated reasons. Every 3.x before 3.1.1
 # generates a `tools/list` that omits SEP-2549's required `ttlMs`/`cacheScope`, which a spec-strict
 # `2026-07-28` client rejects outright — the server connects and appears to expose no tools at all

@@ -830,8 +830,8 @@ chooses a thread, a process and a frame in the second dump below, and calls each
 something of its own. The registers and frames that come back with a scope are the chosen thread's even
 where the debugger has dropped it, so the test also reads what the debugger takes for `@$thread` and
 `@$proc`. At the end it asks for the processor that is current anyway, whose stack used to be the chosen
-thread's. It needs no symbols but for the frame, since a stack is one frame long there without them. No
-live kernel is tried.
+thread's. It needs no symbols but for the frame, since a stack is one frame long there without them. The
+[live-kernel tier](#the-live-kernel-tier) asks the same of a live kernel, where more can go wrong.
 
 **The other half of the coordinate is the identity**, and it has its own premise. `modules` reports
 `timestamp` + `size` — the pair a symbol server is keyed by — and, for a module whose symbols the
@@ -1935,7 +1935,7 @@ a test that may be slow, not skipping one silently.
 
 Everything skipped here says so in the output rather than passing quietly.
 
-`--test-threads=1` is required, not tidiness: the filter matches **ten** tests, and the KD
+`--test-threads=1` is required, not tidiness: the filter matches **twelve** tests, and the KD
 transport is single-owner. Run them in parallel and the later attaches fail, which can leave the
 target halted.
 
@@ -1985,6 +1985,17 @@ about. This is the other half — an attach that lands:
   read either side of the disconnect — a halted kernel takes no clock interrupt, so its uptime
   stands still while a released one keeps counting. Re-attaching alone proves nothing here: a
   frozen target still answers its KD stub.
+- **What was chosen by hand outlives a visit to the other processors**
+  (`what_is_chosen_on_a_live_kernel_outlives_a_visit_to_its_processors`, `FOLLOWUPS.md` item 167). The test
+  chooses a process, a thread and the x86 machine type, calls the tools that go to other processors, and
+  compares what is in force before and after. Each row and each stack also has to be what that processor shows
+  when it is moved to by hand. At the end one address is read for two programs in turn, because the debugger
+  keeps what it has read by address alone. It needs `nt`'s PDB and two processors, and says so where one is
+  missing.
+- **The target runs on after such a visit**, and after one that was interrupted
+  (`a_live_kernel_runs_on_after_a_visit_to_its_processors`). Nothing but its own bound may end a run, in 24
+  rounds. An interrupt that reached the engine while it moved would stay with the stopped target and end the
+  next run at once. Without the part of dbgscope that holds it back, 5 of 16 did.
 - **A pool walk is bounded and gives the session back.** Needs **full `nt` symbols on this host**,
   which is a real precondition rather than a formality: the walker decodes segment-heap internals
   (`_EX_POOL_HEAP_MANAGER_STATE`, the page-range descriptors, the VS and LFH headers) and none of
