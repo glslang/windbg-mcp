@@ -26319,14 +26319,11 @@ fn calls_gives_each_value_by_its_type_and_says_which_are_missing(built: Built) {
     );
     let left = |n| (json!([word(n)]), Value::Null, false, false);
     let returned = |n| (json!([word(n)]), word(10 * n), false, true);
-    // On ARM64 the listing passes on what TTD gives the two that were left.
-    if built == Built::ForX86 || cfg!(target_arch = "x86_64") {
-        assert_eq!(
-            values("returns_or_panics"),
-            [left(1), returned(2), left(3), returned(4)],
-            "{listing}"
-        );
-    }
+    assert_eq!(
+        values("returns_or_panics"),
+        [left(1), returned(2), left(3), returned(4)],
+        "{listing}"
+    );
 
     // The write that never returned is not the last, and those after it are decoded as well.
     let writes = decoded_calls(&mut server, &session, "kernelbase!WriteFile");

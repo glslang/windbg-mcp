@@ -138,10 +138,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passed 4 KB at once there, and now goes on right behind what it cannot read. In a recording that can be
   a few bytes the program never touched.
 - **A call that an exception left was said to have returned** (`FOLLOWUPS.md` item 159), when and what
-  another call from the same place did. TTD gives it those, and `ttd_calls` now takes them back in
-  recordings of x64 and x86 programs, for a call that a `longjmp` left as well. A listing that runs out
-  of time leaves out the calls it had not checked, and its first line says how many it shows. On ARM64
-  such a call still has the other one's return. The `dbgscope` pin moves to a revision with the fix.
+  another call from the same place did. TTD gives it those, and `ttd_calls` now takes them back, for a
+  call that a `longjmp` left as well. A listing that runs out of time leaves out the calls it had not
+  checked, and its first line says how many it shows. The `dbgscope` pin moves to a revision with the
+  fix.
 - **`evaluate` gave the wrong reason for refusing an expression with more text after it.** It called
   `1 2` a command string with a NUL in it. The error now has what is left over: `"2" is left over after
   "1"`.

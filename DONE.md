@@ -222,6 +222,7 @@ reads — so the entry records the split as it was measured.
 - [Item 166](#166-windbg-mcp--dbgscope-exception_triage-takes-an-exception-in-a-recording-for-a-breakpoint--done-2027-01-01-dbgscope229) — [windbg-mcp + dbgscope] `exception_triage` takes an exception in a recording for a breakpoint — done (2027-01-01, dbgscope#229)
 - [Item 167](#167-dbgscope--windbg-mcp-some-tools-lose-the-thread-or-process-chosen-in-a-kernel-session--done-2027-01-02-dbgscope230) — [dbgscope + windbg-mcp] Some tools lose the thread or process chosen in a kernel session — done (2027-01-02, dbgscope#230)
 - [Item 164](#164-windbg-mcp--dbgscope-a-slow-symbol-download-can-hold-ttd_origin-past-its-timeout--done-2027-01-02-dbgscope231) — [windbg-mcp + dbgscope] A slow symbol download can hold `ttd_origin` past its timeout — done (2027-01-02, dbgscope#231)
+- [Item 159](#159-dbgscope-a-call-that-an-exception-left-is-given-the-next-calls-return--done-2027-01-02-dbgscope233) — [dbgscope] A call that an exception left is given the next call's return — done (2027-01-02, dbgscope#233)
 
 ## 1. [dbgscope] Managed breakpoint lifecycle for `run_to_address` — **done upstream**
 
@@ -13293,3 +13294,71 @@ of seeks that did not wait for symbols, ended none, and each replay could be rea
 
 **What was not.** Nothing was measured on a live kernel (item 168) or run on x64. Where a download has all but
 stopped, a break is still not heard, and `end_session` is what frees the session.
+
+## 159. [dbgscope] A call that an exception left is given the next call's return — **done** (2027-01-02, dbgscope#233)
+
+**What it was filed for.** A call that an exception leaves has no return. TTD ends a call where its thread next
+comes to the return address, so where the same place makes another call, the first one is given the return of
+that. `ttd_calls` passed it on: a function that threw was said to have returned what the next call did. So was
+one that a `longjmp` left.
+
+**What landed**, for x64 and x86 on 2027-01-01 (dbgscope#227) and for ARM64 the day after: such a call has no
+`end` and no `return_value`. `EndCheck` in dbgscope's `src/dbgeng/ttd.rs` looks at a call when Windows' own
+unwinder ran during it, or when another call of the function has the same end. It asks the recording where the
+return read its address from, and which call had put it there.
+
+- **On x64 and x86 the call instruction puts the address on the stack**, and the place tells whose it is.
+- **On ARM64 it puts it in a register**, and the function saves that, or does not. So the check follows the
+  address back in time, from the `ret` to where it was loaded, from there to where it was saved, and up to the
+  `bl` that made it. The call returned there if the address was in the register when it started.
+- **Where a call ends at the first step of a sequence, what ran before that is in another one.** On ARM64 the
+  check reads the thread's last sequence, if it has fewer than 32 steps. A call ends so when a memory fence or
+  an atomic instruction comes right after it and other threads run: about one call in 2,000 has one there, as
+  counted in Windows' DLLs. And so it does when a handler goes on right after the call, as clang has it for an
+  empty `catch`, which TTD took for the return. `NtContinue` takes the thread there, and a system call is a
+  sequence of its own.
+- **Where that does not tell on ARM64, the last run of the `bl` may.** If nothing was unwound since, the thread
+  was still in the call that it made, and those before had been left.
+
+**What the entry had wrong.** It asked whether TTD treats such a call on ARM64 as it does on x64. It does, in
+every shape of function that was tried. And it said that a function which saves nothing has to be told in another
+way. It does not: the last run of the `bl` is then the answer.
+
+**How it was checked on ARM64**, 2027-01-02, with engine 10.0.29617.1000 and TTD 1.11.610.0. C++ programs made
+1,184 calls whose fate is known, in functions that save the address or save nothing, that jump to another, call
+themselves, or are left by a `longjmp` or a switch of fibers. Microsoft's compiler built them with and without
+optimisation, and clang built them too, one with eight threads at once. TTD gave 610 calls that were left the
+return of another. None has it now, and all 444 ends that were right are kept.
+
+Another program made 438 calls with a memory fence right after each, while a second thread ran. There TTD gave
+208 calls that were left another's return. None of those has it now either, and all 166 right ends are kept. Two
+fibers that wait in a call from the same place can still be mixed up: 4 calls have the other one's return.
+
+The last two recordings are of a program whose functions also read their return address as data, after they have
+loaded it to return by. The check first took such a read for that load, and took back 23 of 120 right returns. It
+now goes by the register that is loaded, and keeps them all.
+
+The TTD tier asks about a function that panics there too. Each rule was then broken in turn. A test failed for 36
+of 38, one made the check go on for ever, and one changes no answer.
+
+**What it costs.** On ARM64 one to five queries for each end that is looked at, and one takes 11 to 104 ms. Where
+the end is at the first step of a sequence, each sequence that other threads had since the thread's last takes
+one more: that was none or one for 170 of 192 ends in the recording with eight threads, and 124 for one of them.
+On x64 and x86 it is one for a call that was still there when an exception was caught, and about three for one
+that was left.
+
+**What stays as it is.** Some calls can keep such a return, and `docs/limitations.md` says which.
+
+- **One that was left without Windows' unwinder**, as by a switch of fibers, and shares its end with no other.
+  To find those, every call would need a query.
+- **On x64 and x86, one of a function that another was called for and then jumped to.** The stack pointer at the
+  start of the call would tell, but reading it takes a seek, and after one `.lastevent` and `.exr -1` no longer
+  have the exception that the session is stopped at.
+- **On x64 and x86, one that ends at the first step of a sequence.** That is item 175. `outermost` in
+  `src/ttd_analysis.rs` still takes those back for the three functions that `ttd_console` lists, none of which
+  ends in a jump to itself.
+- **On ARM64, one where neither tells**: something was unwound after the last call from that place, and the
+  function that returned then ran on for 32 steps or more.
+
+No return address was signed in the ARM64 recordings, though `pacibsp` ran in them. The check does not look at the
+number that was saved, so a signed one should make no difference, but that has only been tested on made-up ones.
