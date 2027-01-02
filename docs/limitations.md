@@ -690,7 +690,8 @@
   that line is the only position in the answer. The typed tools are still the better call.
 - **On a live kernel, go back to the processor that stopped before the target runs on.** After a raw `~1s` a
   `go` or a step ends at once: the processor that had stopped reports its stop again, and the target has not
-  run. The `go` after such a one runs on. The tools go back by themselves. `FOLLOWUPS.md` item 174.
+  run. So choose that one again first, with `~<n>s`. No tool does it for you. One that looks at other
+  processors undoes only its own moves. `FOLLOWUPS.md` item 174.
 - **A target that runs to completion ends the session, and that is not a failure.** A `go` (or a
   step, or a raw `g`) whose debuggee exits reports the ending — `target_gone` in the structured
   result, and a sentence beside it — carrying whatever the run printed on the way there, which is

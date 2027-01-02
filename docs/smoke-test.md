@@ -1995,7 +1995,8 @@ about. This is the other half — an attach that lands:
 - **The target runs on after such a visit**, and after one that was interrupted
   (`a_live_kernel_runs_on_after_a_visit_to_its_processors`). Nothing but its own bound may end a run, in 24
   rounds. An interrupt that reached the engine while it moved would stay with the stopped target and end the
-  next run at once. Without the part of dbgscope that holds it back, 5 of 16 did.
+  next run at once. Without the part of dbgscope that holds it back, 5 of 16 did. This one needs two
+  processors too.
 - **A pool walk is bounded and gives the session back.** Needs **full `nt` symbols on this host**,
   which is a real precondition rather than a formality: the walker decodes segment-heap internals
   (`_EX_POOL_HEAP_MANAGER_STATE`, the page-range descriptors, the VS and LFH headers) and none of
