@@ -13334,8 +13334,12 @@ Another program made 438 calls with a memory fence right after each, while a sec
 208 calls that were left another's return. None of those has it now either, and all 166 right ends are kept. Two
 fibers that wait in a call from the same place can still be mixed up: 4 calls have the other one's return.
 
-The TTD tier asks about a function that panics there too. Each rule was then broken in turn. A test failed for 32
-of 34, one made the check go on for ever, and one changes no answer.
+The last two recordings are of a program whose functions also read their return address as data, after they have
+loaded it to return by. The check first took such a read for that load, and took back 23 of 120 right returns. It
+now goes by the register that is loaded, and keeps them all.
+
+The TTD tier asks about a function that panics there too. Each rule was then broken in turn. A test failed for 36
+of 38, one made the check go on for ever, and one changes no answer.
 
 **What it costs.** On ARM64 one to five queries for each end that is looked at, and one takes 11 to 104 ms. Where
 the end is at the first step of a sequence, each sequence that other threads had since the thread's last takes
@@ -13356,5 +13360,5 @@ that was left.
 - **On ARM64, one where neither tells**: something was unwound after the last call from that place, and the
   function that returned then ran on for 32 steps or more.
 
-No return address was signed in the ARM64 recordings, though `pacibsp` ran in them, so what is done for those has
-only been tested on made-up ones.
+No return address was signed in the ARM64 recordings, though `pacibsp` ran in them. The check does not look at the
+number that was saved, so a signed one should make no difference, but that has only been tested on made-up ones.
